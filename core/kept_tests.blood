@@ -1,0 +1,53 @@
+/// What an open repository remembers must be what a new one reads.
+namespace foundry.kept_tests
+
+fn same(mut old: foundry.Repo, branches: Vec<str>) needs { std.sys.Fs } fails { foundry.Error } {
+    let new = foundry.Repo.open(old.path())?
+    defer foundry.Repo.close(move new)
+    assert old.branches()? == new.branches()?
+    for b in branches {
+        let was: Option<str> = try old.tip(b)
+        let now: Option<str> = try new.tip(b)
+        assert was == now
+        let .Some(tip) = now else { continue }
+        // Another query, over all commits, that must find the same one.
+        assert new.log(.Some(b.clone()), 1)?[0].hash == tip
+        assert old.files(tip)? == new.files(tip)?
+        assert old.log(.Some(b.clone()), 20)? == new.log(.Some(b.clone()), 20)?
+        let paths = [e.path.clone() for e in new.tree(tip)?]
+        let dates = old.changed_at(tip, paths)?
+        assert dates.len() == paths.len()
+        for (path, time) in new.changed_at(tip, paths)?.entries() { assert dates.get_cloned(path) == .Some(time) }
+    }
+}
+
+test "an open repository and a new one tell the same after every change" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, zstd.Zstd } {
+        let a = foundry.Repo.create("/a", .None)?
+        defer foundry.Repo.close(move a)
+        // The other writer: `a` does not see what it does until it looks.
+        let b = foundry.Repo.open_rw("/a")?
+        defer foundry.Repo.close(move b)
+        let x = seed
+        let ms: i64 = 1_700_000_000_000
+        let _ = a.change(foundry.Change { author: "a", message: "0", put: [foundry.File.text("f0", "0"), foundry.File.text("d/f1", "0")], at: .Some(ms) })?
+        let names: Vec<str> = ["trunk", "side"]
+        for n in 1..25u64 {
+            x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+            let dice = x / 65_536
+            // Sometimes the same moment twice, or the clock that went back.
+            ms += [1000i64, 0, 61_000, -5000][dice % 4]
+            let branch = if n > 8 && dice % 3 == 0 { "side" } else { "trunk" }
+            if n == 8 { let _ = a.create_branch("side", a.tip("trunk")?, "a")?; continue }
+            if n == 20 { a.close_branch("side")?; same(mut a, names)?; same(mut b, names)?; continue }
+            if n > 20 { branch = "trunk" }
+            let text = "${dice % 3}"
+            let c = foundry.Change { branch, author: "a", message: "$n", put: [foundry.File.text("d/f${dice % 5}", text), foundry.File.text("f${dice % 2}", "x$text")], at: .Some(ms) }
+            if dice % 5 < 3 { let _ = a.change(c)? } else { let _ = b.change(c)? }
+            if dice % 7 < 5 { same(mut a, names)? }
+            if dice % 7 > 3 { same(mut b, names)? }
+        }
+        same(mut a, names)?
+        same(mut b, names)?
+    }
+}

@@ -113,14 +113,17 @@ priv fn has_card(text: str, start: str) -> bool { text.starts_with(start) || tex
 
 priv fn some_text(s: str) -> Option<str> { if s.len() == 0 { .None } else { .Some(s.clone()) } }
 
-pub fn Manifest.parse(content: [u8]) -> Manifest fails { Error } {
+pub fn Manifest.parse(content: [u8]) -> Manifest fails { Error } { parsed(content, true)? }
+
+/// `files` false: all but its files, which are nearly all of the text.
+priv fn parsed(content: [u8], files: bool) -> Manifest fails { Error } {
     let text = try { std.bytes.to_str(content)? } catch { _ => fail .Invalid("a manifest that is not text") }
     let m = Manifest { time: "", author: "" }
     for line in std.text.split_views(text, "\n") {
         // The frame of a signature around the text is not part of it.
         if line.len() == 0 || line.starts_with("-----") || line.starts_with("Hash:") { continue }
         let cut = std.bytes.find_byte(line, 0, line.len(), ' ')
-        if cut != 1 { continue }
+        if cut != 1 || (!files && line.byte(0) == 'F') { continue }
         let value = line[2..line.len()].clone()
         match line.byte(0) {
             'B' => m.baseline = .Some(value.clone()),

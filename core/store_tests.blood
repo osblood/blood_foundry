@@ -69,7 +69,7 @@ priv fn again(folder: str) -> Repo needs { std.sys.Fs, std.sys.Random } fails { 
 priv fn leave_behind(folder: str, data: Vec<u8>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Error } {
     let r = again(folder)?
     defer Repo.close(move r)
-    let f = put_large(Store.open(STORE)?, r.source, "lost", data, [])?
+    let f = put_large(Store.open(STORE)?, r.source, "lost", data, Known {})?
     f
 }
 
@@ -148,6 +148,50 @@ test "the same content is there once, and a change costs the blocks around it" {
         assert blocks_on_disk()? <= n + 3
         assert ask_store("SELECT count(*) FROM claim_sources WHERE ready = 1")? == 2
         assert ask_store("SELECT count(*) FROM claim_state WHERE deletion_ready = 1 AND rebuild_required = 0")? == 1
+    }
+}
+
+test "an earlier version that names a wrong block for a content does no harm" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let data = prose(500_000, 1)
+        let store = Store.open(STORE)?
+        let honest = put_large(store, r.source, "f", data, Known {})?
+        // For the first content another one, put in the store with the key of the first.
+        let real = honest.blocks[0]
+        let body: Vec<u8> = Vec.filled<u8>(real.len.to_u64() + 1, 'x')
+        body[0] = RAW
+        let sealed = crypt(real.key, body)?
+        let lie = Block { key: real.key, address: blake3_24(sealed), len: real.len }
+        let path = block_path(store, std.enc.hex_str(lie.address))
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write(path, sealed)?
+        assert store.block(lie)?[0] == 'x'
+        let known = Known {}
+        known.named.insert(std.enc.hex_str(lie.key), lie)
+        let made = put_large(store, r.source, "f", data, known)?
+        assert made == honest && store.read(made, 1_000_000)? == data
+    }
+}
+
+test "a large file that is moved is not packed again" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let data = prose(500_000, 1)
+        let _ = put_data(mut r, "old/f", data)?
+        let tip = r.tip("")?
+        let there = r.tree(tip)?
+        let same = File { path: "new/f", data: data.clone() }
+        assert earlier(mut r, there, same)? is .Some(e) && e.path == "old/f"
+        // As long, but not the same.
+        let other = data.clone()
+        other[9] = other[9] ^ 1
+        assert earlier(mut r, there, File { path: "new/f", data: move other })? is .None
+        let _ = r.change(Change { author: "a", message: "m", put: [move same], remove: ["old/f"] })?
+        let now = r.tip("")?
+        assert r.read(now, "new/f")? == data && [e.path.clone() for e in r.tree(now)?] == ["new/f"]
     }
 }
 
@@ -333,10 +377,10 @@ test "a list that is itself large goes in the store too" {
         let index = open_index(store)?
         defer Repo.close(move index)
         let data = noise(900_000, 1)
-        let f = put_blocks(mut index, store, r.source, "f", data, .File, [])?
+        let f = put_blocks(mut index, store, r.source, "f", data, .File, Known {})?
         // As a file of some 300 MB would: a list of lists, twice.
-        let two = put_blocks(mut index, store, r.source, "f", f.bytes(), .List, [])?
-        let three = put_blocks(mut index, store, r.source, "f", two.bytes(), .List, [])?
+        let two = put_blocks(mut index, store, r.source, "f", f.bytes(), .List, Known {})?
+        let three = put_blocks(mut index, store, r.source, "f", two.bytes(), .List, Known {})?
         assert store.read(three, 900_000)? == data
         assert (try store.read(three, 899_999)) is .Err(.TooLarge { .. })
         assert store.blocks_of(three)?.len() == f.blocks.len() + 2
@@ -362,7 +406,7 @@ test "whatever is done to large files, every version reads back and nothing extr
                 _ => {
                     let more = now.clone()
                     more.push_bytes(noise(t.below(200_000), step))
-                    let _ = put_large(Store.open(STORE)?, r.source, "lost", more, [])?
+                    let _ = put_large(Store.open(STORE)?, r.source, "lost", more, Known {})?
                     tell_store("UPDATE producer_fence SET delete_after = 0")?
                 }
             }

@@ -38,17 +38,18 @@ test "with several writers at once the log beside the file does not keep growing
             for t in move all { out = std.num.max(out, std.tasks.Task.join_ok(move t)) }
             out
         }
-        assert longest > 0 && longest < 40_000_000
-        assert r.log(.None, 1000)?.len() == 60
+        // It begins again after `LOG_PAGES`, at the first commit while nobody reads: some come before that.
+        assert longest > 0 && longest < LOG_PAGES * 4096 + 60_000_000
+        assert r.log(.None, 1000)?.len() == 120
     }
 }
 
-/// Fifteen commits of 2 MB that do not pack: 120 MB for all four. The longest log that a writer
+/// Thirty commits of 2 MB that do not pack: 240 MB for all four. The longest log that a writer
 /// saw; `std.u64.MAX` when a commit failed.
 priv fn log_after_writes(path: str, who: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } {
     let longest: u64 = 0
     try {
-        for n in 0..15u64 {
+        for n in 0..30u64 {
             let r = Repo.open_rw(path)?
             defer Repo.close(move r)
             let _ = r.change(Change { author: "w$who", message: "$n", put: [File { path: "w/$who", data: noise(2_000_000, who * 100 + n) }] })?

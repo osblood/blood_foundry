@@ -1,6 +1,7 @@
 /// Writes that wait for a commit. A program that writes many small files stages them, so that a
 /// burst becomes one commit. They are in an SQLite file of their own beside the repository, so
-/// what was staged is still there after a crash.
+/// what was staged is still there after a crash of the program. To stage does not wait for the disk:
+/// when the power fails, the last staged writes can be lost, as with hero_foundry. A commit waits.
 namespace foundry
 
 /// The staged writes of one repository. Several processes can use the same file.
@@ -42,10 +43,22 @@ INSERT INTO changes SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes);"
 pub fn Staging.open(path: str) -> Staging needs { std.sys.Fs } fails { Error } {
     let side = connected(path, true)?
     errdefer Repo.close(move side)
+    side.id = file_id(path)
     tune(mut side)?
     script(mut side, STAGED_TABLES)?
+    wait_for_disk(mut side, false)?
     Staging { side: move side }
 }
+
+priv fn wait_for_disk(mut side: Repo, wait: bool) needs { std.sys.Fs } fails { Error } { script(mut side, "PRAGMA synchronous = ${if wait { "FULL" } else { "NORMAL" }}")? }
+
+/// As a repository, only to keep it open between uses; `of` makes it this again.
+pub fn Staging.kept(move s: Staging) -> Repo {
+    let Staging { side } = move s
+    side
+}
+
+pub fn Staging.of(move side: Repo) -> Staging { Staging { side: move side } }
 
 pub fn Staging.close(move s: Staging) needs { std.sys.Fs } {
     let Staging { side } = move s
@@ -81,26 +94,24 @@ pub fn Staging.add(mut s: Staging, mut r: Repo, b: Batch) -> Vec<str> needs { st
     for f in b.put { check_path(f.path)? }
     atomic(mut s.side) { mut side =>
         // Under this lock nothing goes from here into a commit, so what is there stays there.
-        let committed: Set<str> = Set.new()
-        if tip_of(mut r, TRUNK)? is .Some(tip) { for e in r.tree(tip)? { let _ = committed.insert(e.path.clone()) } }
-        let seen = committed.clone()
-        for w in staged_rows(rows(mut side, "SELECT path, gone, '', author FROM staged", [])?)? {
-            if w.data is .None { let _ = seen.remove(w.path) } else { let _ = seen.insert(w.path.clone()) }
-        }
-        let present: Vec<str> = [p.clone() for p in b.absent if seen.contains(p)]
+        if tip_of(mut r, TRUNK)? is .Some(tip) { list(mut r, tip)? } else { r.listed = ""; r.entries.clear() }
+        let over: Map<str, bool> = Map.new()
+        for w in staged_rows(rows(mut side, "SELECT path, gone, '', author FROM staged", [])?)? { over.insert(w.path.clone(), w.data is .Some(_)) }
+        let present: Vec<str> = [p.clone() for p in b.absent if is_there(r.entries, over, p)]
         if present.len() > 0 { return present }
         let _ = run(mut side, "UPDATE changes SET n = n + 1", [])?
         let seq = number(mut side, "SELECT n FROM changes", [])? ?? 0
         for path in b.remove {
-            if !seen.remove(path) { continue }
-            if committed.contains(path) {
+            if !is_there(r.entries, over, path) { continue }
+            over.insert(path.clone(), false)
+            if entry_of(r.entries, path) is .Some(_) {
                 let _ = run(mut side, "INSERT OR REPLACE INTO staged(path, seq, gone, data, author, at) VALUES (?1, ?2, 1, x'', ?3, ?4)", [txt(path), num(seq), txt(b.author), num(now_ms())])?
             } else {
                 let _ = run(mut side, "DELETE FROM staged WHERE path = ?1", [txt(path)])?
             }
         }
-        for f in b.put { let _ = seen.insert(f.path.clone()) }
-        for f in b.put { check_place(seen, f.path)? }
+        for f in b.put { over.insert(f.path.clone(), true) }
+        for f in b.put { check_place(r.entries, over, f.path)? }
         for f in b.put {
             let _ = run(mut side, "INSERT OR REPLACE INTO staged(path, seq, gone, data, author, at) VALUES (?1, ?2, 0, ?3, ?4, ?5)", [txt(f.path), num(seq), bsqlite.OwnedVal.Blob(f.data.clone()), txt(b.author), num(now_ms())])?
         }
@@ -110,17 +121,30 @@ pub fn Staging.add(mut s: Staging, mut r: Repo, b: Batch) -> Vec<str> needs { st
 
 /// A commit with a file and a folder of one name is refused, and then what is staged would never
 /// become one. So it is refused here.
-priv fn check_place(seen: Set<str>, path: str) fails { Error } {
+priv fn check_place(entries: Vec<Entry>, over: Map<str, bool>, path: str) fails { Error } {
     for i in 0..path.len() {
-        if path.byte(i) == '/' && seen.contains(path[0..i].clone()) { fail .Invalid("a file and a folder at once: ${path[0..i]}") }
+        if path.byte(i) == '/' && is_there(entries, over, path[0..i].clone()) { fail .Invalid("a file and a folder at once: ${path[0..i]}") }
     }
     let inside = "$path/"
-    for other in seen.items_view() { if other.starts_with(inside) { fail .Invalid("a file and a folder at once: $path") } }
+    for (other, there) in over.entries() { if there && other.starts_with(inside) { fail .Invalid("a file and a folder at once: $path") } }
+    for i in place_of(entries, inside)..entries.len() {
+        if !entries[i].path.starts_with(inside) { return }
+        if over.get_cloned(entries[i].path) != .Some(false) { fail .Invalid("a file and a folder at once: $path") }
+    }
+}
+
+/// Whether a file is there: in the commit, with what is staged (`over`) on top of it.
+priv fn is_there(entries: Vec<Entry>, over: Map<str, bool>, path: str) -> bool {
+    match over.get_cloned(path) { .Some(there) => there, .None => entry_of(entries, path) is .Some(_) }
 }
 
 /// Commits all that waits: one commit for each author. Gives the last one, "" for none, and how
 /// many paths. When it stops halfway, what was staged is still there.
 pub fn Staging.flush(mut s: Staging, mut r: Repo, message: str) -> (str, u64) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    if number(mut s.side, "SELECT 1 FROM staged LIMIT 1", [])? is .None { return ("", 0) }
+    // If a power failure undid this, old writes would come back later, on top of newer commits.
+    wait_for_disk(mut s.side, true)?
+    defer { let _ = try wait_for_disk(mut s.side, false) }
     atomic(mut s.side) { mut side =>
         let all = staged_rows(rows(mut side, "SELECT path, gone, data, author FROM staged ORDER BY seq, path", [])?)?
         if all.len() == 0 { return ("", 0) }

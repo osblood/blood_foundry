@@ -7,12 +7,28 @@ pub shareable service House {
     fn blocks() -> str
     /// Staged writes are committed when nothing was staged for so many milliseconds.
     fn idle_ms() -> i64
+    fn store() -> Option<foundry.Store>
+    fn keep_store(s: foundry.Store)
+    fn take(file: str, write: bool) -> Vec<foundry.Repo>
+    fn give(move r: foundry.Repo) -> Vec<foundry.Repo>
+    fn old(file: str) -> Vec<foundry.Repo>
+    fn is_time() -> bool
+    fn waits(file: str) -> Option<Waits>
+    fn keep_waits(file: str, w: Waits)
 }
 
-pub layer House.At(root: str, blocks: str, idle: i64): House {
+pub layer House.At(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shelf>): House {
     fn root() -> str { root.clone() }
     fn blocks() -> str { blocks.clone() }
     fn idle_ms() -> i64 { idle }
+    fn store() -> Option<foundry.Store> { shelf.with { mut s => s.store.clone() } }
+    fn keep_store(s: foundry.Store) { shelf.with { mut h => h.store = .Some(s.clone()) } }
+    fn take(file: str, write: bool) -> Vec<foundry.Repo> { shelf.with { mut s => s.take(file, write) } }
+    fn give(move r: foundry.Repo) -> Vec<foundry.Repo> { shelf.with { mut s => s.give(move r) } }
+    fn waits(file: str) -> Option<Waits> { shelf.with { mut s => s.waits.get_cloned(file) } }
+    fn keep_waits(file: str, w: Waits) { shelf.with { mut s => s.waits.insert(file.clone(), w.clone()) } }
+    fn is_time() -> bool { shelf.with { mut s => s.is_time() } }
+    fn old(file: str) -> Vec<foundry.Repo> { shelf.with { mut s => s.old(file) } }
 }
 
 /// A rule of this service turned the call down. The text starts with a word a client can look for,
@@ -124,15 +140,24 @@ priv fn staged_file(file: str) -> str { "$file.staged" }
 /// The staged writes of a repository, or `.None` when there never were any.
 pub fn staging_of(name: str) -> Option<foundry.Staging> needs { House, std.sys.Fs } fails { foundry.Error } {
     let path = staged_file(file_of(name)?)
-    if there(path)? { .Some(foundry.Staging.open(path)?) } else { .None }
+    if there(path)? { .Some(staging_at(path)?) } else { .None }
 }
 
-pub fn staging_made(name: str) -> foundry.Staging needs { House, std.sys.Fs } fails { foundry.Error } { foundry.Staging.open(staged_file(file_of(name)?))? }
+pub fn staging_made(name: str) -> foundry.Staging needs { House, std.sys.Fs } fails { foundry.Error } { staging_at(staged_file(file_of(name)?))? }
+
+priv fn staging_at(path: str) -> foundry.Staging needs { House, std.sys.Fs } fails { foundry.Error } {
+    match taken(path, true) { .Some(side) => foundry.Staging.of(move side), .None => foundry.Staging.open(path)? }
+}
+
+/// Ends the use of a staging area. It stays open: closing it waits for the disk.
+pub fn staging_done(move s: foundry.Staging) needs { House, std.sys.Fs } { done(foundry.Staging.kept(move s)) }
 
 pub fn reading(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
-    let r = try { foundry.Repo.open(file_of(name)?)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
+    let file = file_of(name)?
+    if taken(file, false) is .Some(r) { return r }
+    let r = try { foundry.Repo.open(file)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
     errdefer foundry.Repo.close(move r)
-    r.attach(foundry.Store.open(House.blocks())?)?
+    r.attach(the_store()?)?
     r
 }
 
@@ -146,9 +171,11 @@ pub fn writing(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Clo
 
 pub fn writing_only(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     if !is_writable(name)? { fail .ReadOnly }
-    let r = try { foundry.Repo.open_rw(file_of(name)?)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
+    let file = file_of(name)?
+    if taken(file, true) is .Some(r) { return r }
+    let r = try { foundry.Repo.open_rw(file)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
     errdefer foundry.Repo.close(move r)
-    r.attach(foundry.Store.open(House.blocks())?)?
+    r.attach(the_store()?)?
     r
 }
 
@@ -157,7 +184,7 @@ pub const FLUSHED: str = "Commit staged changes"
 /// The commit, or "", and how many paths.
 pub fn flushed(name: str, mut r: foundry.Repo, message: str) -> (str, u64) needs { House, std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { foundry.Error } {
     let .Some(s) = staging_of(name)? else { return ("", 0) }
-    defer foundry.Staging.close(move s)
+    defer staging_done(move s)
     s.flush(mut r, message)?
 }
 
@@ -168,16 +195,43 @@ pub fn flush_due(all: bool) needs { House, std.sys.Fs, std.sys.Clock, std.sys.Ra
         try {
             if is_due(name, all)? {
                 let r = writing(name)?
-                foundry.Repo.close(move r)
+                done(move r)
             }
         } catch { e => std.sys.Stdio.eprintln("staged writes of $name: $e") }
     }
 }
 
-priv fn is_due(name: str, all: bool) -> bool needs { House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
-    let .Some(s) = staging_of(name)? else { return false }
-    defer foundry.Staging.close(move s)
+/// What waits for a commit. This is asked four times a second for every repository, so the file is
+/// only read when it changed.
+priv fn pending_now(name: str) -> foundry.Pending needs { House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let file = staged_file(file_of(name)?)
+    let state = state_of(file)
+    if state is .Some(now) && House.waits(file) is .Some(w) && w.state == now { return w.what }
+    let .Some(s) = staging_of(name)? else { return foundry.Pending {} }
+    defer staging_done(move s)
     let p = s.pending()?
+    if state is .Some(now) { House.keep_waits(file, Waits { state: now.clone(), what: p }) }
+    p
+}
+
+/// Another text after each change of the staging file or its log. `.None` when it is too fresh to
+/// tell: the system's clock for files moves in steps, and two changes in one step look the same.
+priv fn state_of(file: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(own) = try std.sys.Fs.stat(file) else { return .None }
+    let out = "${own.inode} ${own.len} ${own.modified.ns}"
+    let last = own.modified.ns
+    // A log that is empty says nothing: opening the file makes one.
+    if (try std.sys.Fs.stat("$file-wal")) is .Ok(log) && log.len > 0 {
+        out = "$out ${log.len} ${log.modified.ns}"
+        last = std.num.max(last, log.modified.ns)
+    }
+    if std.sys.Clock.wall().ns - last < FRESH_NS { .None } else { .Some(move out) }
+}
+
+priv const FRESH_NS: i64 = 100_000_000
+
+priv fn is_due(name: str, all: bool) -> bool needs { House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let p = pending_now(name)?
     if p.files == 0 { return false }
     let now = now_ms()
     all || (House.idle_ms() > 0 && now - p.newest >= House.idle_ms()) || now - p.oldest >= MAX_AGE_MS

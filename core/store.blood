@@ -175,9 +175,13 @@ pub fn Store.blocks_of(s: Store, f: LargeFile) -> Vec<Block> needs { std.sys.Fs 
     fail .Damaged("lists of lists without an end: ${f.path}")
 }
 
-/// Stores the content of a large file for the repository `source`. `known` are blocks that are
-/// likely there: of an earlier version. They are not packed again, which is what takes the time.
-priv fn put_large(s: Store, source: str, path: str, data: [u8], known: Vec<Block>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+/// Blocks that are likely there. They are not packed again, which is what takes the time.
+/// `own` were packed here. `named` are of an earlier version, whose list can come from anybody: each
+/// is read, and only counts when it holds what it says.
+priv struct Known { priv own: Map<str, Block> = Map.new(), priv named: Map<str, Block> = Map.new() }
+
+/// Stores the content of a large file for the repository `source`.
+priv fn put_large(s: Store, source: str, path: str, data: [u8], known: Known) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
     let index = open_index(s)?
     defer Repo.close(move index)
     let f = put_blocks(mut index, s, source, path, data, .File, known)?
@@ -185,24 +189,33 @@ priv fn put_large(s: Store, source: str, path: str, data: [u8], known: Vec<Block
     f
 }
 
-priv fn put_blocks(mut index: Repo, s: Store, source: str, path: str, data: [u8], kind: LargeKind, known: Vec<Block>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
-    let have: Map<str, Block> = Map.new()
-    for b in known { have.insert(std.enc.hex_str(b.key), b) }
+/// So many blocks are written in one transaction: each has to wait for the disk.
+priv const TOGETHER: u64 = 16
+
+priv fn put_blocks(mut index: Repo, s: Store, source: str, path: str, data: [u8], kind: LargeKind, known: Known) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let have = known.own.clone()
     let lengths = chunk_lengths(data)
+    zstd.keep()
+    defer zstd.let_go()
     // A second round only when a known block was gone after all: then nothing counts as known.
     for round in 0..2 {
         if round == 1 { have = Map.new() }
         let blocks: Vec<Block> = []
         let at: u64 = 0
+        let ready: Vec<Sealed> = []
         for n in lengths {
             let plain = data[at..at + n]
             at += n
-            if have.get_cloned(std.enc.hex_str(block_key(plain))) is .Some(b) && b.len.to_u64() == n { blocks.push(b); continue }
+            let key = std.enc.hex_str(block_key(plain))
+            if !have.contains(key) && round == 0 && known.named.get_cloned(key) is .Some(b) && (try s.block(b)) is .Ok(held) && held.view_of() == plain { have.insert(key.clone(), b) }
+            if have.get_cloned(key) is .Some(b) && b.len.to_u64() == n { blocks.push(b); continue }
             let (block, sealed) = seal_block(plain)?
-            put_block(mut index, s, source, std.enc.hex_str(block.address), sealed)?
-            have.insert(std.enc.hex_str(block.key), block)
+            ready.push(Sealed { address: std.enc.hex_str(block.address), data: sealed.clone() })
+            if ready.len() == TOGETHER { put_some(mut index, s, source, ready)?; ready.clear() }
+            have.insert(key.clone(), block)
             blocks.push(block)
         }
+        put_some(mut index, s, source, ready)?
         // A file can take longer than new blocks are safe for, so all are claimed anew at the end.
         if claim_all(mut index, s, source, blocks)? { return LargeFile { kind, path: path.clone(), size: data.len, hash: blake3_24(data), blocks: move blocks } }
     }

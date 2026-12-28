@@ -13,9 +13,14 @@ pub struct Commit {
 }
 
 priv fn commit_at(mut r: Repo, rid: i64) -> Commit needs { std.sys.Fs } fails { Error } {
+    let branch = branch_of(mut r, rid)?
+    if r.told.get_cloned(rid) is .Some(c) { return Commit { branch: move branch, ..c } }
     let content = content_of(mut r, rid)?
-    let m = Manifest.parse(content)?
-    Commit { hash: hash_of(mut r, rid)?, time: m.time.clone(), author: m.author.clone(), message: m.message.clone(), parents: m.parents.clone(), branch: branch_of(mut r, rid)? }
+    let m = parsed(content, false)?
+    let c = Commit { hash: hash_of(mut r, rid)?, time: m.time.clone(), author: m.author.clone(), message: m.message.clone(), parents: m.parents.clone(), branch: move branch }
+    if r.told.len() >= MOST_KEPT { r.told.clear() }
+    r.told.insert(rid, c.clone())
+    c
 }
 
 /// One commit, by its hash or the start of it.
@@ -42,7 +47,7 @@ pub fn Repo.log(mut r: Repo, branch: Option<str>, limit: u64) -> Vec<Commit> nee
 pub fn Repo.file_log(mut r: Repo, commit: str, path: str, limit: u64) -> Vec<Commit> needs { std.sys.Fs } fails { Error } {
     // A file that grew large has two names in the repository, one after the other.
     let list = if r.store is .Some(_) { "$path$LARGE_SUFFIX" } else { path.clone() }
-    let set = rows(mut r, "SELECT m.mid, m.fid FROM mlink m JOIN filename f ON f.fnid = m.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt(list)])?
+    let set = rows(mut r, "SELECT m.mid, m.fid FROM filename f JOIN mlink m ON m.fnid = f.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt(list)])?
     let content: Map<i64, i64> = Map.new()
     for i in 0..set.len() { content.insert(int_at(set, i, 0)?, int_at(set, i, 1)?) }
     let out: Vec<Commit> = []

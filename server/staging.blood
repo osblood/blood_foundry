@@ -29,9 +29,9 @@ fn stage(req: StageInput) -> StageResult
     for f in put { if f.data.len() > foundry.LARGE { large = true } }
     let n = (put.len() + req.deletes.len()).to_u32()
     let r = foundry_server.writing_only(req.repo_name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let s = foundry_server.staging_made(req.repo_name)?
-    defer foundry.Staging.close(move s)
+    defer foundry_server.staging_done(move s)
     let present = s.add(mut r, foundry.Batch { author: foundry_server.author(), put: move put, remove: req.deletes.clone(), absent: req.absent.clone() })?
     let p = s.pending()?
     // The content of a large file belongs in the store, and only a commit puts it there.
@@ -45,7 +45,7 @@ fn stage(req: StageInput) -> StageResult
 fn flush(req: FlushInput) -> FlushResult needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
     trunk_only(req.branch)?
     let r = foundry_server.writing_only(req.repo_name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let message = req.message.trim().clone()
     let (commit, n) = foundry_server.flushed(req.repo_name, mut r, if message.len() == 0 { foundry_server.FLUSHED } else { message })?
     FlushResult { commit, files_changed: n.to_u32() }
@@ -53,7 +53,7 @@ fn flush(req: FlushInput) -> FlushResult needs { foundry_server.House, std.sys.F
 
 priv fn pending(name: str) -> foundry.Pending needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
     let .Some(s) = foundry_server.staging_of(name)? else { return foundry.Pending {} }
-    defer foundry.Staging.close(move s)
+    defer foundry_server.staging_done(move s)
     s.pending()?
 }
 
@@ -73,7 +73,7 @@ fn staged_paths(req: StagingInfoInput) -> StagedPaths needs { foundry_server.Hou
     let all = waiting(req.repo_name)?
     let seq = staged_seq(req.repo_name)?
     let r = foundry_server.reading(req.repo_name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let out = StagedPaths { staged_seq: seq, total: all.len(), truncated: all.len() > 1000, trunk_tip: tip_or_empty(mut r, "")? }
     for w in all { if out.paths.len() < 1000 { out.paths.push(StagedPath { path: w.path.clone(), deleted: w.data is .None }) } }
     out
@@ -81,7 +81,7 @@ fn staged_paths(req: StagingInfoInput) -> StagedPaths needs { foundry_server.Hou
 
 priv fn waiting(name: str) -> Vec<foundry.Staged> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
     let .Some(s) = foundry_server.staging_of(name)? else { return [] }
-    defer foundry.Staging.close(move s)
+    defer foundry_server.staging_done(move s)
     s.files()?
 }
 
@@ -96,7 +96,7 @@ fn waiting_on(name: str, branch: str) -> Vec<foundry.Staged> needs { foundry_ser
 fn staged_content(name: str, branch: str, path: str, max: u64) -> Option<Vec<u8>> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
     if !is_trunk(branch) { return .None }
     let .Some(s) = foundry_server.staging_of(name)? else { return .None }
-    defer foundry.Staging.close(move s)
+    defer foundry_server.staging_done(move s)
     let .Some(w) = s.file(path)? else { return .None }
     let .Some(data) = w.data else { fail .NotFound("file $path") }
     if data.len() > max { fail .TooLarge { max } }

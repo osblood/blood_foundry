@@ -90,6 +90,7 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
         add_commit(mut r, Tree { fresh: move fresh, kept: move kept, large: ready.large.clone() }, about)?
     }?
     landed(mut r, ready.blocks)?
+    r.packed.clear()
     commit
 }
 
@@ -131,7 +132,7 @@ priv fn commit_time(mut r: Repo, about: About) -> i64 needs { std.sys.Fs, std.sy
     let now = now_ms()
     for p in about.parents {
         let content = r.artifact(p)?
-        if time_ms(Manifest.parse(content)?.time) is .Some(ms) && ms >= now { now = ms + 1 }
+        if time_ms(parsed(content, false)?.time) is .Some(ms) && ms >= now { now = ms + 1 }
     }
     now
 }
@@ -203,6 +204,12 @@ priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs
     } else {
         index_files(mut r, rid, entries)?
     }
+    // Who looks at this commit next does not have to read it.
+    // A small file with the name of a list may be one after all: that is for `name_large` to say.
+    let plain = !t.fresh.any({ f => f.path.ends_with(LARGE_SUFFIX) })
+    follow(mut r, rid, entries)?
+    r.entries = move entries
+    r.listed = if plain { hash.clone() } else { "" }
     hash
 }
 

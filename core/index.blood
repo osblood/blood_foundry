@@ -200,6 +200,8 @@ priv fn index_commit(mut r: Repo, rid: i64, m: Manifest) needs { std.sys.Fs } fa
 }
 
 /// The branch that a commit is on.
-priv fn branch_of(mut r: Repo, rid: i64) -> str needs { std.sys.Fs } fails { Error } {
-    word(mut r, "SELECT x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE x.rid = ?1 AND t.tagname = 'branch' AND x.tagtype > 0", [num(rid)])? ?? TRUNK
+priv fn branch_of(mut r: Repo, rid: i64) -> str needs { std.sys.Fs } fails { Error } { named_branch(mut r, rid)? ?? TRUNK }
+
+priv fn named_branch(mut r: Repo, rid: i64) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    word(mut r, "SELECT x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE x.rid = ?1 AND t.tagname = 'branch' AND x.tagtype > 0", [num(rid)])?
 }

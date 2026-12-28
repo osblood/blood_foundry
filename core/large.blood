@@ -225,13 +225,14 @@ priv fn large_size(mut r: Repo, hash: str) -> Option<u64> needs { std.sys.Fs } f
         .Err(.Db(e)) => fail .Db(e),
         .Err(_) => return .None,
     }
+    if r.sizes.len() >= MOST_KEPT { r.sizes.clear() }
     r.sizes.insert(hash.clone(), size)
     size
 }
 
 /// Gives large files their own name, when there is a store to read them from.
-priv fn name_large(mut r: Repo, entries: Vec<Entry>) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
-    if r.store is .None { return entries.clone() }
+priv fn name_large(mut r: Repo, move entries: Vec<Entry>) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
+    if r.store is .None || !entries.any({ e => e.path.ends_with(LARGE_SUFFIX) }) { return entries }
     let out: Vec<Entry> = []
     for e in entries {
         let x = e.clone()
@@ -260,6 +261,19 @@ priv fn content_at(mut r: Repo, e: Entry, max: u64) -> Vec<u8> needs { std.sys.F
 /// Files that are ready to be put in a commit, and which of them are lists of large ones.
 priv struct Ready { priv files: Vec<File>, priv large: Set<str>, priv blocks: Vec<str> }
 
+/// The large file that has most of the content of `f` already: the version before it at its path, or
+/// the same file elsewhere, for `f` can be moved or copied.
+priv fn earlier(mut r: Repo, old: Vec<Entry>, f: File) -> Option<Entry> needs { std.sys.Fs } fails { Error } {
+    if entry_of(old, f.path) is .Some(e) && e.large { return .Some(e) }
+    let hash: Option<[u8; 24]> = .None
+    for e in old {
+        if !e.large || large_size(mut r, e.hash)? != .Some(f.data.len()) { continue }
+        if hash is .None { hash = .Some(blake3_24(f.data)) }
+        if (try LargeFile.parse(r.artifact(e.hash)?)) is .Ok(l) && hash == .Some(l.hash) { return .Some(e.clone()) }
+    }
+    .None
+}
+
 /// Puts the content of large files in the store. Slow work, so before the repository is locked.
 /// `old` are the files as they are now: blocks that did not change are not packed again.
 priv fn store_large(mut r: Repo, files: Vec<File>, old: Vec<Entry>) -> Ready needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
@@ -268,13 +282,16 @@ priv fn store_large(mut r: Repo, files: Vec<File>, old: Vec<Entry>) -> Ready nee
         let .Some(store) = r.store.clone() else { out.files.push(f.clone()); continue }
         if f.data.len() <= LARGE || f.path.ends_with(LARGE_SUFFIX) { out.files.push(f.clone()); continue }
         check_path(f.path)?
-        let known: Vec<Block> = []
-        if entry_of(old, f.path) is .Some(e) && e.large {
+        let known = Known { own: r.packed.clone() }
+        if earlier(mut r, old, f)? is .Some(e) {
             // An old version that cannot be read only costs the time.
-            if (try store.blocks_of(LargeFile.parse(r.artifact(e.hash)?)?)) is .Ok(b) { known = b.clone() }
+            if (try store.blocks_of(LargeFile.parse(r.artifact(e.hash)?)?)) is .Ok(all) { for b in all { known.named.insert(std.enc.hex_str(b.key), b) } }
         }
         let made = put_large(store, r.source, f.path, f.data, known)?
-        for b in store.blocks_of(made)? { out.blocks.push(std.enc.hex_str(b.address)) }
+        for b in store.blocks_of(made)? {
+            out.blocks.push(std.enc.hex_str(b.address))
+            if r.packed.len() < MOST_KEPT { r.packed.insert(std.enc.hex_str(b.key), b) }
+        }
         out.files.push(File { path: f.path.clone(), data: made.bytes(), mode: f.mode.clone() })
         let _ = out.large.insert(f.path.clone())
     }

@@ -85,17 +85,61 @@ priv fn bytes_at(set: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
 @inline
 priv fn atomic<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
     if !r.writable { fail .ReadOnly }
-    // Writers in Blood stand in line here. SQLite's own lock has no line: who asks again at the
-    // right moment gets it, and one that waits can wait for ever. It also keeps the log beside
-    // the file short: SQLite starts that again only when no other commit is under way. Without
-    // the line it grew to its limit of 1 GiB, and then no commit was taken any more. Rust does not
-    // know this line, and does not need to: SQLite's lock still decides.
-    let turn = try { std.sys.Fs.open("${r.file}.turn", .ReadWriteCreate)? } catch { e => fail io(e) }
-    defer { std.sys.Fs.close(move turn) ?? () }
-    try { std.sys.Fs.lock(turn, .Exclusive)? } catch { e => fail io(e) }
+    if !r.has_turn {
+        let turn = turn_of(r)?
+        r.has_turn = true
+        defer {
+            r.has_turn = false
+            std.sys.Fs.close(move turn) ?? ()
+        }
+        return whole(mut r, body)?
+    }
+    whole(mut r, body)?
+}
+
+/// Writers in Blood stand in line here. SQLite's own lock has no line: who asks again at the
+/// right moment gets it, and one that waits can wait for ever. It also keeps the log beside
+/// the file short: SQLite starts that again only when no other commit is under way. Without
+/// the line it grew to its limit of 1 GiB, and then no commit was taken any more. Rust does not
+/// know this line, and does not need to: SQLite's lock still decides.
+priv fn turn_of(r: Repo) -> std.os.Fd needs { std.sys.Fs } fails { Error } {
+    try {
+        let turn = std.sys.Fs.open("${r.file}.turn", .ReadWriteCreate)?
+        errdefer { std.sys.Fs.close(move turn) ?? () }
+        std.sys.Fs.lock(turn, .Exclusive)?
+        turn
+    } catch { e => fail io(e) }
+}
+
+/// Does `body` while no other writer in Blood comes in between: what it reads is still so when it
+/// writes. One that reads first and stands in line then finds, nearly each time, that another was
+/// first. Nothing slow belongs in here.
+@inline
+pub fn Repo.in_turn<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
+    if !r.writable { fail .ReadOnly }
+    let turn = turn_of(r)?
+    r.has_turn = true
+    defer {
+        r.has_turn = false
+        std.sys.Fs.close(move turn) ?? ()
+    }
+    body(mut r)?
+}
+
+@inline
+priv fn whole<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
+    script(mut r, "PRAGMA cache_size = -$WRITE_KIB")?
     script(mut r, "BEGIN IMMEDIATE")?
     let landed = false
     defer {
+        if !landed {
+            // What was remembered can be of a commit that is not there now.
+            r.listed = ""
+            r.told.clear()
+            r.dated.clear()
+            r.chain.clear()
+            r.place = Map.new()
+        }
         if !landed && r.db.is_in_transaction() {
             // The failure that brought us here says more than one of the rollback.
             let _ = try script(mut r, "ROLLBACK")

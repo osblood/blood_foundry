@@ -13,16 +13,23 @@ pub struct FileInfo {
 /// Every file of the commit at `rid`, by path. A manifest with a baseline only holds what differs.
 priv fn entries_of(mut r: Repo, rid: i64) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
     let layers: Vec<Vec<FileCard>> = []
+    let whole = true
     let seen: Set<i64> = Set.new()
     let at = rid
     while true {
         if !seen.insert(at) { fail .Damaged("a manifest that is its own baseline") }
         let content = content_of(mut r, at)?
-        let m = Manifest.parse(content)?
-        let base = m.baseline.clone()
-        layers.push(m.files.clone())
-        let .Some(hash) = base else { break }
+        let Manifest { baseline, files, .. } = Manifest.parse(content)?
+        layers.push(move files)
+        let .Some(hash) = baseline else { break }
+        whole = false
         at = rid_of(mut r, hash)?
+    }
+    // Nearly every commit names all of its files, in order. Then there is nothing to put together.
+    if whole && in_order(layers[0]) {
+        let out: Vec<Entry> = Vec.with_capacity(layers[0].len())
+        for card in layers[0] { if card.hash is .Some(h) { out.push(Entry { path: card.path.clone(), hash: h.clone(), mode: card.mode.clone() }) } }
+        return out
     }
     let files: Map<str, Entry> = Map.new()
     for k in 0..layers.len() {
@@ -38,6 +45,11 @@ priv fn entries_of(mut r: Repo, rid: i64) -> Vec<Entry> needs { std.sys.Fs } fai
     out
 }
 
+priv fn in_order(cards: Vec<FileCard>) -> bool {
+    for i in 1..cards.len() { if !(std.text.cmp(cards[i - 1].path, cards[i].path) is .Less) { return false } }
+    true
+}
+
 /// Has the files of `commit` ready in `r.entries`.
 priv fn list(mut r: Repo, commit: str) needs { std.sys.Fs } fails { Error } {
     if r.listed.len() > 0 && r.listed == commit { return }
@@ -45,9 +57,24 @@ priv fn list(mut r: Repo, commit: str) needs { std.sys.Fs } fails { Error } {
     let full = hash_of(mut r, rid)?
     if r.listed == full { return }
     let stored = entries_of(mut r, rid)?
-    let entries = name_large(mut r, stored)?
+    let entries = name_large(mut r, move stored)?
+    follow(mut r, rid, entries)?
     r.entries = move entries
     r.listed = move full
+}
+
+/// Before `r.entries` become those of the commit at `rid`: a file that is the same in its first parent
+/// has the date it has there. For any other commit the dates are found anew.
+priv fn follow(mut r: Repo, rid: i64, entries: Vec<Entry>) needs { std.sys.Fs } fails { Error } {
+    if r.dated.len() == 0 { return }
+    let parent = number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1 LIMIT 1", [num(rid)])?
+    if r.listed.len() > 0 && parent is .Some(p) && hash_of(mut r, p)? == r.listed {
+        let kept: Map<str, u64> = Map.new()
+        for (path, time) in r.dated.entries() {
+            if entry_of(entries, path) is .Some(now) && entry_of(r.entries, path) is .Some(was) && now.hash == was.hash && now.large == was.large { kept.insert(path.clone(), time) }
+        }
+        r.dated = move kept
+    } else { r.dated.clear() }
 }
 
 /// The place of the first path that does not come before `path`.

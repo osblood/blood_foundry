@@ -79,7 +79,7 @@ pub struct Listed { pub configured: bool, pub users: Users }
 /// Fails `.Damaged` when there is a file that cannot be read.
 pub fn users_of(name: str) -> Listed needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = reading(name)?
-    defer foundry.Repo.close(move r)
+    defer done(move r)
     let tip: str = match (try r.tip("")) { .Ok(t) => t.clone(), .Err(.NotFound(_)) => return Listed { configured: false, users: Users { version: 1 } }, .Err(e) => fail e }
     match (try r.read_at_most(tip, USERS, 1_048_576)) {
         .Ok(data) => match Users.parse(data) { .Some(users) => Listed { configured: true, users }, .None => fail .Damaged("$USERS cannot be read, so nobody but this Hero is let in") },

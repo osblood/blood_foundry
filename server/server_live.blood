@@ -35,7 +35,7 @@ priv fn told(name: str) -> RepositoryInfo needs { foundry_server.House, std.sys.
 
 priv fn last_change(name: str) -> Option<u64> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let log = r.log(.Some(foundry.TRUNK), 1)?
     if log.len() == 0 { return .Some(0) }
     foundry_server.seconds_of(log[0])
@@ -53,7 +53,7 @@ priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
     foundry.Repo.close(foundry.Repo.create(path, .None)?)
     let r = foundry_server.writing_only(name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let first = foundry.Change { author: foundry_server.author(), message: "Create repository settings", put: [foundry.File.text(foundry_server.repo.SETTINGS, foundry_server.repo.settings_text(req.description, foundry.TRUNK))] }
     if !rpcbin.Caller.who().box && rpcbin.Caller.who().user_key is .Some(key) {
         first.put.push(foundry.File.text(foundry_server.USERS, foundry_server.Users { version: 1, admins: [foundry_server.User { pubkey: key.trim().upper() }] }.text()))
@@ -79,6 +79,7 @@ priv fn delete(name: str) -> bool needs { foundry_server.House, std.sys.Fs } fai
     foundry_server.set_note(name, .None)?
     if noted is .Some(n) && n.path != own { return true }
     let folder = "${foundry_server.House.root()}/$name"
+    foundry_server.let_go(own)
     try { std.sys.Fs.remove_tree(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
     true
 }
@@ -142,6 +143,7 @@ priv fn aside(name: str) -> str needs { foundry_server.House, std.sys.Fs, std.sy
     let n: u64 = 1
     while foundry_server.there("$root/$new")? || foundry_server.note_of(new)? is .Some(_) { n += 1; new = "${name}_local_${day}_$n" }
     let writable = foundry_server.is_writable(name)?
+    foundry_server.let_go(foundry_server.own_file(name)?)
     try { std.sys.Fs.rename("$root/$name", "$root/$new")? } catch { e => fail foundry_server.io_error("$root/$name", e) }
     foundry_server.set_note(name, .None)?
     if !writable { foundry_server.set_note(new, .Some(foundry_server.Note { path: foundry_server.own_file(new)?, read_write: false }))? }

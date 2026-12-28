@@ -26,6 +26,49 @@ pub linear struct Repo {
     priv sizes: Map<str, Option<u64>> = Map.new()
     priv scanned: Set<i64> = Set.new()
     priv held: Set<str> = Set.new()
+    /// Commits that were read, without their branch: a tag can still change that.
+    priv told: Map<i64, Commit> = Map.new()
+    /// When files of `listed` last changed.
+    priv dated: Map<str, u64> = Map.new()
+    /// A commit and those before it along first parents, the newest first, and the place of each.
+    priv chain: Vec<i64> = []
+    priv place: Map<i64, u64> = Map.new()
+    /// Blocks that this one put in the store, by their key: a write that has to begin again because
+    /// another was first does not pack them again.
+    priv packed: Map<str, Block> = Map.new()
+    /// It is first in the line of writers: see `atomic`.
+    priv has_turn: bool = false
+    /// Which file it is, whatever lies at its path later.
+    priv id: Option<std.sys.FileId> = .None
+}
+
+/// What a repository remembers of what it read is thrown away at so many of a kind.
+priv const MOST_KEPT: u64 = 2000
+
+/// Whether it can be kept for a next caller: nothing is half done, and it is still the file at its
+/// path.
+pub fn Repo.can_stay(r: Repo) -> bool needs { std.sys.Fs } {
+    if r.db.is_in_transaction() || r.db.is_poisoned() { return false }
+    r.id is .Some(id) && file_id(r.file) == .Some(id)
+}
+
+/// KiB of pages in memory at most: of one that reads, of one that writes, and of one that only waits
+/// for a call. A commit adds a row for each file at places all over the index. When those pages do
+/// not fit, each is written to the disk several times in one commit: with 10 000 files that was
+/// 59 MB in place of 15.
+priv const CACHE_KIB: u64 = 8192
+priv const WRITE_KIB: u64 = 65_536
+priv const REST_KIB: u64 = 1024
+
+/// To call before it is put aside: it gives back most of its memory. The system still has the pages.
+pub fn Repo.rest(mut r: Repo) needs { std.sys.Fs } fails { Error } { script(mut r, "PRAGMA cache_size = -$REST_KIB")? }
+pub fn Repo.wake(mut r: Repo) needs { std.sys.Fs } fails { Error } { script(mut r, "PRAGMA cache_size = -$CACHE_KIB")? }
+
+/// How many files it holds the names of: nearly all of the memory that it takes.
+pub fn Repo.weight(r: Repo) -> u64 { r.entries.len() + r.told.len() }
+
+priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) { .Ok(st) => st.file_id(), .Err(_) => .None }
 }
 
 priv const BUSY: i64 = 30_000
@@ -49,8 +92,10 @@ priv fn opened(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails { E
     // Opening to write makes a file that is not there: a wrong path must not leave one.
     let there = try { std.sys.Fs.exists(path)? } catch { e => fail .Io { path: path.clone(), why: "${e.kind}" } }
     if !there { fail .NotFound("repository $path") }
+    let id = file_id(path)
     let r = connected(path, writable)?
     errdefer Repo.close(move r)
+    r.id = id
     if !has_table(mut r, "blob")? { fail .NotARepository(path.clone()) }
     if writable {
         tune(mut r)?
@@ -77,10 +122,16 @@ priv fn open_file(path: str, writable: bool) -> bsqlite.Database needs { std.sys
     db
 }
 
+/// The log beside the file is folded into it at so many pages (32 MB), and when the last one closes.
+/// Commits after one another change the same pages of the index: those are then written into the
+/// file once, and not once for each commit. What is only in the log is as safe as in the file.
+priv const LOG_PAGES: u64 = 8000
+
 /// A commit that was told is on the disk: `FULL` waits for it.
 priv fn tune(mut r: Repo) needs { std.sys.Fs } fails { Error } {
     script(mut r, "PRAGMA journal_mode = WAL")?
     script(mut r, "PRAGMA synchronous = FULL")?
+    script(mut r, "PRAGMA wal_autocheckpoint = $LOG_PAGES")?
 }
 
 priv fn has_table(mut r: Repo, name: str) -> bool needs { std.sys.Fs } fails { Error } {

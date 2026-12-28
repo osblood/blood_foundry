@@ -181,7 +181,7 @@ priv fn next_sid(sids: Vec<str>) -> str {
 /// is not a second one.
 priv fn projects_in(foundry_name: str) -> Vec<(Place, ProjectRow)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(foundry_name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let out: Vec<(Place, ProjectRow)> = []
     for b in r.branches()? {
         let slugs: Vec<str> = []
@@ -224,7 +224,7 @@ priv fn label_told(sid: str, r: LabelRow) -> Label { Label { sid: sid.clone(), n
 priv fn all_of<T: std.Json + std.Clone>(id: str, kind: str) -> Vec<(str, T)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let (p, _) = place_of(id)?
     let r = foundry_server.reading(p.foundry)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let tip = r.tip(p.branch)?
     rows_at<T>(mut r, tip, p, kind)?
 }
@@ -237,7 +237,7 @@ priv fn drop_row(id: str, kind: str, sid: str) -> bool
 {
     let (p, _) = place_of(id)?
     let path = row_path(p, kind, good_sid(sid)?)
-    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete $kind $sid of ${p.slug}") { mut r, tip =>
+    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete $kind $sid of ${p.slug}", false) { mut r, tip =>
         if r.stat(tip, path)? is .None { fail foundry.Error.NotFound("$kind '$sid'") }
         foundry.Change { author: "", message: "", remove: [path.clone()] }
     }
@@ -272,7 +272,7 @@ fn project_create(name: str, req: ProjectNew) -> Project
     let now = now_word()
     let p = Place { foundry: name.clone(), slug: slug.clone(), branch: branch.clone() }
     let row = ProjectRow { sid: sid_text(1), created_at: now.clone(), updated_at: now.clone(), name: title, description: req.description.clone(), branch: branch.clone(), started_at: now }
-    let _ = foundry_server.repo.on_tip(name, branch, "Create project $slug") { mut r, _tip =>
+    let _ = foundry_server.repo.on_tip(name, branch, "Create project $slug", false) { mut r, _tip =>
         for b in r.branches()? { if r.folder(b.tip, "$PROJECTS/$slug/project")?.files.len() > 0 { fail foundry.Error.Exists("project '$slug' in foundry '$name'") } }
         put_row(p, "project", row.sid, row)
     }?
@@ -285,7 +285,7 @@ fn project_update(req: ProjectChange) -> Project
     let (p, _) = place_of(req.project)?
     let now = now_word()
     let done = ProjectRow {}
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update project ${p.slug}") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update project ${p.slug}", false) { mut r, tip =>
         let found = rows_at<ProjectRow>(mut r, tip, p, "project")?
         if found.len() == 0 { fail foundry.Error.NotFound("project '${req.project}'") }
         let (sid, row) = found[0].clone()
@@ -326,7 +326,7 @@ fn issue_list(f: IssueFilter) -> Vec<Issue> needs { foundry_server.House, std.sy
 fn issue_get(req: ItemRef) -> Issue needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let (p, _) = place_of(req.project)?
     let r = foundry_server.reading(p.foundry)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let tip = r.tip(p.branch)?
     issue_told(req.sid.trim().clone(), row_at<IssueRow>(mut r, tip, p, "issue", req.sid)?)
 }
@@ -341,7 +341,7 @@ fn issue_create(req: IssueNew) -> Issue
         created_at: now.clone(), updated_at: now.clone(), title, body: req.body.clone(), priority: req.priority, scheduling: req.scheduling, issue_type: req.issue_type,
         labels: clean(req.labels), milestone_sid: req.milestone_sid.clone() ?? "", assignees: clean(req.assignees), author: foundry_server.author(), due_date: deadline(req.due_date), opened_at: now.clone(), changed_at: now,
     }
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Create issue: ${row.title}") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Create issue: ${row.title}", false) { mut r, tip =>
         // Two who make one at once: the second looks again, and gets the next number.
         let all = rows_at<IssueRow>(mut r, tip, p, "issue")?
         row.number = 1
@@ -359,7 +359,7 @@ fn issue_update(req: IssueChange) -> Issue
     let now = now_word()
     let done = IssueRow {}
     let sid = req.sid.trim().clone()
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update issue $sid of ${p.slug}") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update issue $sid of ${p.slug}", false) { mut r, tip =>
         let row = row_at<IssueRow>(mut r, tip, p, "issue", sid)?
         if req.title is .Some(x) && x.trim().len() > 0 { row.title = x.trim().clone() }
         if req.body is .Some(x) { row.body = x.clone() }
@@ -390,7 +390,7 @@ fn issue_delete(req: ItemRef) -> bool
 {
     let (p, _) = place_of(req.project)?
     let sid = good_sid(req.sid)?
-    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete issue $sid of ${p.slug}") { mut r, tip =>
+    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete issue $sid of ${p.slug}", false) { mut r, tip =>
         let path = row_path(p, "issue", sid)
         if r.stat(tip, path)? is .None { fail foundry.Error.NotFound("issue '$sid'") }
         let c = foundry.Change { author: "", message: "", remove: [path] }
@@ -414,7 +414,7 @@ fn comment_create(req: CommentNew) -> IssueComment
     let (p, _) = place_of(req.project)?
     let now = now_word()
     let row = CommentRow { created_at: now.clone(), updated_at: now.clone(), issue_sid: req.issue_sid.trim().clone(), author: foundry_server.author(), body: req.body.clone(), posted_at: now }
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Comment on issue ${row.issue_sid} of ${p.slug}") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Comment on issue ${row.issue_sid} of ${p.slug}", false) { mut r, tip =>
         let _ = row_at<IssueRow>(mut r, tip, p, "issue", row.issue_sid)?
         row.sid = next_sid([sid.clone() for (sid, _) in rows_at<CommentRow>(mut r, tip, p, "issue_comment")?])
         put_row(p, "issue_comment", row.sid, row)
@@ -451,7 +451,7 @@ fn milestone_set(req: MilestoneSpec) -> Milestone
     let (p, _) = place_of(req.project)?
     let now = now_word()
     let done = MilestoneRow {}
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set milestone: $title") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set milestone: $title", false) { mut r, tip =>
         let (sid, old) = sid_for<MilestoneRow>(mut r, tip, p, "milestone", req.sid)?
         done = MilestoneRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), title: title.clone(), description: req.description.clone(), state: req.state, due_date: deadline(req.due_date) }
         put_row(p, "milestone", sid, done)
@@ -476,7 +476,7 @@ fn board_set(req: BoardSpec) -> Board
     let (p, _) = place_of(req.project)?
     let now = now_word()
     let done = BoardRow {}
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set board: $title") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set board: $title", false) { mut r, tip =>
         let (sid, old) = sid_for<BoardRow>(mut r, tip, p, "board", req.sid)?
         done = BoardRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), title: title.clone(), description: req.description.clone(), state: req.state, columns: columns.clone() }
         put_row(p, "board", sid, done)
@@ -499,7 +499,7 @@ fn label_set(req: LabelSpec) -> Label
     let (p, _) = place_of(req.project)?
     let now = now_word()
     let done = LabelRow {}
-    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set label: $name") { mut r, tip =>
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set label: $name", false) { mut r, tip =>
         let (sid, old) = sid_for<LabelRow>(mut r, tip, p, "label", req.sid)?
         for (id, x) in rows_at<LabelRow>(mut r, tip, p, "label")? { if id != sid && x.name.lower() == name.lower() { fail foundry.Error.Exists("label '$name'") } }
         done = LabelRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), name: name.clone(), color: req.color.trim().clone(), description: req.description.clone() }

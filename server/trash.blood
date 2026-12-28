@@ -109,7 +109,7 @@ priv fn id_of(path: str) -> str { path[GROUPS.len() + 1..path.len() - 5].clone()
 
 fn trash_list(name: str) -> TrashListing needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     let items = trash_items(mut r, tip_or_empty(mut r, "")?)?
     let n = items.len()
     TrashListing { repo_name: name.clone(), items, count: n }
@@ -130,7 +130,7 @@ fn trash_file(req: TrashInput) -> TrashResult
     let id = random_id()?
     let names: Vec<str> = []
     let whole = false
-    let commit = on_tip(req.repo_name, "", "Trash $path") { mut r, tip =>
+    let commit = on_tip(req.repo_name, "", "Trash $path", false) { mut r, tip =>
         let c = nothing()
         names = []
         let s = seen_at(mut r, tip)?
@@ -163,7 +163,7 @@ fn trash_file(req: TrashInput) -> TrashResult
         c
     }?
     let r = foundry_server.reading(req.repo_name)?
-    defer foundry.Repo.close(move r)
+    defer foundry_server.done(move r)
     TrashResult { items: [i.clone() for i in trash_items(mut r, commit)? if names.contains(i.trash_name)], commit }
 }
 
@@ -186,7 +186,7 @@ fn trash_restore(req: RestoreInput) -> RestoreResult
     let wanted = req.trash_names.clone()
     let repo = req.repo_name.clone()
     let what = "Restore ${req.trash_names.len()} from the Trash"
-    let commit = on_tip(repo, "", what) { mut r, tip =>
+    let commit = on_tip(repo, "", what, false) { mut r, tip =>
         let c = nothing()
         let back: Vec<RestoredItem> = []
         let s = seen_at(mut r, tip)?
@@ -226,7 +226,7 @@ fn trash_empty(req: TrashEmptyInput) -> TrashEmptyResult
     if req.trash_names is .Some(names) { for name in names { if !is_trash_name(name) { fail say_no("'$name' is not a Trash item (it does not decode to a file path)") } } }
     if trash_list(req.repo_name)?.count == 0 && req.trash_names is .None { return TrashEmptyResult {} }
     let n: u64 = 0
-    let commit = on_tip(req.repo_name, "", "Empty the Trash") { mut r, tip =>
+    let commit = on_tip(req.repo_name, "", "Empty the Trash", false) { mut r, tip =>
         let c = nothing()
         let there = [i.trash_name.clone() for i in trash_items(mut r, tip)?]
         let gone: Set<str> = Set.new()

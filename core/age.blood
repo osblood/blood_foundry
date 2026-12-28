@@ -7,31 +7,58 @@ namespace foundry
 priv const AGE_COMMITS: u64 = 1000
 priv const AGE_TIME: u64 = 250_000_000
 
+/// Has `r.chain` start at `first`. True: the history goes further back than it does.
+priv fn chain_from(mut r: Repo, first: i64) -> bool needs { std.sys.Fs } fails { Error } {
+    let new: Vec<i64> = [first]
+    let from = r.chain.len()
+    while true {
+        if r.place.get_cloned(new[new.len() - 1]) is .Some(at) { from = at; new.truncate(new.len() - 1); break }
+        if new.len() == AGE_COMMITS { break }
+        let .Some(p) = parent_of(mut r, new[new.len() - 1])? else { break }
+        new.push(p)
+    }
+    if new.len() > 0 || from > 0 {
+        for i in from..r.chain.len() { if new.len() < AGE_COMMITS { new.push(r.chain[i]) } }
+        r.place = Map.new()
+        for i in 0..new.len() { r.place.insert(new[i], i) }
+        r.chain = move new
+    }
+    // An older commit can have come since: then the chain was not at its end.
+    while parent_of(mut r, r.chain[r.chain.len() - 1])? is .Some(p) {
+        if r.chain.len() == AGE_COMMITS { return true }
+        r.place.insert(p, r.chain.len())
+        r.chain.push(p)
+    }
+    false
+}
+
+priv fn parent_of(mut r: Repo, rid: i64) -> Option<i64> needs { std.sys.Fs } fails { Error } {
+    number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1 LIMIT 1", [num(rid)])?
+}
+
 /// Seconds since 1970 of the last change of each of `paths` in `commit`, back along first parents.
 /// Another mode is no change.
 pub fn Repo.changed_at(mut r: Repo, commit: str, paths: Vec<str>) -> Map<str, u64> needs { std.sys.Fs } fails { Error } {
     let out: Map<str, u64> = Map.new()
-    if paths.len() == 0 { return out }
+    let here = r.listed.len() > 0 && r.listed == commit
+    if here { for p in paths { if r.dated.get_cloned(p) is .Some(t) { out.insert(p.clone(), t) } } }
+    if paths.len() == out.len() { return out }
     let until = std.perf.now_ns() + AGE_TIME
-    let chain: Vec<i64> = [rid_of(mut r, commit)?]
-    let cut = false
-    while number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1 LIMIT 1", [num(chain[chain.len() - 1])])? is .Some(p) {
-        if chain.len() == AGE_COMMITS { cut = true; break }
-        chain.push(p)
-    }
-    let place: Map<i64, u64> = Map.new()
-    for i in 0..chain.len() { place.insert(chain[i], i) }
+    let first = rid_of(mut r, commit)?
+    let cut = chain_from(mut r, first)?
+    let chain = r.chain.clone()
     let doubtful = chain.len()
     let marked = rows(mut r, "SELECT mid FROM mlink_incomplete", [])?
-    for i in 0..marked.len() { if place.get_cloned(int_at(marked, i, 0)?) is .Some(at) { doubtful = std.num.min(doubtful, at) } }
+    for i in 0..marked.len() { if r.place.get_cloned(int_at(marked, i, 0)?) is .Some(at) { doubtful = std.num.min(doubtful, at) } }
 
     for path in paths {
+        if out.contains(path) { continue }
         if std.perf.now_ns() >= until { break }
         // A large file is there under the name of its list. A file that grew has had both names.
         let set = rows(mut r, "SELECT m.mid, m.fnid, m.fid FROM filename f JOIN mlink m ON m.fnid = f.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt("$path$LARGE_SUFFIX")])?
         let had: Map<u64, (i64, i64)> = Map.new()
         for i in 0..set.len() {
-            if place.get_cloned(int_at(set, i, 0)?) is .Some(at) { had.insert(at, (int_at(set, i, 1)?, int_at(set, i, 2)?)) }
+            if r.place.get_cloned(int_at(set, i, 0)?) is .Some(at) { had.insert(at, (int_at(set, i, 1)?, int_at(set, i, 2)?)) }
         }
         let .Some(now) = had.get_cloned(0) else { continue }
         let same: u64 = 1
@@ -41,7 +68,10 @@ pub fn Repo.changed_at(mut r: Repo, commit: str, paths: Vec<str>) -> Map<str, u6
         let when = rows(mut r, "SELECT mtime FROM event WHERE objid = ?1", [num(chain[same - 1])])?
         if when.len() > 0 {
             let seconds = julian_seconds(real_at(when, 0, 0)?)
-            if seconds > 0 { out.insert(path.clone(), seconds.to_u64()) }
+            if seconds > 0 {
+                out.insert(path.clone(), seconds.to_u64())
+                if here { r.dated.insert(path.clone(), seconds.to_u64()) }
+            }
         }
     }
     out

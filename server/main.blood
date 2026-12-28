@@ -36,26 +36,35 @@ pub fn main() -> u8 {
         let blocks = if args.len() > 2 { args[2].clone() } else { "$home/$NAME/dedupestor" }
         try { std.sys.Fs.make_dir_all(root)? } catch { e => { std.sys.Stdio.eprintln("$root: ${e.kind}"); return 1 } }
         let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name) }
+        // Before the first task starts: a thread that does not hold these signals back is
+        // ended by them, and the whole server with it.
+        let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+        defer { std.sys.Signals.close(move watch) ?? () }
         let bus = rpcbin.Bus.new()
         defer rpcbin.Bus.close(move bus)
         let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
-        provide { House.At(root, blocks, idle), std.sys.Signals.Live } {
-            // Before the first task starts: a thread that does not hold these signals back is
-            // ended by them, and the whole server with it.
-            let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
-            defer { std.sys.Signals.close(move watch) ?? () }
-            let code = provide { App } {
-                scope {
-                    // This sleep ends when the task is cancelled, and a flush that runs is finished first.
-                    let due = fork { while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) { flush_due(false) } }
-                    let code = rpcbin.serve_until_told(server, bus, watch)
-                    std.tasks.Task.cancel(move due)
-                    code
-                }
+        let shelf = std.sync.Mutex.new(Shelf.new())
+        defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+        provide { Allocator } { in_house(root, blocks, idle, shelf, bus, server, watch) }
+    }
+}
+
+/// Serves until it is told to stop. A part of its own, because a layer can hold only what was given.
+priv fn in_house(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shelf>, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
+{
+    provide { House.At(root, blocks, idle, shelf) } {
+        let code = provide { App } {
+            scope {
+                // This sleep ends when the task is cancelled, and a flush that runs is finished first.
+                let due = fork { while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) { flush_due(false); let_go(""); if House.is_time() { give_back() } } }
+                let code = rpcbin.serve_until_told(server, bus, watch)
+                std.tasks.Task.cancel(move due)
+                code
             }
-            // Nobody stages any more. What waits goes into the history before this ends.
-            flush_due(true)
-            code
         }
+        // Nobody stages any more. What waits goes into the history before this ends.
+        flush_due(true)
+        code
     }
 }

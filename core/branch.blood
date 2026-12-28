@@ -2,11 +2,35 @@
 namespace foundry
 
 /// The hash of the newest commit of a branch. `.None`: there is no such branch, or it is closed.
+/// The tip is the newest commit with this branch; of two at the same moment the one with the higher
+/// hash. It is nearly always among the last few commits, and those are quick to look at.
 priv fn tip_of(mut r: Repo, branch: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let last = rows(mut r, "SELECT objid, mtime FROM event WHERE type = 'ci' ORDER BY mtime DESC LIMIT $LOOKED_AT", [])?
+    let best: Option<(str, i64)> = .None
+    let when = 0.0
+    for i in 0..last.len() {
+        let time = real_at(last, i, 1)?
+        if best is .Some(_) && time != when { return open_tip(mut r, best)? }
+        let rid = int_at(last, i, 0)?
+        if named_branch(mut r, rid)? != .Some(branch.clone()) { continue }
+        let hash = hash_of(mut r, rid)?
+        if best is .Some((held, _)) && !(std.text.cmp(held, hash) is .Less) { continue }
+        best = .Some((move hash, rid))
+        when = time
+    }
+    if last.len() < LOOKED_AT { return open_tip(mut r, best)? }
+    // Not among the last ones, or more at the same moment than were looked at.
     let set = rows(mut r, "SELECT b.uuid, e.objid FROM tagxref x JOIN tag t ON t.tagid = x.tagid JOIN event e ON e.objid = x.rid JOIN blob b ON b.rid = x.rid WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value = ?1 AND e.type = 'ci' ORDER BY e.mtime DESC, b.uuid DESC LIMIT 1", [txt(branch)])?
     if set.len() == 0 { return .None }
     if is_closed(mut r, int_at(set, 0, 1)?)? { return .None }
     .Some(text_at(set, 0, 0)?)
+}
+
+priv const LOOKED_AT: u64 = 6
+
+priv fn open_tip(mut r: Repo, found: Option<(str, i64)>) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some((hash, rid)) = found else { return .None }
+    if is_closed(mut r, rid)? { .None } else { .Some(hash.clone()) }
 }
 
 /// Closing is a tag on the tip: a later commit is a new tip, and opens the branch again.

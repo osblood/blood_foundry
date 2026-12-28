@@ -1,0 +1,124 @@
+/// Repositories, and their staging areas, that stay open between calls. Opening one, and reading the list of its files again,
+/// took most of the time of a small call.
+namespace foundry_server
+
+/// So many stay open, with so many names of files together, and for so long without a call.
+priv const MOST_OPEN: u64 = 12
+priv const MOST_NAMES: u64 = 60_000
+priv const IDLE_NS: u64 = 30_000_000_000
+priv const QUIET_NS: u64 = 1_000_000_000
+priv const BUSY_NS: u64 = 5_000_000_000
+
+/// Those that nobody uses at the moment, the one of the last call at the end.
+pub linear struct Shelf {
+    priv free: Vec<foundry.Repo>
+    priv since: Vec<u64>
+    /// A call came since memory was last given back.
+    priv used: bool
+    priv given: u64
+    pub store: Option<foundry.Store>
+    /// What waited in each staging area, and the state its files had then.
+    pub waits: Map<str, Waits>
+}
+
+pub struct Waits { pub state: str, pub what: foundry.Pending }
+
+pub fn Shelf.new() -> Shelf { Shelf { free: Vec.new_linear<foundry.Repo>(), since: [], used: false, given: std.perf.now_ns(), store: .None, waits: Map.new() } }
+
+pub fn Shelf.close(move s: Shelf) needs { std.sys.Fs } {
+    let Shelf { free, .. } = move s
+    close_all(move free)
+}
+
+priv fn close_all(move all: Vec<foundry.Repo>) needs { std.sys.Fs } { for r in move all { foundry.Repo.close(move r) } }
+
+/// Takes out those for which `out` holds, by their place.
+priv fn Shelf.part(mut s: Shelf, out: Vec<bool>) -> Vec<foundry.Repo> {
+    let kept = Vec.new_linear<foundry.Repo>()
+    let gone = Vec.new_linear<foundry.Repo>()
+    let all = std.mem.replace(mut s.free, Vec.new_linear<foundry.Repo>())
+    let since: Vec<u64> = []
+    let i: u64 = 0
+    for r in move all {
+        if out[i] { gone.push_linear(move r) } else { kept.push_linear(move r); since.push(s.since[i]) }
+        i += 1
+    }
+    let none = std.mem.replace(mut s.free, move kept)
+    for r in move none { gone.push_linear(move r) }
+    s.since = move since
+    gone
+}
+
+/// The one that was used last, so that a few serve nearly all calls. One that can write also reads.
+pub fn Shelf.take(mut s: Shelf, file: str, write: bool) -> Vec<foundry.Repo> {
+    let n = s.since.len()
+    let out: Vec<bool> = Vec.filled<bool>(n, false)
+    for k in 0..n {
+        let r = s.free.view_linear()[n - 1 - k]
+        if r.path() == file && (r.is_writable() || !write) { out[n - 1 - k] = true; break }
+    }
+    s.part(out)
+}
+
+/// Keeps it, and gives back what is too much.
+pub fn Shelf.give(mut s: Shelf, move r: foundry.Repo) -> Vec<foundry.Repo> {
+    s.free.push_linear(move r)
+    s.since.push(std.perf.now_ns())
+    s.used = true
+    let n = s.since.len()
+    let out: Vec<bool> = Vec.filled<bool>(n, true)
+    let names: u64 = 0
+    for k in 0..n {
+        names += s.free.view_linear()[n - 1 - k].weight()
+        if k == MOST_OPEN || (k > 0 && names > MOST_NAMES) { break }
+        out[n - 1 - k] = false
+    }
+    s.part(out)
+}
+
+/// Whether it is time to give memory back: when calls came since the last time, and the last one is
+/// a second ago or they go on for so long.
+pub fn Shelf.is_time(mut s: Shelf) -> bool {
+    if !s.used { return false }
+    let now = std.perf.now_ns()
+    if s.since.len() > 0 && now - s.since[s.since.len() - 1] < QUIET_NS && now - s.given < BUSY_NS { return false }
+    s.used = false
+    s.given = now
+    true
+}
+
+/// Gives back those of `file`; without one, those that nobody asked for lately.
+pub fn Shelf.old(mut s: Shelf, file: str) -> Vec<foundry.Repo> {
+    let now = std.perf.now_ns()
+    let out: Vec<bool> = [if file.len() > 0 { s.free.view_linear()[i].path() == file } else { now - s.since[i] > IDLE_NS } for i in 0..s.since.len()]
+    s.part(out)
+}
+
+/// The store of all repositories here. It is opened once.
+priv fn the_store() -> foundry.Store needs { House, std.sys.Fs } fails { foundry.Error } {
+    if House.store() is .Some(s) { return s }
+    let s = foundry.Store.open(House.blocks())?
+    House.keep_store(s)
+    s
+}
+
+priv fn taken(file: str, write: bool) -> Option<foundry.Repo> needs { House, std.sys.Fs } {
+    let found = House.take(file, write)
+    let first: Option<foundry.Repo> = try found.pop_linear()
+    close_all(move found)
+    match move first {
+        .Some(r) => if r.can_stay() && (try r.wake()).is_ok() { .Some(move r) } else { foundry.Repo.close(move r); .None },
+        .None => .None,
+    }
+}
+
+/// Ends the use of a repository that `reading` or `writing` gave.
+pub fn done(move r: foundry.Repo) needs { House, std.sys.Fs } {
+    if r.can_stay() && (try r.rest()).is_ok() { close_all(House.give(move r)) } else { foundry.Repo.close(move r) }
+}
+
+/// Closes what is open of `file`, before its place gets another meaning; "": what is idle for long.
+pub fn let_go(file: str) needs { House, std.sys.Fs } {
+    close_all(House.old(file))
+    if file.len() > 0 { close_all(House.old(staged_file(file))) }
+}

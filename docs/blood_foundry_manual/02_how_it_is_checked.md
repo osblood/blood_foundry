@@ -14,19 +14,29 @@
 
 ## Memory and Processor, beside Rust
 
-`make bench` measures this server, and `make bench RUST=<hero_foundry>` the Rust one beside it. Four clients work at once in a repository of 2000 files. These are the means of two rounds on 28 December 2026, both servers as they are released.
+`make bench` measures this server, and `make bench RUST=<hero_foundry>` the Rust one beside it. Mostly four clients work at once, in a repository of 2000 files. These are the means of two rounds on 28 December 2026, after both were made quicker.
 
-| | Rust memory | Blood memory | Rust processor | Blood processor |
-|---|---|---|---|---|
-| Just started | 20 MB | 11 MB | | |
-| 2000 files in 4 commits | 55 MB | 37 MB | 480 ms | 245 ms |
-| 60 commits of one file | 75 MB | 49 MB | 1600 ms | 1890 ms |
-| 1000 reads of a small file | 75 MB | 50 MB | 150 ms | 3105 ms |
-| 200 lists of a folder | 75 MB | 50 MB | 865 ms | 2455 ms |
-| 200 times the last 50 commits | 75 MB | 57 MB | 10890 ms | 6715 ms |
-| 8 files of 4 MB written | 267 MB | 481 MB | 12930 ms | 33785 ms |
-| 20 files of 4 MB read | 193 MB | 159 MB | 375 ms | 360 ms |
+| | Rust memory | Blood memory | Rust processor | Blood processor | Rust time | Blood time |
+|---|---|---|---|---|---|---|
+| Just started | 23 MB | 11 MB | | | | |
+| 60 commits by four at once | 68 MB | 51 MB | 1365 ms | 985 ms | 2.7 s | 1.8 s |
+| 60 commits by one | 69 MB | 62 MB | 2290 ms | 1585 ms | 3.7 s | 2.6 s |
+| 400 staged writes | 62 MB | 92 MB | 685 ms | 1345 ms | 0.8 s | 1.7 s |
+| 4000 reads of a small file | 62 MB | 92 MB | 575 ms | 1150 ms | 0.16 s | 0.30 s |
+| 400 lists of a folder | 71 MB | 97 MB | 4040 ms | 2180 ms | 1.1 s | 0.6 s |
+| 200 times the last 50 commits | 75 MB | 97 MB | 400 ms | 325 ms | 0.11 s | 0.08 s |
+| 8 files of 4 MB written | 237 MB | 290 MB | 7140 ms | 7065 ms | 14.7 s | 8.4 s |
+| 12 small changes in files of 4 MB | 198 MB | 284 MB | 1895 ms | 4215 ms | 4.2 s | 2.8 s |
+| 20 commits with 10 000 files there | 217 MB | 199 MB | 910 ms | 2785 ms | 1.1 s | 3.6 s |
+| At rest after all of it | 77 MB | 84 MB | | | | |
 
-Memory is the most that was in use in that step. The most optimised builds (`--opt 3 --lto full` for Blood, `opt-level = 3` for `x86-64-v3` for Rust) differ little from these: Rust takes up to 40% less processor time in some steps and some more memory, Blood stays the same.
+Memory is the most that was in use in that step; at rest it is what the program holds for itself.
 
-**Small reads are slow in Blood**, because each call opens the repository and reads the list of all files of the commit again. Rust keeps both. **Large files cost Blood more** processor time and memory to write.
+**Why the last commits cost Blood more:** Rust stages each write, so writes that come together become one commit. Here each write is its own commit. With 10 000 files a commit adds 10 000 rows to the index, in Rust as well.
+
+## What Keeps It Quick
+
+- **Repositories stay open** between calls, at most 12, and go after 30 seconds without a call (`server/shelf.blood`). What was read of a commit is remembered, as a commit never changes.
+- **A commit waits for the disk once.** The log beside the file is folded into it at 32 MB, so pages that change in every commit are not written twice each time.
+- **A block of a large file is packed once.** The blocks of the version before, or of the same file elsewhere, are used again after they were read and compared.
+- **Free memory goes back** to the system after a second without calls, or every five seconds.

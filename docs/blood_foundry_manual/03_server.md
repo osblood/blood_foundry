@@ -35,6 +35,9 @@ Also other than in Rust:
 
 - **Groups.** `write_groups` and `admin_groups` are kept in the file and give no right. Rust asks other services who is in a group.
 - **Staged files over 64 KiB** are committed at once.
+- **A write is always its own commit.** In Rust writes that come at the same moment can share one.
+
+**A staged write does not wait for the disk**, here and in Rust. It is still there after a crash of the program, but the last ones can be lost when the power fails. A commit is on the disk when it is answered.
 
 ## Called as JSON
 

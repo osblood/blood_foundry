@@ -69,13 +69,19 @@ priv fn add_fence(mut index: Repo, address: str, source: str, until: i64) needs 
     let _ = run(mut index, "INSERT INTO producer_fence(locator, source_id, delete_after) VALUES (?1, ?2, ?3) ON CONFLICT(locator, source_id) DO UPDATE SET delete_after = max(delete_after, excluded.delete_after)", [blob(address)?, txt(source), num(until)])?
 }
 
-/// Writes a block and claims it. The index is locked meanwhile, so it cannot go in between.
-priv fn put_block(mut index: Repo, s: Store, source: str, address: str, sealed: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+/// A block that is ready to be written.
+priv struct Sealed { priv address: str, priv data: Vec<u8> }
+
+/// Writes blocks and claims them. The index is locked meanwhile, so none can go in between.
+priv fn put_some(mut index: Repo, s: Store, source: str, some: Vec<Sealed>) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if some.len() == 0 { return }
     let until = seconds() + GRACE
     atomic(mut index) { mut index =>
-        write_block(s, address, sealed)?
-        add_claim(mut index, address, source)?
-        add_fence(mut index, address, source, until)?
+        for b in some {
+            write_block(s, b.address, b.data)?
+            add_claim(mut index, b.address, source)?
+            add_fence(mut index, b.address, source, until)?
+        }
         next_epoch(mut index)?
     }?
 }

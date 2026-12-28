@@ -1,0 +1,54 @@
+/// What stays open between calls, and what never may.
+namespace foundry_server
+
+priv fn made(name: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry.Repo.create("/r/$name", .None)?
+    defer foundry.Repo.close(move r)
+    let _ = r.change(foundry.Change { author: "a", message: "m", put: [foundry.File.text("name", name)] })?
+}
+
+priv fn kept_or_new(file: str) -> foundry.Repo needs { House, std.sys.Fs } fails { foundry.Error } {
+    match taken(file, false) { .Some(r) => move r, .None => foundry.Repo.open(file)? }
+}
+
+/// The text in the repository that a call for this file gets, and leaves behind.
+priv fn call(file: str) -> str needs { House, std.sys.Fs } fails { foundry.Error } {
+    let r = kept_or_new("/r/$file")?
+    defer done(move r)
+    let tip = r.tip("")?
+    std.text.from_utf8_lossy(r.read(tip, "name")?)
+}
+
+priv fn is_kept(file: str) -> bool needs { House, std.sys.Fs } {
+    match taken("/r/$file", false) { .Some(r) => { done(move r); true }, .None => false }
+}
+
+test "a repository stays open, but not when its file is gone or is another one" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let shelf = std.sync.Mutex.new(Shelf.new())
+        defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+        on_shelf(shelf)?
+    }
+}
+
+priv fn on_shelf(shelf: std.sync.Mutex<Shelf>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, std.sys.IoError } {
+    provide { House.At("/r", "/blocks", 1000, shelf) } {
+        made("a")?
+        made("b")?
+        assert !is_kept("a") && call("a")? == "a" && is_kept("a") && call("a")? == "a"
+        // Another file in the same place.
+        std.sys.Fs.rename("/r/b", "/r/a")?
+        assert !is_kept("a") && call("a")? == "b"
+        std.sys.Fs.remove("/r/a")?
+        assert !is_kept("a")
+        // One that is let go is open no longer, and the others are.
+        made("c")?
+        made("d")?
+        assert call("c")? == "c" && call("d")? == "d"
+        let_go("/r/c")
+        assert !is_kept("c") && is_kept("d")
+        // Not more than so many.
+        for i in 0..MOST_OPEN + 4 { made("n$i")?; let _ = call("n$i")? }
+        assert !is_kept("d") && !is_kept("n3") && is_kept("n4") && is_kept("n${MOST_OPEN + 3}")
+    }
+}

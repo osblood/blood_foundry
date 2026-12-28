@@ -1,16 +1,25 @@
 /// How much memory the server keeps.
 namespace foundry_server
 
-extern service Allocator {
+/// glibc allows any thread to call these.
+shareable extern service Allocator {
     @target(os: "linux") priv fn mallopt(what: i32, value: i32) -> i32 = "mallopt";
+    @target(os: "linux") priv fn malloc_trim(keep: u64) -> i32 = "malloc_trim";
 }
 
 /// glibc's `M_ARENA_MAX`.
 priv const ARENAS: i32 = -8
+/// `M_MMAP_THRESHOLD`: what is larger goes back to the system as soon as it is free. Without this
+/// glibc raises the limit to 32 MB by itself, and then the content of large files stayed.
+priv const MMAP_FROM: i32 = -3
+priv const LARGE_BUFFER: i32 = 1_048_576
 
 /// By default glibc gives each thread its own pool of memory, and what is free in a pool stays
 /// there. With many threads that each do a large commit now and then, the server kept 565 MB where
 /// 49 MB is enough. Two pools for all, and it is not slower. To call before the first task starts.
 priv fn few_pools() needs { Allocator } {
-    if std.os.linux() { let _ = Allocator.mallopt(ARENAS, 2) }
+    if std.os.linux() { let _ = Allocator.mallopt(ARENAS, 2); let _ = Allocator.mallopt(MMAP_FROM, LARGE_BUFFER) }
 }
+
+/// Gives back what is free. It takes some milliseconds, so only when there is nothing to do.
+priv fn give_back() needs { Allocator } { if std.os.linux() { let _ = Allocator.malloc_trim(0) } }
