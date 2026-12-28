@@ -1,0 +1,165 @@
+/// Two copies of a repository can both go on by themselves. When they meet, a branch has more than
+/// one end, and this joins them. Nothing is lost: what cannot be merged is kept beside the file, as
+/// `NAME.conflict-HASH.EXT`. Every copy makes the same commit of the same ends, to the byte.
+namespace foundry
+
+/// Who makes these commits, here and in Rust.
+pub const JOINER: str = "hero_foundry"
+
+/// A file by the name it has for a person.
+priv struct Held {
+    /// The content, or for a large file its list.
+    priv hash: str
+    priv large: bool
+    /// The commit that it comes from.
+    priv from: str
+}
+
+priv struct Joined {
+    priv files: Map<str, Held>
+    /// Content that was merged here, by path.
+    priv fresh: Map<str, Vec<u8>> = Map.new()
+}
+
+/// Joins every open branch that has more than one end, and gives the new commits. Not for a
+/// repository whose commits must be signed: whoever calls this looks at that.
+pub fn Repo.join_ends(mut r: Repo) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
+    let out: Vec<str> = []
+    for b in r.branches()? {
+        let done = atomic(mut r) { mut r =>
+            let ends = r.leaves(b.name)?
+            if ends.len() < 2 { "" } else { join(mut r, b.name, ends)? }
+        }?
+        if done.len() > 0 { out.push(move done) }
+    }
+    out
+}
+
+priv fn join(mut r: Repo, branch: str, ends: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
+    let j = joined_files(mut r, ends)?
+    let tree = Tree { fresh: [] }
+    for path in j.files.keys() {
+        let .Some(h) = j.files.get_cloned(path) else { continue }
+        let data = if j.fresh.get_cloned(path) is .Some(d) { d } else { r.artifact(h.hash)? }
+        tree.fresh.push(File { path: path.clone(), data: move data })
+        if h.large { let _ = tree.large.insert(path.clone()) }
+    }
+    let newest: i64 = 0
+    for end in ends {
+        let content = r.artifact(end)?
+        if time_ms(parsed(content, false)?.time) is .Some(ms) && ms > newest { newest = ms }
+    }
+    let names = std.text.join([e[0..12].clone() for e in ends], ", ")
+    let about = About { author: JOINER, message: "Reconcile concurrent commits on $branch: $names", parents: ends.clone(), branch: .Some(branch.clone()), at: .Some(newest + 10) }
+    add_commit(mut r, tree, about)?
+}
+
+priv fn files_of(mut r: Repo, commit: str) -> Map<str, Held> needs { std.sys.Fs } fails { Error } {
+    let out: Map<str, Held> = Map.new()
+    for e in r.tree(commit)? {
+        // Without a store a large file shows as its list. It is one all the same.
+        let stored = stored_path(e)
+        let large = stored.ends_with(LARGE_SUFFIX)
+        let path = if large { stored[0..stored.len() - LARGE_SUFFIX.len()].clone() } else { stored.clone() }
+        let _ = out.insert(path, Held { hash: e.hash.clone(), large, from: commit.clone() })
+    }
+    out
+}
+
+priv fn same(a: Option<Held>, b: Option<Held>) -> bool {
+    match (a, b) { (.None, .None) => true, (.Some(x), .Some(y)) => x.large == y.large && x.hash == y.hash, _ => false }
+}
+
+/// The first of `ends` wins where only one can.
+priv fn joined_files(mut r: Repo, ends: Vec<str>) -> Joined needs { std.sys.Fs } fails { Error } {
+    let out = Joined { files: files_of(mut r, ends[0])? }
+    for i in 1..ends.len() {
+        let old: Map<str, Held> = match r.common_base(ends[0], ends[i])? { .Some(b) => files_of(mut r, b)?, .None => Map.new() }
+        let theirs = files_of(mut r, ends[i])?
+        let paths: Vec<str> = []
+        for side in [old.keys(), out.files.keys(), theirs.keys()] { for p in side { paths.push(p.clone()) } }
+        paths.sort_by() { x, y => std.text.cmp(x, y) }
+        let next: Map<str, Held> = Map.new()
+        let beside: Vec<(str, Held)> = []
+        for k in 0..paths.len() {
+            if k > 0 && paths[k] == paths[k - 1] { continue }
+            let path = paths[k].clone()
+            let was = old.get_cloned(path)
+            let a = out.files.get_cloned(path)
+            let b = theirs.get_cloned(path)
+            // Who may do what is never kept twice.
+            let rules = path == ".foundry" || path.starts_with(".foundry/")
+            let untouched = same(was, a) && (rules || !out.fresh.contains(path))
+            let take: Option<Held> = if same(a, b) && !rules { a.clone() } else if untouched { b.clone() } else if rules || same(was, b) { a.clone() } else {
+                match (a.clone(), b.clone()) {
+                    (.Some(x), .None) => Option.Some(x),
+                    (.None, .Some(y)) => { beside.push((path.clone(), y)); Option<Held>.None }
+                    (.Some(x), .Some(y)) => {
+                        match merged_text(mut r, path, was, x, y, out.fresh)? {
+                            .Some(data) => {
+                                let hash = sha3_hex(data)
+                                let _ = out.fresh.insert(path.clone(), data)
+                                Option.Some(Held { hash, large: false, from: ends[0].clone() })
+                            }
+                            .None => { beside.push((path.clone(), y)); Option.Some(x) }
+                        }
+                    }
+                    _ => Option<Held>.None,
+                }
+            }
+            if take is .Some(h) { let _ = next.insert(move path, h) }
+        }
+        for (path, h) in beside { let _ = next.insert(name_beside(next, path, ends[i]), h.clone()) }
+        out.files = move next
+    }
+    apart(mut out)
+    out
+}
+
+/// Both changed the file. `.None`: only a person can say what it should be.
+priv fn merged_text(mut r: Repo, path: str, was: Option<Held>, a: Held, b: Held, fresh: Map<str, Vec<u8>>) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Error } {
+    if a.large || b.large || (was is .Some(o) && o.large) { return .None }
+    let xs = if fresh.get_cloned(path) is .Some(d) { d } else { r.artifact(a.hash)? }
+    let ys = r.artifact(b.hash)?
+    let base: Vec<u8> = if was is .Some(o) { r.artifact(o.hash)? } else { [] }
+    if !std.bytes.is_valid_utf8(xs) || !std.bytes.is_valid_utf8(ys) || !std.bytes.is_valid_utf8(base) { return .None }
+    let done = diff.merge_lines_3way(base, xs, ys, diff.Merge3Options { style: .Diff3, base_label: "original", ours_label: "ours", theirs_label: "theirs" })
+    if done.conflicts > 0 { .None } else { .Some(done.bytes.view_of().to_vec()) }
+}
+
+/// Where the name ends and what comes after its last dot begins. `.env` has no such end.
+priv fn split_name(path: str) -> (str, str) {
+    let slash: u64 = 0
+    let dot: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { slash = i + 1; dot = .None }
+        if path.byte(i) == '.' { dot = .Some(i) }
+    }
+    if dot is .Some(d) && d > slash && d + 1 < path.len() { (path[0..d].clone(), path[d..path.len()].clone()) } else { (path.clone(), "") }
+}
+
+/// A free name beside `path` for what `commit` had there.
+priv fn name_beside(taken: Map<str, Held>, path: str, commit: str) -> str {
+    let (stem, ext) = split_name(path)
+    let first = "$stem.conflict-${commit[0..12]}$ext"
+    if !taken.contains(first) { return first }
+    let (stem, ext) = split_name(first)
+    let n: u64 = 2
+    while taken.contains("$stem-$n$ext") { n += 1 }
+    "$stem-$n$ext"
+}
+
+/// A path cannot be a file and a folder: such a file gets another name.
+priv fn apart(mut j: Joined) {
+    let folders: Set<str> = Set.new()
+    let paths = [p.clone() for p in j.files.keys()]
+    for p in paths { for k in 1..p.len() { if p.byte(k) == '/' { let _ = folders.insert(p[0..k].clone()) } } }
+    paths.sort_by() { x, y => std.text.cmp(x, y) }
+    for p in paths {
+        if !folders.contains(p) { continue }
+        let .Some(h) = j.files.remove(p) else { continue }
+        let name = name_beside(j.files, p, h.from)
+        if j.fresh.remove(p) is .Some(data) { let _ = j.fresh.insert(name.clone(), data) }
+        let _ = j.files.insert(move name, h)
+    }
+}

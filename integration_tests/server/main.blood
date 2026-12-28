@@ -344,6 +344,35 @@ priv fn signatures() needs { foundry_server.repo.RepoApi, foundry_server.server.
     holds(foundry_server.server.ServerApi.server_get_signing_identity()?.reachable, "who signs here")?
 }
 
+/// A repository as one file, out and in again.
+priv fn transfer(service: str) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
+    let x = foundry_server.repo.RepoApi.repo_export(REPO)?
+    holds(x.repo_name == REPO && x.objects > 5 && x.blocks > 0 && x.missing_blocks == 0 && x.sha256.len() == 64, "a repository in one file")?
+    let give = foundry_server.repo.ImportInput { file: x.file.clone() }
+    refused(try foundry_server.repo.RepoApi.repo_import(give), -32000, "Repository file refused: Repository '$REPO' already exists")?
+    let other = foundry_client.connect_as(service, true)?
+    defer { foundry_client.disconnect(other) ?? () }
+    provide { foundry_server.repo.RepoApi.Remote(other) } {
+        refused(try foundry_server.repo.RepoApi.repo_import(give), -32001, "repo.import of a new repository requires an administrator")?
+        refused(try foundry_server.repo.RepoApi.repo_import(foundry_server.repo.ImportInput { file: "", repo_name: .Some(REPO), merge: .Some(true) }), -32002, "")?
+        refused(try foundry_server.repo.RepoApi.repo_export(REPO), -32002, "")?
+    }
+    refused(try foundry_server.repo.RepoApi.repo_import(foundry_server.repo.ImportInput { file: "AAAA" }), -32000, "Repository file refused: ")?
+    refused(try foundry_server.repo.RepoApi.repo_import(foundry_server.repo.ImportInput { file: "?" }), -32602, "file is not base64")?
+    let copy = foundry_server.repo.RepoApi.repo_import(foundry_server.repo.ImportInput { repo_name: .Some("Test-Copy"), ..give.clone() })?
+    holds(copy.created && copy.repo_name == "test_copy" && copy.objects == x.objects && copy.blocks == x.blocks, "a repository from a file")?
+    let here = foundry_server.repo.RepoApi.repo_get_info(REPO)?
+    let there = foundry_server.repo.RepoApi.repo_get_info("test_copy")?
+    holds(here.trunk_tip == there.trunk_tip && here.code == there.code, "the copy is the same")?
+    // Both go on, and become one again.
+    let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: "test_copy", ..put("moved/there", "there") })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("moved/here", "here"))?
+    let y = foundry_server.repo.RepoApi.repo_export("test_copy")?
+    let both = foundry_server.repo.RepoApi.repo_import(foundry_server.repo.ImportInput { file: y.file.clone(), repo_name: .Some(REPO), merge: .Some(true) })?
+    holds(!both.created && both.objects == 2 && read("", "moved/there")? == "there" && read("", "moved/here")? == "here", "two copies that become one")?
+    holds(foundry_server.server.ServerApi.server_delete_repository("test_copy")?, "the copy is taken away")?
+}
+
 /// Whether the commit that was just made has a signature.
 priv fn signed_or(w: Result<foundry_server.repo.WriteResult, rpcbin.Fault>) -> bool needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
     holds(w is .Ok(_), "a commit that should be signed lands")?
@@ -400,6 +429,8 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     say("ok: many at once")
     signatures()?
     say("ok: signatures")
+    transfer(service)?
+    say("ok: a repository in one file")
     strangers(service, peer)?
     say("ok: strangers")
     staging()?

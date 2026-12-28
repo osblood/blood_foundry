@@ -9,4 +9,4 @@ publish = false
 [workspace]
 
 [dependencies]
-hero_foundry_core = { git = "https://forge.ourworld.tf/lhumina_code/hero_foundry.git", branch = "development", default-features = false, features = ["dedupestor"] }
+hero_foundry_core = { git = "https://forge.ourworld.tf/lhumina_code/hero_foundry.git", branch = "development", default-features = false, features = ["dedupestor", "sync-core"] }

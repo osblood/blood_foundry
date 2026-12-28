@@ -1,7 +1,7 @@
 /// What the domain `repo` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.repo
 
-pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.tasks.Tasks } {
+pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
     fn repo_list_files(req: ListFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_files(req.repo_name, req.branch, req.directory)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_recent_files(req: RecentFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { recent_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_read_file(req: ReadFileInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_file(req.repo_name, req.branch, req.path)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -70,8 +70,8 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std
     fn repo_get_sync_completeness(repo_name: str) -> RepoSyncCompleteness fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoSyncCompleteness { state: .Unobserved } }
     fn repo_get_sync_health(repo_name: str) -> RepoSyncHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoSyncHealth { state: .Unobserved } }
     fn repo_list_write_locks(repo_name: str) -> RepoWriteLocks fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoWriteLocks { repo_name: repo_name.clone() } }
-    fn repo_export(repo_name: str) -> ExportResult fails { rpcbin.Fault } { rpcbin.not_made("repo_export")? }
-    fn repo_import(req: ImportInput) -> ImportResult fails { rpcbin.Fault } { rpcbin.not_made("repo_import")? }
+    fn repo_export(repo_name: str) -> ExportResult fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { export(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_import(req: ImportInput) -> ImportResult fails { rpcbin.Fault } { may_import(req)?; try { import(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_init(path: str) -> RepoOpenResult fails { rpcbin.Fault } { foundry_server.admin_only("repo_init")?; try { init(path)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_open(req: OpenRepoInput) -> RepoOpenResult fails { rpcbin.Fault } { foundry_server.admin_only("repo_open")?; try { open(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_reset(req: ResetRepoInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { reset(req)? } catch { e => fail foundry_server.fault_of(e) } }

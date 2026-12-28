@@ -1,0 +1,77 @@
+/// `repo_export` and `repo_import`: a whole repository in one file.
+namespace foundry_server.repo
+
+fn export(name: str) -> ExportResult
+    needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    // To write, because what was staged is committed first: the file has what a reader sees now.
+    let r = if foundry_server.is_writable(name)? { foundry_server.writing(name)? } else { foundry_server.reading(name)? }
+    defer foundry_server.done(move r)
+    let (file, info) = r.export(name)?
+    ExportResult {
+        size: file.len(), sha256: std.enc.hex_str(std.crypto.sha256(file)), file: std.enc.base64_str(file, .Standard), repo_name: info.name.clone(), project_code: info.project_code.clone(),
+        objects: info.objects, blocks: info.blocks, missing_blocks: info.missing_blocks, unpacked_size: info.unpacked,
+    }
+}
+
+/// A new repository brings its own list of users, so only an admin of this Hero adds one. That is
+/// asked before the file is read, which takes memory.
+fn may_import(req: ImportInput) needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    if foundry_server.is_admin() { return }
+    let name = foundry.repo_name(req.repo_name ?? "")
+    if name.len() == 0 || !(req.merge ?? false) { fail foundry_server.forbidden("repo.import of a new repository requires an administrator; to merge into your own, give repo_name and merge") }
+    foundry_server.allow(name, .Admin)?
+}
+
+fn import(req: ImportInput) -> ImportResult
+    needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    if req.file.len() > (foundry.MAX_BUNDLE + 2) / 3 * 4 { fail .BadBundle("too_large: the file exceeds ${foundry.MAX_BUNDLE} bytes") }
+    let file = try { std.enc.base64_decode_vec(std.bytes.of_str(req.file), .Standard)? } catch { _ => fail .Invalid("file is not base64") }
+    let b = foundry.Bundle.read(file)?
+    let asked = req.repo_name ?? ""
+    let name = foundry.repo_name(if asked.len() > 0 { asked } else { b.info().name })
+    if name.len() == 0 { fail .Invalid("repo_name must contain at least one ascii alphanumeric character") }
+    let there = foundry_server.note_of(name)? is .Some(_) || foundry_server.there(foundry_server.own_file(name)?)?
+    if there && (req.merge ?? false) { return merge_in(name, b)? }
+    if there { fail .BadBundle("Repository '$name' already exists; give another name, or merge") }
+
+    // It is made under a name that no list shows, and gets its own when its history is whole.
+    let root = foundry_server.House.root()
+    let work = "$root/.import-${try { std.Uuid.v4()?.text() } catch { e => fail .Io { path: "random", why: "$e" } }}"
+    try { std.sys.Fs.make_dir_all(work)? } catch { e => fail foundry_server.io_error(work, e) }
+    let info = b.info()
+    let place = work.clone()
+    match (try placed(b, name, mut place)) {
+        .Ok(_) => ImportResult { repo_name: name, project_code: info.project_code.clone(), created: true, objects: info.objects, blocks: info.blocks, missing_blocks: info.missing_blocks },
+        .Err(e) => {
+            foundry_server.let_go("$place/db.foundry")
+            std.sys.Fs.remove_tree(place) ?? ()
+            fail e
+        }
+    }
+}
+
+/// `place` is where the folder is now.
+priv fn placed(b: foundry.Bundle, name: str, mut place: str) needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    b.restore("$place/db.foundry")?
+    let folder = "${foundry_server.House.root()}/$name"
+    try { std.sys.Fs.rename(place, folder)? } catch { e => fail foundry_server.io_error(folder, e) }
+    place = folder
+    let r = foundry_server.writing_only(name)?
+    defer foundry_server.done(move r)
+    let _ = r.take_blocks(b)?
+}
+
+priv fn merge_in(name: str, b: foundry.Bundle) -> ImportResult
+    needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    // A file does not go through the check of who signed, so it may not be the way around it.
+    if (foundry_server.policy_at(foundry_server.file_of(name)?)?.signing ?? "off") != "off" { fail .BadBundle("this repository checks signatures; bring the changes in with a sync") }
+    let r = foundry_server.writing(name)?
+    defer foundry_server.done(move r)
+    let new = r.merge_bundle(b)?
+    // The history is in, and stays. The next merge joins what this one could not.
+    if (try r.join_ends()) is .Err(e) { std.sys.Stdio.eprintln("$name: ends of a branch are not joined yet: $e") }
+    ImportResult { repo_name: name.clone(), project_code: new.project_code.clone(), created: false, objects: new.objects, blocks: new.blocks, missing_blocks: new.missing_blocks }
+}

@@ -3,6 +3,9 @@ use hero_foundry_core::Repository;
 use hero_foundry_core::dedupestor::DedupeStore;
 use hero_foundry_core::hash;
 use hero_foundry_core::repo::ConflictPolicy;
+use hero_foundry_core::repo::bundle::{self, Limits};
+
+const LIMITS: Limits = Limits { file_bytes: 45 << 20, unpacked_bytes: 512 << 20 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -22,6 +25,22 @@ fn main() -> Res<()> {
         ["large", path, store] => large(path, store),
         ["edit", path, store] => edit(path, store),
         ["huge", path, store] => huge(path, store),
+        ["export", path, store, out] => {
+            let (data, _) = bundle::export(&with_store(Repository::open_rw(path)?, store)?, "interop", LIMITS)?;
+            Ok(std::fs::write(out, data)?)
+        }
+        ["import", path, store, from] => {
+            // `path` is `.../NAME/db.foundry`, and the folder NAME is made.
+            let folder = std::path::Path::new(path).parent().ok_or("no folder")?;
+            let name = folder.file_name().and_then(|n| n.to_str()).ok_or("no name")?;
+            let store = std::sync::Arc::new(DedupeStore::open(store)?);
+            bundle::restore_new(&bundle::unpack(&std::fs::read(from)?, LIMITS)?, folder.parent().ok_or("no folder")?, name, store)?;
+            Ok(())
+        }
+        ["merge", path, store, from] => {
+            bundle::merge_into(&with_store(Repository::open_rw(path)?, store)?, &bundle::unpack(&std::fs::read(from)?, LIMITS)?)?;
+            Ok(())
+        }
         ["lose", path, store] => lose(path, store),
         ["many", path, store, branch, n] => many(path, store, branch, n.parse()?),
         _ => Err("see ../run.sh".into()),

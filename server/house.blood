@@ -61,6 +61,7 @@ pub fn fault_of(e: foundry.Error) -> rpcbin.Fault {
         .TooLarge { max } => refused("too_large: more than $max bytes"),
         .Moved { branch, .. } => refused("write_conflict: $branch moved"),
         .Conflicts(paths) => refused("conflicts: $paths"),
+        .BadBundle(why) => refused("Repository file refused: $why"),
         .Signing(why) => internal("Commit signing failed: $why"),
         .Damaged(what) => internal("damaged: $what"),
         .Io { path, why } => internal("$path: $why"),

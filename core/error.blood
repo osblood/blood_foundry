@@ -24,4 +24,6 @@ pub enum Error {
     Conflicts(str)
     /// The commit had to be signed, and was not.
     Signing(str)
+    /// A repository file that is not taken.
+    BadBundle(str)
 }

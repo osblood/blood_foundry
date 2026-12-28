@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 89 of the 121 methods work. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 91 of the 121 methods work. The others answer that they are not written yet.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -26,6 +26,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Files | read, write, delete, move, copy, find, folders, large files, writes that check what was there |
 | History | commits, differences, files of an older commit, tags, branches, merge |
 | Staging | `repo_stage` answers at once and shows in the files; it is committed after 10 seconds without another |
+| Moving | `repo_export` gives a whole repository as one file, `repo_import` makes one of it or adds it to a copy |
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
 | Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
@@ -37,7 +38,6 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 |---|---|
 | Sync with another Hero, sharing, remotes | 21 |
 | Web sync | 9 |
-| Export and import | 2 |
 
 Also other than in Rust:
 
@@ -47,6 +47,8 @@ Also other than in Rust:
 **A staged write does not wait for the disk**, here and in Rust. It is still there after a crash of the program, but the last ones can be lost when the power fails. A commit is on the disk when it is answered.
 
 **A write that changes nothing makes no commit**, here and in Rust: the answer has `no-changes` as its commit.
+
+**Two copies that both went on become one again.** A branch with more than one end is joined in one commit, the same one in Blood and Rust. What cannot be merged stays beside the file, as `NAME.conflict-HASH.EXT`.
 
 **The signing policy stays on this Hero**, in `db.foundry.policy.json` beside the repository. With `advisory` a commit that cannot be signed lands and is counted; with `required` it is refused.
 

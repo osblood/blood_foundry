@@ -19,6 +19,10 @@ pub fn main() -> u8 {
                 "large" => large(path, store)?,
                 "edit" => edit(path, store)?,
                 "huge" => huge(path, store)?,
+                "export" => export(path, store, branch)?,
+                "import" => import(path, store, branch)?,
+                "merge" => merge(path, store, branch)?,
+                "fork" => fork(path, store, branch)?,
                 "free" => free(path, store)?,
                 "many" => many(path, store, branch, std.num.parse_u64(args[4]) ?? 0)?,
                 _ => { std.sys.Stdio.eprintln("see ../run.sh"); return 2 }
@@ -94,6 +98,57 @@ priv fn edit(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.R
         foundry.File { path: "d/prose", data: move longer },
         foundry.File.text("over", "small now"),
     ] })?
+}
+
+/// The whole repository in the file `out`.
+priv fn export(path: str, store: str, out: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    let (data, _) = r.export("interop")?
+    try { std.sys.Fs.write(out, data)? } catch { e => fail .Io { path: out.clone(), why: "${e.kind}" } }
+}
+
+priv fn bundle(from: str) -> foundry.Bundle needs { std.sys.Fs } fails { foundry.Error } {
+    let data = try { std.sys.Fs.read(from)? } catch { e => fail .Io { path: from.clone(), why: "${e.kind}" } }
+    foundry.Bundle.read(data)?
+}
+
+priv fn import(path: str, store: str, from: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    let b = bundle(from)?
+    b.restore(path)?
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    let _ = r.take_blocks(b)?
+}
+
+priv fn merge(path: str, store: str, from: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, foundry.Signer } fails { foundry.Error } {
+    let b = bundle(from)?
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    let _ = r.merge_bundle(b)?
+    let _ = r.join_ends()?
+}
+
+/// One of two copies goes on by itself.
+priv fn fork(path: str, store: str, side: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    if side == "0" {
+        let lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+        let _ = r.change(foundry.Change { author: "ada", message: "base", put: [foundry.File.text(p, lines) for p in ["fork/both.txt", "fork/clash.txt", "fork/gone_a", "fork/gone_b", ".env", "fork/x.tar.gz", "fork/place", ".foundry/a.toml", ".foundry/b.toml"]] })?
+        return
+    }
+    let a = side == "1"
+    let put: Vec<foundry.File> = [
+        foundry.File.text("fork/both.txt", if a { "one\n2\n3\n4\n5\n6\n7\n8\n9\n" } else { "1\n2\n3\n4\n5\n6\n7\n8\nnine\n" }),
+        foundry.File.text("fork/clash.txt", "$side\n2\n3\n"), foundry.File.text(".env", "$side"), foundry.File.text("fork/x.tar.gz", "$side"),
+        foundry.File.text("fork/new_$side", side), foundry.File.text("fork/new", side), foundry.File.text(".foundry/a.toml", side),
+        foundry.File.text(if a { "fork/gone_b" } else { "fork/gone_a" }, "changed by $side"),
+        foundry.File { path: "d/noise", data: noise(200_000, if a { 11 } else { 12 }) },
+        foundry.File { path: "d/only_$side", data: noise(100_000, if a { 13 } else { 14 }) },
+        if a { foundry.File.text("fork/place", "a file") } else { foundry.File.text("fork/place/inside", "a folder") },
+    ]
+    let _ = r.change(foundry.Change { author: "ada", message: "side $side", put, remove: if a { ["fork/gone_a", ".foundry/b.toml"] } else { ["fork/gone_b", "fork/place"] } })?
 }
 
 /// So many blocks that their list is large as well.

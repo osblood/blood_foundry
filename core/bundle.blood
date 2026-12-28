@@ -1,0 +1,510 @@
+/// A whole repository in one file, to take it elsewhere. Either program reads the file of the other.
+///
+/// It is one zstd frame, and after it a frame that zstd passes over, with the SHA3-256 of the
+/// first. Unpacked:
+///
+///     hero-foundry-repo v1
+///     manifest LENGTH SHA3-256
+///     the manifest, in TOML
+///     every object, then every block of a large file, in the order of the manifest
+///
+/// Such a file can come from anybody. `Bundle.read` checks all of it before anything is written.
+/// What belongs to one Hero is not in it: signing policy, keys and shares.
+namespace foundry
+
+priv const FIRST_LINE: str = "hero-foundry-repo v1"
+priv const PACK_ALL: i32 = 9
+priv const SEAL: u64 = 40
+/// The largest file, and the most that it may unpack to: it is checked whole in memory.
+pub const MAX_BUNDLE: u64 = 47_185_920
+pub const MAX_UNPACKED: u64 = 536_870_912
+
+priv struct TagRow {
+    priv name: str
+    priv kind: i64
+    priv commit: str
+    priv mtime: f64
+    priv value: Option<str> = .None
+}
+
+/// What says that a tag was put.
+priv struct EventRow {
+    priv kind: str
+    priv object: str
+    priv mtime: f64
+    priv user: str
+    priv comment: str
+}
+
+priv struct Contents {
+    priv name: str
+    priv project_code: str
+    priv project_name: Option<str> = .None
+    priv created_at: i64
+    priv objects: Vec<(str, u64)>
+    priv blocks: Vec<(str, u64)> = []
+    /// Blocks of older versions that the one who made this did not have.
+    priv missing_blocks: Vec<str> = []
+    priv tags: Vec<TagRow> = []
+    priv events: Vec<EventRow> = []
+}
+
+/// A repository file that was checked.
+pub struct Bundle {
+    priv about: Contents
+    priv objects: Map<str, Vec<u8>>
+    priv blocks: Map<str, Vec<u8>>
+}
+
+/// What a file holds, or what of it was new.
+@derive(Eq, Show)
+pub struct BundleInfo {
+    pub name: str = ""
+    pub project_code: str = ""
+    pub objects: u64 = 0
+    pub blocks: u64 = 0
+    pub missing_blocks: u64 = 0
+    pub unpacked: u64 = 0
+}
+
+pub fn Bundle.info(b: Bundle) -> BundleInfo {
+    let n: u64 = 0
+    for (_, len) in b.about.objects { n += len }
+    for (_, len) in b.about.blocks { n += len }
+    BundleInfo { name: b.about.name.clone(), project_code: b.about.project_code.clone(), objects: b.about.objects.len(), blocks: b.about.blocks.len(), missing_blocks: b.about.missing_blocks.len(), unpacked: n }
+}
+
+priv fn too_large(what: str, n: u64, max: u64) -> Error { .BadBundle("too_large: $what is $n bytes, the limit is $max") }
+
+priv fn hash_named(name: str, data: [u8]) -> str { if name.len() == 40 { std.enc.hex_str(std.crypto.sha1(data)) } else { sha3_hex(data) } }
+
+// ---- making one ----
+
+/// The repository as one file.
+pub fn Repo.export(mut r: Repo, name: str) -> (Vec<u8>, BundleInfo) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let b = whole(mut r) { mut r => gathered(mut r, name)? }?
+    b.check()?
+    let info = b.info()
+    let file = packed(b)?
+    if file.len() > MAX_BUNDLE { fail too_large("the repository file", file.len(), MAX_BUNDLE) }
+    (file, info)
+}
+
+priv fn gathered(mut r: Repo, name: str) -> Bundle needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let total = (number(mut r, "SELECT COALESCE(sum(size), 0) FROM blob", [])? ?? 0).to_u64()
+    if total > MAX_UNPACKED { fail too_large("the repository", total, MAX_UNPACKED) }
+    let b = Bundle {
+        about: Contents { name: name.clone(), project_code: r.project_code()?, project_name: r.config("project-name")?, created_at: std.i64.div_floor(now_ms(), 1000), objects: [] },
+        objects: Map.new(), blocks: Map.new(),
+    }
+    let held: u64 = 0
+    for hash in r.artifacts()? {
+        let content = r.artifact(hash)?
+        held += content.len()
+        if held > MAX_UNPACKED { fail too_large("the repository", held, MAX_UNPACKED) }
+        b.about.objects.push((hash.clone(), content.len()))
+        let _ = b.objects.insert(hash.clone(), move content)
+    }
+    let tags = rows(mut r, "SELECT t.tagname, x.tagtype, b.uuid, x.mtime, x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid JOIN blob b ON b.rid = x.rid ORDER BY b.uuid, t.tagname", [])?
+    for i in 0..tags.len() {
+        let value: Option<str> = if tags.rows[i].vals[4] is .Null { .None } else { .Some(text_at(tags, i, 4)?) }
+        b.about.tags.push(TagRow { name: text_at(tags, i, 0)?, kind: int_at(tags, i, 1)?, commit: text_at(tags, i, 2)?, mtime: real_at(tags, i, 3)?, value })
+    }
+    let events = rows(mut r, "SELECT e.type, b.uuid, e.mtime, COALESCE(e.user, ''), COALESCE(e.comment, '') FROM event e JOIN blob b ON b.rid = e.objid WHERE e.type <> 'ci' ORDER BY b.uuid", [])?
+    for i in 0..events.len() {
+        b.about.events.push(EventRow { kind: text_at(events, i, 0)?, object: text_at(events, i, 1)?, mtime: real_at(events, i, 2)?, user: text_at(events, i, 3)?, comment: text_at(events, i, 4)? })
+    }
+    gather_blocks(mut r, mut b, held)?
+    b
+}
+
+priv fn gather_blocks(mut r: Repo, mut b: Bundle, held: u64) needs { std.sys.Fs } fails { Error } {
+    let lists = large_lists(b.objects)?
+    if lists.len() == 0 { return }
+    let .Some(store) = r.store.clone() else { fail .Invalid("the repository has large files and no block store") }
+    let used: Set<str> = Set.new()
+    let room = MAX_UNPACKED - held
+    for hash in lists {
+        let .Some(data) = b.objects.get_view(hash) else { fail .BadBundle("file $hash is needed and absent") }
+        walk(.Some(store.clone()), LargeFile.parse(data.view_of())?, mut b.blocks, mut used, mut room)?
+    }
+    let names = [n.clone() for n in used.items_view()]
+    names.sort_by() { x, y => std.text.cmp(x, y) }
+    for n in names {
+        if b.blocks.get_view(n) is .Some(data) { b.about.blocks.push((n.clone(), data.len())) } else { b.about.missing_blocks.push(n.clone()) }
+    }
+    if b.about.missing_blocks.len() == 0 { return }
+    // A copy may miss blocks of old versions. One of a file as it is now must be there.
+    let live: Set<str> = Set.new()
+    for branch in r.branches()? {
+        for e in r.tree(branch.tip)? {
+            if e.large && b.objects.get_view(e.hash) is .Some(data) { walk(.None, LargeFile.parse(data.view_of())?, mut b.blocks, mut live, mut room)? }
+        }
+    }
+    for n in b.about.missing_blocks { if live.contains(n) { fail .BadBundle("block $n of a current file is not on this Hero yet; let the sync finish first") } }
+}
+
+/// The hashes of the lists of all large files in all commits.
+priv fn large_lists(objects: Map<str, Vec<u8>>) -> Vec<str> fails { Error } {
+    let out: Set<str> = Set.new()
+    for hash in objects.keys() {
+        let .Some(data) = objects.get_view(hash) else { continue }
+        let data = data.view_of()
+        if is_signature(data) || !is_manifest(data) { continue }
+        for f in Manifest.parse(data)?.files { if f.hash is .Some(h) && is_list_name(f.path) { let _ = out.insert(h.clone()) } }
+    }
+    [h.clone() for h in out.items_view()]
+}
+
+priv fn is_list_name(path: str) -> bool { path.ends_with(LARGE_SUFFIX) }
+
+/// Names in `used` every block that a large file needs, also those that hold its list. With a store
+/// the blocks are read from it into `blocks`. What a list says that is not here stays unknown.
+priv fn walk(store: Option<Store>, f: LargeFile, mut blocks: Map<str, Vec<u8>>, mut used: Set<str>, mut room: u64) needs { std.sys.Fs } fails { Error } {
+    let at = f.clone()
+    for _ in 0..MAX_DEPTH {
+        let all = true
+        for k in at.blocks {
+            let name = std.enc.hex_str(k.address)
+            let _ = used.insert(name.clone())
+            if blocks.contains(name) { continue }
+            if store is .Some(s) && has_block(s, name)? {
+                let path = block_path(s, name)
+                let sealed = try { std.sys.Fs.read(path)? } catch { e => fail io(e) }
+                if sealed.len() > room { fail too_large("the repository", MAX_UNPACKED + 1, MAX_UNPACKED) }
+                room -= sealed.len()
+                let _ = blocks.insert(move name, move sealed)
+            } else { all = false }
+        }
+        if at.kind is .File || !all { return }
+        let inner: Vec<u8> = []
+        for k in at.blocks {
+            let .Some(sealed) = blocks.get_view(std.enc.hex_str(k.address)) else { return }
+            inner.push_bytes(open_block(k, sealed.view_of())?)
+            if inner.len() > MAX_ARTIFACT { fail .TooLarge { max: MAX_ARTIFACT } }
+        }
+        if blake3_24(inner) != at.hash { fail .BadBundle("a nested large-file manifest does not match its hash") }
+        at = LargeFile.parse(inner)?
+    }
+    fail .BadBundle("large-file manifests are nested too deep")
+}
+
+priv fn quoted(s: str) -> str { toml.format_toml_string(s) }
+
+priv fn pairs(name: str, list: Vec<(str, u64)>) -> str { "$name = [${std.text.join([ "[${quoted(n)}, $len]" for (n, len) in list], ", ")}]\n" }
+
+/// A number that TOML reads as one with a fraction.
+priv fn fraction(f: f64) -> str { let s = "$f"; if s.contains(".") || s.contains("e") { s } else { "$s.0" } }
+
+priv fn Contents.text(c: Contents) -> str {
+    let out: str = "name = ${quoted(c.name)}\nproject_code = ${quoted(c.project_code)}\n"
+    if c.project_name is .Some(n) { out.push("project_name = ${quoted(n)}\n") }
+    out.push("created_at = ${c.created_at}\n")
+    out.push(pairs("objects", c.objects))
+    out.push(pairs("blocks", c.blocks))
+    out.push("missing_blocks = [${std.text.join([quoted(m) for m in c.missing_blocks], ", ")}]\n")
+    if c.tags.len() == 0 { out.push("tags = []\n") }
+    if c.events.len() == 0 { out.push("events = []\n") }
+    for t in c.tags {
+        out.push("\n[[tags]]\nname = ${quoted(t.name)}\nkind = ${t.kind}\ncommit = ${quoted(t.commit)}\nmtime = ${fraction(t.mtime)}\n")
+        if t.value is .Some(v) { out.push("value = ${quoted(v)}\n") }
+    }
+    for e in c.events {
+        out.push("\n[[events]]\nkind = ${quoted(e.kind)}\nobject = ${quoted(e.object)}\nmtime = ${fraction(e.mtime)}\nuser = ${quoted(e.user)}\ncomment = ${quoted(e.comment)}\n")
+    }
+    out
+}
+
+priv fn packed(b: Bundle) -> Vec<u8> needs { zstd.Zstd } fails { Error } {
+    let about = b.about.text()
+    let all = std.bytes.Bytes.with_capacity(b.info().unpacked + about.len() + 200)
+    all.push_str("$FIRST_LINE\nmanifest ${about.len()} ${sha3_hex(about)}\n")
+    all.push_str(about)
+    for (hash, _) in b.about.objects { if b.objects.get_view(hash) is .Some(d) { all.push_bytes(d.view_of()) } }
+    for (name, _) in b.about.blocks { if b.blocks.get_view(name) is .Some(d) { all.push_bytes(d.view_of()) } }
+    let .Some(file) = zstd.compress(all.view_of(), PACK_ALL) else { fail .BadBundle("it could not be packed") }
+    let seal = std.crypto.sha3_256(file)
+    file.push_bytes([0x50, 0x2A, 0x4D, 0x18, 32, 0, 0, 0])
+    file.push_bytes(seal)
+    file
+}
+
+// ---- reading one ----
+
+priv const DAMAGED: str = "the file is damaged or cut short"
+
+/// Reads and checks such a file. Nothing is written.
+pub fn Bundle.read(file: [u8]) -> Bundle needs { std.sys.Fs } fails { Error } {
+    if file.len > MAX_BUNDLE { fail too_large("the file", file.len, MAX_BUNDLE) }
+    if file.len < SEAL { fail .BadBundle(DAMAGED) }
+    let frame = file[0..file.len - SEAL]
+    let seal = file[file.len - SEAL..file.len]
+    let head: [u8; 8] = [0x50, 0x2A, 0x4D, 0x18, 32, 0, 0, 0]
+    if seal[0..8] != head || seal[8..SEAL] != std.crypto.sha3_256(frame) { fail .BadBundle("$DAMAGED: its hash does not match") }
+    let all = try { std.compress.zstd.decompress(frame, MAX_UNPACKED + 2 * MAX_BUNDLE)? } catch { e => fail .BadBundle("$DAMAGED: $e") }
+
+    let at: u64 = 0
+    let version = line(all, mut at)?
+    if version != FIRST_LINE { fail .BadBundle("this Hero reads \"$FIRST_LINE\", the file says \"$version\"") }
+    let words = std.text.split(line(all, mut at)?, " ")
+    if words.len() != 3 || words[0] != "manifest" { fail .BadBundle("the file has no manifest") }
+    let len: u64 = std.num.parse_u64(words[1]) ?? std.u64.MAX
+    let text = part(all, mut at, len)?
+    if sha3_hex(text) != words[2] { fail .BadBundle("the manifest does not match its hash") }
+    let about = contents_of(text)?
+
+    let b = Bundle { about: move about, objects: Map.new(), blocks: Map.new() }
+    let stated: u64 = 0
+    for list in [b.about.objects.clone(), b.about.blocks.clone()] {
+        for (_, n) in list {
+            if n > MAX_UNPACKED || stated + n > MAX_UNPACKED { fail .BadBundle("too_large: the repository is over the limit of $MAX_UNPACKED bytes") }
+            stated += n
+        }
+    }
+    for (hash, n) in b.about.objects {
+        if hash != hash.lower() { fail .BadBundle("\"$hash\" is not an object name") }
+        if b.objects.contains(hash) { fail .BadBundle("object $hash is there twice") }
+        let _ = b.objects.insert(hash.clone(), part(all, mut at, n)?.to_vec())
+    }
+    for (name, n) in b.about.blocks {
+        check_block_name(name)?
+        if b.blocks.contains(name) { fail .BadBundle("block $name is there twice") }
+        let _ = b.blocks.insert(name.clone(), part(all, mut at, n)?.to_vec())
+    }
+    if at != all.len() { fail .BadBundle("the file holds more than its manifest states") }
+    try { b.check()? } catch { foundry.Error.BadBundle(why) => fail .BadBundle(why), e => fail .BadBundle("$e") }
+    b
+}
+
+/// Only what is known here may be in it: an unknown word can mean what this reader would lose.
+priv fn contents_of(text: [u8]) -> Contents fails { Error } {
+    let doc = try { toml.parse_bytes(text)? } catch { _ => fail unreadable() }
+    let .Table { entries } = doc else { fail unreadable() }
+    let c = Contents { name: "", project_code: "", created_at: 0, objects: [] }
+    let need: Set<str> = Set.new()
+    for e in entries {
+        let _ = need.insert(e.key.clone())
+        match e.key {
+            "name" => c.name = word_of(e.value)?,
+            "project_code" => c.project_code = word_of(e.value)?,
+            "project_name" => c.project_name = .Some(word_of(e.value)?),
+            "created_at" => c.created_at = whole_of(e.value)?,
+            "objects" => c.objects = pairs_of(e.value)?,
+            "blocks" => c.blocks = pairs_of(e.value)?,
+            "missing_blocks" => c.missing_blocks = [word_of(v)? for v in items_of(e.value)?],
+            "tags" => c.tags = [tag_of(v)? for v in items_of(e.value)?],
+            "events" => c.events = [event_of(v)? for v in items_of(e.value)?],
+            _ => fail unreadable(),
+        }
+    }
+    for name in ["name", "project_code", "created_at", "objects"] { if !need.contains(name) { fail unreadable() } }
+    c
+}
+
+priv fn unreadable() -> Error { .BadBundle("the manifest cannot be read") }
+priv fn word_of(v: toml.Value) -> str fails { Error } { match v { .Str { v: x } => x.clone(), _ => fail unreadable() } }
+priv fn whole_of(v: toml.Value) -> i64 fails { Error } { match v { .Int { v: x } => x, _ => fail unreadable() } }
+priv fn fraction_of(v: toml.Value) -> f64 fails { Error } { match v { .Float { v: x } => x, _ => fail unreadable() } }
+priv fn items_of(v: toml.Value) -> Vec<toml.Value> fails { Error } { match v { .Array { items } => items.clone(), _ => fail unreadable() } }
+
+priv fn pairs_of(v: toml.Value) -> Vec<(str, u64)> fails { Error } {
+    let out: Vec<(str, u64)> = []
+    for pair in items_of(v)? {
+        let two = items_of(pair)?
+        if two.len() != 2 { fail unreadable() }
+        let n = whole_of(two[1])?
+        if n < 0 { fail unreadable() }
+        out.push((word_of(two[0])?, n.to_u64()))
+    }
+    out
+}
+
+/// The parts of a table, which must be these: `need`, and perhaps `may`.
+priv fn parts_of(v: toml.Value, need: Vec<str>, may: str) -> Map<str, toml.Value> fails { Error } {
+    let .Table { entries } = v else { fail unreadable() }
+    let out: Map<str, toml.Value> = Map.new()
+    for e in entries {
+        if !need.contains(e.key) && e.key != may { fail unreadable() }
+        let _ = out.insert(e.key.clone(), e.value.clone())
+    }
+    for name in need { if !out.contains(name) { fail unreadable() } }
+    out
+}
+
+priv fn at_name(m: Map<str, toml.Value>, name: str) -> toml.Value fails { Error } { match m.get_cloned(name) { .Some(v) => v, .None => fail unreadable() } }
+
+priv fn tag_of(v: toml.Value) -> TagRow fails { Error } {
+    let m = parts_of(v, ["name", "kind", "commit", "mtime"], "value")?
+    TagRow {
+        name: word_of(at_name(m, "name")?)?, kind: whole_of(at_name(m, "kind")?)?, commit: word_of(at_name(m, "commit")?)?, mtime: fraction_of(at_name(m, "mtime")?)?,
+        value: match m.get_cloned("value") { .Some(x) => .Some(word_of(x)?), .None => .None },
+    }
+}
+
+priv fn event_of(v: toml.Value) -> EventRow fails { Error } {
+    let m = parts_of(v, ["kind", "object", "mtime", "user", "comment"], "")?
+    EventRow { kind: word_of(at_name(m, "kind")?)?, object: word_of(at_name(m, "object")?)?, mtime: fraction_of(at_name(m, "mtime")?)?, user: word_of(at_name(m, "user")?)?, comment: word_of(at_name(m, "comment")?)? }
+}
+
+priv fn line(all: [u8], mut at: u64) -> str fails { Error } {
+    for i in at..std.num.min(all.len, at + 128) {
+        if all[i] != '\n' { continue }
+        let text = try { std.bytes.to_str(all[at..i])? } catch { _ => fail .BadBundle("not a repository file") }
+        at = i + 1
+        return text
+    }
+    fail .BadBundle("not a repository file")
+}
+
+priv fn part(all: [u8], mut at: u64, n: u64) -> [u8] fails { Error } {
+    if n > all.len - at { fail .BadBundle(DAMAGED) }
+    at += n
+    all[at - n..at]
+}
+
+priv fn check_block_name(name: str) fails { Error } {
+    if name.len() != 48 || !is_hex(name) || name != name.lower() { fail .BadBundle("\"$name\" is not a block name") }
+}
+
+/// Every hash and every path; that nothing a commit needs is absent, and nothing is there unused.
+priv fn Bundle.check(b: Bundle) needs { std.sys.Fs } fails { Error } {
+    check_code(b.about.project_code)?
+    for hash in b.objects.keys() { if b.objects.get_view(hash) is .Some(d) && hash_named(hash, d.view_of()) != hash { fail .BadBundle("object $hash does not match its hash") } }
+    for name in b.blocks.keys() { if b.blocks.get_view(name) is .Some(d) && std.enc.hex_str(blake3_24(d.view_of())) != name { fail .BadBundle("block $name does not match its name") } }
+
+    let other: Set<str> = Set.new()
+    for e in b.about.events {
+        if e.kind == "ci" || !std.f64.is_finite(e.mtime) { fail .BadBundle("event of ${e.object} is not valid") }
+        if !b.objects.contains(e.object) { fail .BadBundle("event of absent object ${e.object}") }
+        if !other.insert(e.object.clone()) { fail .BadBundle("two events of object ${e.object}") }
+    }
+    let commits: Set<str> = Set.new()
+    let after: Vec<str> = []
+    let files: Vec<str> = []
+    for hash in b.objects.keys() {
+        let .Some(data) = b.objects.get_view(hash) else { continue }
+        let data = data.view_of()
+        if is_signature(data) { let _ = Signature.parse(data)?; continue }
+        if !is_manifest(data) { continue }
+        let m = Manifest.parse(data)?
+        for f in m.files { check_path(f.path)? }
+        if other.contains(hash) {
+            if m.files.len() > 0 || m.parents.len() > 0 { fail .BadBundle("object $hash is a check-in, not a tag") }
+            continue
+        }
+        let _ = commits.insert(hash.clone())
+        for p in m.parents { after.push(p.clone()) }
+        if m.baseline is .Some(p) { after.push(p.clone()) }
+        for f in m.files { if f.hash is .Some(h) { files.push(h.clone()) } }
+    }
+    for p in after { if !commits.contains(p) { fail .BadBundle("commit $p is needed and absent") } }
+    for f in files { if !b.objects.contains(f) { fail .BadBundle("file $f is needed and absent") } }
+
+    let missing: Set<str> = Set.new()
+    for n in b.about.missing_blocks { check_block_name(n)?; let _ = missing.insert(n.clone()) }
+    let used: Set<str> = Set.new()
+    let blocks = b.blocks.clone()
+    let room: u64 = 0
+    for hash in large_lists(b.objects)? { if b.objects.get_view(hash) is .Some(d) { walk(.None, LargeFile.parse(d.view_of())?, mut blocks, mut used, mut room)? } }
+    for n in used.items_view() { if !b.blocks.contains(n) && !missing.contains(n) { fail .BadBundle("block $n is needed and absent") } }
+    for n in b.blocks.keys() {
+        if !used.contains(n) { fail .BadBundle("a block belongs to no file") }
+        if missing.contains(n) { fail .BadBundle("a block is both there and named missing") }
+    }
+    for n in missing.items_view() { if !used.contains(n) { fail .BadBundle("a block belongs to no file") } }
+
+    let seen: Set<str> = Set.new()
+    for t in b.about.tags {
+        if !commits.contains(t.commit) { fail .BadBundle("tag \"${t.name}\" is on no commit") }
+        if t.name.len() == 0 || !std.f64.is_finite(t.mtime) || t.kind < 0 || t.kind > 2 { fail .BadBundle("tag \"${t.name}\" is not valid") }
+        if !seen.insert("${t.commit} ${t.name}") { fail .BadBundle("tag \"${t.name}\" is there twice") }
+    }
+}
+
+// ---- taking one in ----
+
+/// Makes a new repository of it in the empty place `path`. The blocks of large files come with
+/// `Repo.take_blocks`, when the repository is where it stays.
+pub fn Bundle.restore(b: Bundle, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let r = Repo.create(path, .Some(b.about.project_code.clone()))?
+    defer Repo.close(move r)
+    if b.about.project_name is .Some(n) { r.set_config("project-name", n)? }
+    atomic(mut r) { mut r =>
+        let _ = put_objects(mut r, b)?
+        let _ = rebuild_in(mut r)?
+        // The commits alone do not say which tags were taken away and which branches closed.
+        script(mut r, "DELETE FROM tagxref")?
+        script(mut r, "DELETE FROM tag")?
+        for t in b.about.tags { put_row(mut r, t)? }
+    }?
+}
+
+/// Puts the blocks of large files in the store.
+pub fn Repo.take_blocks(mut r: Repo, b: Bundle) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if b.about.blocks.len() == 0 { return 0 }
+    let .Some(store) = r.store.clone() else { fail .Invalid("no block store attached") }
+    let index = open_index(store)?
+    defer Repo.close(move index)
+    let fresh: u64 = 0
+    let some: Vec<Sealed> = []
+    for (name, _) in b.about.blocks {
+        let known = number(mut index, "SELECT 1 FROM reachability_claims WHERE locator = ?1 AND source_id = ?2", [blob(name)?, txt(r.source)])? is .Some(_)
+        if !known { fresh += 1 }
+        if b.blocks.get_cloned(name) is .Some(d) { some.push(Sealed { address: name.clone(), data: d }) }
+        if some.len() == TOGETHER { put_some(mut index, store, r.source, some)?; some.clear() }
+    }
+    put_some(mut index, store, r.source, some)?
+    fresh
+}
+
+/// Adds what the file has and this repository has not. Both must be copies of one project. A tag
+/// that is here stays on its commit. Two ends of a branch are to be joined after this.
+pub fn Repo.merge_bundle(mut r: Repo, b: Bundle) -> BundleInfo needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if !r.writable { fail .ReadOnly }
+    if r.project_code()? != b.about.project_code { fail .BadBundle("the file is of another project with the same name; import it under another name") }
+    let out = b.info()
+    out.blocks = r.take_blocks(b)?
+    out.objects = atomic(mut r) { mut r =>
+        let added = put_objects(mut r, b)?
+        let _ = rebuild_in(mut r)?
+        merge_tags(mut r, b, added)?
+        added.len()
+    }?
+    r.listed = ""
+    out
+}
+
+/// The objects that were not here, with their events.
+priv fn put_objects(mut r: Repo, b: Bundle) -> Set<str> needs { std.sys.Fs } fails { Error } {
+    let events: Map<str, EventRow> = Map.new()
+    for e in b.about.events { let _ = events.insert(e.object.clone(), e.clone()) }
+    let added: Set<str> = Set.new()
+    for (hash, _) in b.about.objects {
+        if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(_) { continue }
+        let .Some(data) = b.objects.get_view(hash) else { continue }
+        let rid = put_artifact(mut r, data.view_of(), hash, false)?
+        if events.get_view(hash) is .Some(e) { add_event(mut r, e.kind, rid, e.mtime, e.user, e.comment)? }
+        let _ = added.insert(hash.clone())
+    }
+    added
+}
+
+priv fn put_row(mut r: Repo, t: TagRow) needs { std.sys.Fs } fails { Error } {
+    let rid = rid_of(mut r, t.commit)?
+    put_tag(mut r, t.name, match t.kind { 0 => .Cancel, 1 => .Single, _ => .Passed }, rid, rid, t.mtime, t.value)?
+}
+
+priv fn merge_tags(mut r: Repo, b: Bundle, added: Set<str>) needs { std.sys.Fs } fails { Error } {
+    let branches: Set<str> = Set.new()
+    for t in b.about.tags { if t.name == "branch" && t.value is .Some(v) { let _ = branches.insert(v.clone()) } }
+    for t in b.about.tags {
+        let wanted = if t.name.starts_with("sym-") {
+            let name = t.name[4..t.name.len()].clone()
+            !branches.contains(name) && number(mut r, "SELECT 1 WHERE EXISTS(SELECT 1 FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = ?1) OR EXISTS(SELECT 1 FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = 'branch' AND x.value = ?2)", [txt(t.name), txt(name)])? is .None
+        } else {
+            // A branch that was closed there is closed here only when its last commit is new here.
+            t.name == "closed" && added.contains(t.commit)
+        }
+        if wanted { put_row(mut r, t)? }
+    }
+}

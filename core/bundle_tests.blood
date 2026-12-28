@@ -1,0 +1,107 @@
+namespace foundry
+
+/// A repository with a branch, a closed one, a tag, and a large file that changed.
+priv fn some_repo(folder: str) -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, Signer } fails { Error } {
+    let r = attached(folder)?
+    errdefer Repo.close(move r)
+    let one = r.change(Change { author: "ada", message: "a \"quoted\"\nmessage", put: [File.text("a b", "1\n2\n3\n"), File { path: "big", data: prose(300_000, 1) }] })?
+    let _ = put_data(mut r, "big", prose(300_000, 5))?
+    let _ = r.create_branch("side", one, "ada")?
+    let _ = r.create_branch("done", one, "ada")?
+    r.close_branch("done")?
+    let _ = r.add_tag("v1", one, "ada")?
+    r
+}
+
+priv fn why(r: Result<Bundle, Error>) -> str { match r { .Err(.BadBundle(w)) => w.clone(), .Err(e) => "another failure: $e", .Ok(_) => "it was taken" } }
+
+/// The same contents in another frame, with a seal that holds.
+priv fn sealed_again(b: Bundle) -> Vec<u8> needs { zstd.Zstd } fails { Error } { packed(b)? }
+
+test "a repository that is moved in one file is the same" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = some_repo("/a")?
+        defer Repo.close(move r)
+        let (file, info) = r.export("a")?
+        assert info.blocks > 1 && info.missing_blocks == 0 && info.objects == r.artifacts()?.len()
+        let b = Bundle.read(file)?
+        assert b.info() == info
+        try { std.sys.Fs.make_dir_all("/b")? } catch { e => fail io(e) }
+        b.restore("/b/db.foundry")?
+        let c = Repo.open_rw("/b/db.foundry")?
+        defer Repo.close(move c)
+        c.attach(Store.open("/other")?)?
+        // The repository claims what its history names as it is attached, so none is new to it.
+        assert c.take_blocks(b)? == 0
+        assert c.artifacts()? == r.artifacts()? && c.branches()? == r.branches()? && c.tags()? == r.tags()?
+        let tip = r.tip("")?
+        assert c.log(.None, 99)? == r.log(.None, 99)? && c.read(tip, "big")? == r.read(tip, "big")?
+        // All of it is there already.
+        let again = c.merge_bundle(b)?
+        assert again.objects == 0 && again.blocks == 0 && c.join_ends()?.len() == 0 && c.tags()? == r.tags()?
+        // Another project with the same name.
+        let d = attached("/d")?
+        defer Repo.close(move d)
+        assert (try d.merge_bundle(b)) is .Err(.BadBundle(_))
+    }
+}
+
+test "a repository file that is not right is not taken" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = some_repo("/a")?
+        defer Repo.close(move r)
+        let (file, _) = r.export("a")?
+        for at in [0u64, file.len() / 2, file.len() - 41, file.len() - 40, file.len() - 1] {
+            let bad = file.clone()
+            bad[at] = bad[at] ^ 1
+            assert why(try Bundle.read(bad)).starts_with(DAMAGED)
+        }
+        assert why(try Bundle.read(file[0..file.len() - 1])).starts_with(DAMAGED) && why(try Bundle.read([])) == DAMAGED
+
+        // From here the seal holds, and what is in it does not.
+        let b = Bundle.read(file)?
+        let (hash, len) = b.about.objects[0].clone()
+        let _ = b.objects.insert(hash.clone(), Vec.filled(len, 'x'))
+        assert why(try Bundle.read(sealed_again(b)?)) == "object $hash does not match its hash"
+        b = Bundle.read(file)?
+        let (name, len) = b.about.blocks[0].clone()
+        let _ = b.blocks.insert(name.clone(), Vec.filled(len, 'x'))
+        assert why(try Bundle.read(sealed_again(b)?)) == "block $name does not match its name"
+        b = Bundle.read(file)?
+        b.about.blocks.truncate(b.about.blocks.len() - 1)
+        assert why(try Bundle.read(sealed_again(b)?)).contains("is needed and absent")
+        b = Bundle.read(file)?
+        b.about.objects.truncate(1)
+        assert why(try Bundle.read(sealed_again(b)?)).contains("absent")
+        b = Bundle.read(file)?
+        b.about.tags.push(b.about.tags[0].clone())
+        assert why(try Bundle.read(sealed_again(b)?)).contains("is there twice")
+        b = Bundle.read(file)?
+        b.about.objects[0] = (hash.clone(), MAX_UNPACKED + 1)
+        assert why(try Bundle.read(sealed_again(b)?)).starts_with("too_large")
+    }
+}
+
+test "a file with a path outside the repository is not taken" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let data = sha3_hex("x")
+        let m = Manifest { time: "2026-01-01T00:00:00.000", author: "eve", message: "m", parents: [], files: [FileCard { path: "../out", hash: .Some(data.clone()), mode: .None }] }
+        let text = m.text()
+        let b = Bundle { about: Contents { name: "x", project_code: "abc", created_at: 0, objects: [(data.clone(), 1), (sha3_hex(text), text.len())] }, objects: Map.new(), blocks: Map.new() }
+        let _ = b.objects.insert(data, std.bytes.of_str("x"))
+        let _ = b.objects.insert(sha3_hex(text), std.bytes.of_str(text))
+        assert why(try Bundle.read(sealed_again(b)?)).contains("../out")
+    }
+}
+
+test "names beside a file" {
+    let none: Map<str, Held> = Map.new()
+    let hash = "0123456789abcdef"
+    for (path, name) in [("a/b.txt", "a/b.conflict-0123456789ab.txt"), ("a.b/c", "a.b/c.conflict-0123456789ab"), (".env", ".env.conflict-0123456789ab"), ("x.tar.gz", "x.tar.conflict-0123456789ab.gz"), ("x.", "x..conflict-0123456789ab")] {
+        assert name_beside(none, path, hash) == name
+    }
+    let some: Map<str, Held> = Map.new()
+    let _ = some.insert("a.conflict-0123456789ab.txt", Held { hash: "", large: false, from: "" })
+    let _ = some.insert("a.conflict-0123456789ab-2.txt", Held { hash: "", large: false, from: "" })
+    assert name_beside(some, "a.txt", hash) == "a.conflict-0123456789ab-3.txt"
+}

@@ -90,6 +90,38 @@ large() {
     diff <(blobs "$dir/large/rust-store") <(blobs "$dir/large/blood-store") >&2 || fail "the blocks after a change"
 }
 
+# A repository as one file: each reads that of the other. Two copies that went on by themselves
+# become one again, and whoever joins them, and on whichever side, makes the same commit.
+moved() {
+    m=$dir/moved; mkdir -p "$m/start"
+    "$rust" make "$m/start/db.foundry"; "$blood" more "$m/start/db.foundry"
+    "$blood" fork "$m/start/db.foundry" "$m/store" 0
+    for by in rust blood; do "${!by}" export "$m/start/db.foundry" "$m/store" "$m/$by.0"; done
+    for by in rust blood; do for from in rust blood; do
+        [ $by = rust ] || mkdir -p "$m/$by-$from"
+        "${!by}" import "$m/$by-$from/db.foundry" "$m/$by-store" "$m/$from.0"
+        same "$m/$by-$from/db.foundry" "$m/$by-store" "made by $by from the file of $from"
+        diff <("$rust" show "$m/start/db.foundry" "$m/store") <("$rust" show "$m/$by-$from/db.foundry" "$m/$by-store") >&2 || fail "a repository that was moved"
+        diff <(index "$m/start/db.foundry") <(index "$m/$by-$from/db.foundry") >&2 || fail "the index of a repository that was moved"
+        sqlite_ok "$m/$by-$from/db.foundry"
+    done; done
+    # The two sides, apart from each other.
+    for side in 1 2; do
+        mkdir -p "$m/side$side"; "$blood" import "$m/side$side/db.foundry" "$m/store$side" "$m/rust.0"
+        "$blood" fork "$m/side$side/db.foundry" "$m/store$side" $side; sleep 0.02
+        for by in rust blood; do "${!by}" export "$m/side$side/db.foundry" "$m/store$side" "$m/$by.$side"; done
+    done
+    for by in rust blood; do for side in 1 2; do
+        to=$m/joined-$by-$side; mkdir -p "$to"
+        "$blood" import "$to/db.foundry" "$to/store" "$m/$by.$side"
+        "${!by}" merge "$to/db.foundry" "$to/store" "$m/$by.$((3 - side))"
+        same "$to/db.foundry" "$to/store" "two copies joined by $by at side $side"
+        diff <("$rust" show "$m/joined-rust-1/db.foundry" "$m/joined-rust-1/store") <("$rust" show "$to/db.foundry" "$to/store") >&2 || fail "who joins two copies, and where"
+        "$blood" check "$to/db.foundry" "$to/store"; sqlite_ok "$to/db.foundry"
+    done; done
+    "$blood" show "$to/db.foundry" "$to/store" | grep -c 'conflict-' | grep -qv '^0$' || fail "nothing was kept beside"
+}
+
 # Both write to one repository and one store at the same time.
 together() {
     n=${1:-60}; both=$dir/both$n
@@ -132,6 +164,7 @@ killed() {
 if [ "${1:-}" = only ]; then "${@:2}"; echo "the same"; exit; fi
 small
 large
+moved
 together
 killed
 if [ "${1:-}" = big ]; then
