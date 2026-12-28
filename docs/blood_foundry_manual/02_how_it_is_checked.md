@@ -32,7 +32,7 @@
 
 Memory is the most that was in use in that step; at rest it is what the program holds for itself.
 
-**Why the last commits cost Blood more:** Rust stages each write, so writes that come together become one commit. Here each write is its own commit. With 10 000 files a commit adds 10 000 rows to the index, in Rust as well.
+**The last commits cost Blood three times the processor time of Rust**, and it is not known yet why. Both make one commit for each write, also when writes come at the same moment (counted: 60 writes by four clients are 60 commits in each), and both add a row to the index for each of the 10 000 files.
 
 ## What Keeps It Quick
 
