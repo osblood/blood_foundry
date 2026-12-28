@@ -1,0 +1,79 @@
+namespace foundry
+
+priv fn batch(author: str, put: Vec<File>, remove: Vec<str>) -> Batch { Batch { author: author.clone(), put: put.clone(), remove: remove.clone() } }
+
+priv fn names(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } { [e.path.clone() for e in r.tree(r.tip("")?)?] }
+
+test "a burst of staged writes is one commit" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = Repo.create("/db.foundry", .None)?
+        defer Repo.close(move r)
+        let s = Staging.open("/staged.db")?
+        defer Staging.close(move s)
+        assert s.pending()?.files == 0
+        assert s.flush(mut r, "none")? == ("", 0)
+        for i in 0..20u64 { assert s.add(mut r, batch("ada", [File.text("d/$i", "text $i")], []))? == [] }
+        assert s.add(mut r, batch("ada", [File.text("d/3", "new")], ["d/4", "not/there"]))? == []
+        let p = s.pending()?
+        assert p.files == 19 && p.seq == 21 && p.oldest > 0 && p.newest >= p.oldest
+        assert s.file("d/3")? is .Some(_) && s.file("d/4")? is .None
+        let (commit, n) = s.flush(mut r, "burst")?
+        assert n == 19 && r.tip("")? == commit && names(mut r)?.len() == 19
+        assert r.log(.Some(TRUNK), 9)?.len() == 1 && std.bytes.to_str(r.read(commit, "d/3")?)? == "new"
+        // A delete of what is committed waits too, and is counted.
+        let _ = s.add(mut r, batch("ada", [], ["d/3"]))?
+        assert s.pending()?.files == 1 && names(mut r)?.len() == 19
+        let _ = s.flush(mut r, "less")?
+        assert names(mut r)?.len() == 18 && s.pending()?.files == 0
+    }
+}
+
+test "each author has a commit" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = Repo.create("/db.foundry", .None)?
+        defer Repo.close(move r)
+        let s = Staging.open("/staged.db")?
+        defer Staging.close(move s)
+        for who in ["ada", "bob", "ada"] { let _ = s.add(mut r, batch(who, [File.text("$who/x", who), File.text("last", who)], []))? }
+        let _ = s.flush(mut r, "both")?
+        assert [c.author.clone() for c in r.log(.Some(TRUNK), 9)?].len() == 2
+        assert std.bytes.to_str(r.read(r.tip("")?, "last")?)? == "ada"
+    }
+}
+
+test "one after the other, when an author builds on the other" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = Repo.create("/db.foundry", .None)?
+        defer Repo.close(move r)
+        let s = Staging.open("/staged.db")?
+        defer Staging.close(move s)
+        let _ = r.change(Change { author: "ada", message: "a file", put: [File.text("a", "1")] })?
+        // `a` becomes a folder: ada takes the file away after bob's other write.
+        let _ = s.add(mut r, batch("bob", [File.text("b", "1")], []))?
+        let _ = s.add(mut r, batch("ada", [], ["a"]))?
+        let _ = s.add(mut r, batch("bob", [File.text("a/in", "1")], []))?
+        let _ = s.flush(mut r, "folder")?
+        assert names(mut r)? == ["a/in", "b"] && s.pending()?.files == 0
+    }
+}
+
+test "what must be absent, and what cannot be" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = Repo.create("/db.foundry", .None)?
+        defer Repo.close(move r)
+        let s = Staging.open("/staged.db")?
+        defer Staging.close(move s)
+        let _ = r.change(Change { author: "ada", message: "a file", put: [File.text("old", "1")] })?
+        let _ = s.add(mut r, batch("ada", [File.text("new", "1")], []))?
+        let b = Batch { author: "ada", put: [File.text("x", "1")], absent: ["x", "old", "new"] }
+        assert s.add(mut r, b)? == ["old", "new"] && s.pending()?.files == 1
+        assert (try s.add(mut r, batch("ada", [File.text("old/in", "1")], []))) is .Err(.Invalid(_))
+        assert (try s.add(mut r, batch("ada", [File.text("../x", "1")], []))) is .Err(.Invalid(_))
+        let _ = s.add(mut r, batch("ada", [File.text("f/in", "1")], []))?
+        assert (try s.add(mut r, batch("ada", [File.text("f", "1")], []))) is .Err(.Invalid(_))
+        // Once it is staged to go, its name is free.
+        assert s.add(mut r, Batch { author: "ada", put: [File.text("old/in", "1")], remove: ["old"], absent: ["old/in"] })? == []
+        let _ = s.flush(mut r, "all")?
+        assert names(mut r)? == ["f/in", "new", "old/in"]
+    }
+}

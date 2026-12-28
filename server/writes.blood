@@ -1,0 +1,292 @@
+/// The methods of `repo` that make a commit. There is no staging here: each write is a commit.
+namespace foundry_server.repo
+
+pub const SETTINGS: str = ".foundry/settings.toml"
+
+/// Another writer can come between looking and writing. Then it looks again, this many times.
+priv const TRIES: u64 = 20
+
+/// The names that are not for a client: lists of large files, uploads, and the trash's own notes.
+fn check_client_path(path: str) fails { foundry.Error } {
+    if path.ends_with(foundry.LARGE_SUFFIX) { fail .Invalid("'$path' is a reserved name: '${foundry.LARGE_SUFFIX}' is how a large file's manifest is stored") }
+    if path.starts_with(".incoming/") || path == ".incoming" { fail .Invalid("'$path' is a reserved location") }
+    if path.starts_with(".trash/.groups/") || path == ".trash/.groups" { fail .Invalid("'$path' is a reserved location: '.trash/.groups' is managed by Foundry") }
+    for part in path.split("/") { if part.len() == 0 || part == "." || part == ".." { fail .Invalid("not a path inside a repository: $path") } }
+}
+
+/// Only its own methods change what a repository says of itself and who may use it.
+priv fn check_moved(path: str) fails { foundry.Error } {
+    if path == ".foundry" || path.starts_with(".foundry/") { fail .Invalid("'$path' is a reserved location: '.foundry' is managed by Foundry, not moved into or out of") }
+}
+
+/// Makes the change that `plan` works out from the tip of the branch, and only on that tip. When
+/// another writer was first, `plan` looks again.
+/// `fails E` is what `plan` adds.
+@inline
+fn on_tip(repo_name: str, branch: str, message: str, plan: |mut foundry.Repo, str| -> foundry.Change from { plan } fails E) -> str
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, E }
+{
+    let r = foundry_server.writing(repo_name)?
+    defer foundry.Repo.close(move r)
+    let left = TRIES
+    loop {
+        let tip = tip_or_empty(mut r, branch)?
+        let c = plan(mut r, tip)?
+        c.branch = if branch.trim().len() == 0 { foundry.TRUNK } else { branch.clone() }
+        c.author = foundry_server.author()
+        c.message = message.clone()
+        c.base = .Some(tip)
+        left -= 1
+        match (try r.change(c)) {
+            .Ok(hash) => return hash,
+            .Err(e) => if !(e is .Moved { .. }) || left == 0 { fail e },
+        }
+    }
+}
+
+fn nothing() -> foundry.Change { foundry.Change { author: "", message: "" } }
+
+priv fn found(mut r: foundry.Repo, tip: str, path: str) -> Option<foundry.FileInfo> needs { std.sys.Fs } fails { foundry.Error } {
+    if tip.len() == 0 { .None } else { r.stat(tip, path)? }
+}
+
+priv fn has_folder(mut r: foundry.Repo, tip: str, path: str) -> bool needs { std.sys.Fs } fails { foundry.Error } {
+    if tip.len() == 0 { return false }
+    let f = r.folder(tip, path)?
+    f.files.len() + f.folders.len() > 0
+}
+
+/// A checked write says which content it replaces, so that nobody's change is lost unseen.
+priv fn check_expected(now: Option<foundry.FileInfo>, req: WriteFileInput, size: u64) fails { foundry_server.Refused } {
+    let .Some(expected) = req.expected_hash else { return }
+    let hash = match now { .Some(f) => f.hash.clone(), .None => "" }
+    if expected.len() == 0 && hash.len() > 0 { fail foundry_server.Refused { text: "path_exists: ${req.path}" } }
+    if expected != hash { fail foundry_server.Refused { text: "write_conflict: ${req.path} now $hash" } }
+    if size == 0 && now is .Some(f) && (f.size ?? 0) > 0 && !(req.allow_empty ?? false) { fail foundry_server.Refused { text: "empty_overwrite: ${req.path}" } }
+}
+
+fn write_file(req: WriteFileInput) -> WriteResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    check_client_path(req.path)?
+    let data: Vec<u8> = match req.encoding {
+        .Utf8 => std.bytes.of_str(req.content),
+        .Base64 => try { std.enc.base64_decode_vec(std.bytes.of_str(req.content), .Standard)? } catch { _ => fail .Invalid("Invalid base64") },
+    }
+    let size = data.len()
+    let commit = on_tip(req.repo_name, req.branch, "Write ${req.path}") { mut r, tip =>
+        check_expected(found(mut r, tip, req.path)?, req, size)?
+        foundry.Change { put: [foundry.File { path: req.path.clone(), data: data.clone() }], ..nothing() }
+    }?
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let hash: Option<str> = match r.stat(commit, req.path)? { .Some(f) => .Some(f.hash.clone()), .None => .None }
+    WriteResult { path: req.path.clone(), size, commit, hash }
+}
+
+fn delete_file(req: RepoPathOpInput) -> PathCommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    check_client_path(req.path)?
+    let commit = on_tip(req.repo_name, req.branch, "Delete ${req.path}") { mut _r, _tip => foundry.Change { remove: [req.path.clone()], ..nothing() } }?
+    PathCommitResult { path: req.path.clone(), commit }
+}
+
+/// A repository holds only files: a folder is there because of a mark in it.
+fn create_directory(req: RepoPathOpInput) -> PathCommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let folder = std.text.trim_matches(req.path, "/")
+    check_client_path(folder)?
+    let commit = on_tip(req.repo_name, req.branch, "Create directory ${req.path}") { mut _r, _tip =>
+        foundry.Change { put: [foundry.File.text("$folder/.gitkeep", "")], ..nothing() }
+    }?
+    PathCommitResult { path: req.path.clone(), commit }
+}
+
+fn delete_directory(req: RepoDeleteDirInput) -> PathCommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    let folder = std.text.trim_matches(req.path, "/")
+    check_client_path(folder)?
+    let commit = on_tip(req.repo_name, req.branch, "Delete directory ${req.path}") { mut r, tip =>
+        let start = "$folder/"
+        let gone: Vec<str> = []
+        if tip.len() > 0 { for e in r.tree(tip)? { if e.path.starts_with(start) { gone.push(e.path.clone()) } } }
+        if gone.len() == 0 { fail foundry.Error.NotFound("directory ${req.path}") }
+        if (req.if_empty ?? false) && (gone.len() > 1 || gone[0] != "$folder/.gitkeep") { fail foundry_server.Refused { text: "not_empty: ${req.path}" } }
+        foundry.Change { remove: move gone, ..nothing() }
+    }?
+    PathCommitResult { path: req.path.clone(), commit }
+}
+
+/// The content of `source` at the tip, for `destination`. Its mode goes along.
+priv fn taken(mut r: foundry.Repo, tip: str, req: RepoPathPairOpInput) -> foundry.File needs { std.sys.Fs } fails { foundry.Error, foundry_server.Refused } {
+    let .Some(f) = found(mut r, tip, req.source)? else { fail foundry.Error.NotFound("file ${req.source}") }
+    if (req.if_absent ?? false) && (found(mut r, tip, req.destination)? is .Some(_) || has_folder(mut r, tip, req.destination)?) {
+        fail foundry_server.Refused { text: "path_exists: ${req.destination}" }
+    }
+    foundry.File { path: req.destination.clone(), data: r.read(tip, req.source)?, mode: f.mode.clone() }
+}
+
+fn move_file(req: RepoPathPairOpInput) -> SourceDestCommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    for path in [req.source.clone(), req.destination.clone()] { check_client_path(path)?; check_moved(path)? }
+    if req.source == req.destination { fail foundry.Error.Invalid("moved onto itself: ${req.source}") }
+    let commit = on_tip(req.repo_name, req.branch, "Move ${req.source} -> ${req.destination}") { mut r, tip =>
+        foundry.Change { put: [taken(mut r, tip, req)?], remove: [req.source.clone()], ..nothing() }
+    }?
+    SourceDestCommitResult { source: req.source.clone(), destination: req.destination.clone(), commit }
+}
+
+fn copy_file(req: RepoPathPairOpInput) -> SourceDestCommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    for path in [req.source.clone(), req.destination.clone()] { check_client_path(path)? }
+    let commit = on_tip(req.repo_name, req.branch, "Copy ${req.source} -> ${req.destination}") { mut r, tip =>
+        foundry.Change { put: [taken(mut r, tip, req)?], ..nothing() }
+    }?
+    SourceDestCommitResult { source: req.source.clone(), destination: req.destination.clone(), commit }
+}
+
+fn create_commit(req: CommitInput) -> CommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let put: Vec<foundry.File> = []
+    for (path, text) in req.files.entries() { check_client_path(path)?; put.push(foundry.File.text(path, text)) }
+    put.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let n = put.len().to_u32()
+    CommitResult { hash: r.change(foundry.Change { branch: req.branch.clone(), author: foundry_server.author(), message: req.message.clone(), put: move put })?, files_changed: n }
+}
+
+fn create_branch(req: CreateBranchInput) -> Branch needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let _ = r.create_branch(req.name, r.tip(req.from_branch)?, foundry_server.author())?
+    branch_told(mut r, req.name)?
+}
+
+fn delete_branch(req: RepoBranchRefInput) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    r.close_branch(req.name)?
+    true
+}
+
+fn create_tag(req: CreateTagInput) -> Tag needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let on: str = if req.at_branch.trim().len() == 0 && req.at_commit.len() > 0 { r.commit(req.at_commit)?.hash } else { r.tip(req.at_branch)? }
+    let _ = r.add_tag(req.name, on, foundry_server.author())?
+    tag_told(mut r, req.name)?
+}
+
+fn delete_tag(req: RepoTagRefInput) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    r.delete_tag(req.name)?
+    true
+}
+
+fn merge_branches(req: MergeBranchesInput) -> MergeReport
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let m = foundry.Merge {
+        from: req.from.clone(), into: req.into.clone(), author: foundry_server.author(),
+        message: if req.message.len() > 0 { .Some(req.message.clone()) } else { .None },
+        on_conflict: match req.policy { .Fail => .Fail, .Ours => .Ours, .Theirs => .Theirs, .Markers => .Marks },
+    }
+    if req.dry_run {
+        let r = foundry_server.reading(req.repo_name)?
+        defer foundry.Repo.close(move r)
+        return merge_told(r.plan_merge(m)?)
+    }
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    merge_told(r.merge(m)?)
+}
+
+priv fn merge_told(m: foundry.MergeReport) -> MergeReport {
+    MergeReport {
+        base: m.base.clone() ?? "", source_tip: m.theirs.clone(), target_tip: m.ours.clone(), commit: m.commit.clone() ?? "",
+        has_conflicts: m.conflicts().len() > 0,
+        files: [MergeFileEntry { path: f.path.clone(), status: status_of(f.outcome), conflict: f.outcome.is_conflict() } for f in m.files],
+    }
+}
+
+priv fn status_of(o: foundry.Outcome) -> MergeFileStatus {
+    match o {
+        .Same => .Clean, .Ours => .TookOurs, .Theirs => .TookTheirs, .Merged => .AutoMerged, .TextConflict => .TextConflict,
+        .BinaryConflict | .PathConflict => .BinaryConflict, .AddConflict => .AddAddConflict, .DeleteConflict => .DeleteModifyConflict,
+    }
+}
+
+fn rebuild(repo_name: str) -> RepoInfo needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(repo_name)?
+    defer foundry.Repo.close(move r)
+    let _ = r.rebuild()?
+    info_told(mut r, repo_name)?
+}
+
+/// A new start: the files are gone, and what was is still in the history.
+fn reset(req: ResetRepoInput) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let c = foundry.Change { author: foundry_server.author(), message: "Reset repository", put: [foundry.File.text("README.md", "# Repository Reset\n\nThis repository has been reset.\n")] }
+    let tip = tip_or_empty(mut r, "")?
+    // Who may use it stays as it is: a reset must not open or close the door.
+    if tip.len() > 0 { for e in r.tree(tip)? { if e.path != "README.md" && !e.path.starts_with(".foundry/") { c.remove.push(e.path.clone()) } } }
+    let _ = r.change(c)?
+    true
+}
+
+fn init(path: str) -> RepoOpenResult needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    let r = foundry.Repo.create(path, .None)?
+    defer foundry.Repo.close(move r)
+    RepoOpenResult { path: path.clone(), name: r.config("project-name")? ?? "unknown", read_write: true }
+}
+
+fn open(req: OpenRepoInput) -> RepoOpenResult needs { std.sys.Fs } fails { foundry.Error } {
+    let r = if req.read_write { foundry.Repo.open_rw(req.path)? } else { foundry.Repo.open(req.path)? }
+    defer foundry.Repo.close(move r)
+    RepoOpenResult { path: req.path.clone(), name: r.config("project-name")? ?? "unknown", read_write: req.read_write }
+}
+
+/// The file as the Rust server writes and reads it.
+pub fn settings_text(description: str, branch: str) -> str {
+    "version = 1\ndescription = ${toml.format_toml_string(description)}\ndefault_branch = ${toml.format_toml_string(branch)}\n"
+}
+
+priv fn settings_of(repo_name: str, data: Vec<u8>) -> RepoSettingsInfo fails { foundry.Error } {
+    let doc = try { toml.parse_bytes(data)? } catch { e => fail .Damaged("$SETTINGS: ${e.msg}") }
+    if doc.get_int("version") != .Some(1) { fail .Damaged("$SETTINGS has another version") }
+    RepoSettingsInfo {
+        repo_name: repo_name.clone(), configured: true,
+        description: doc.get_str("description") ?? "", default_branch: doc.get_str("default_branch") ?? foundry.TRUNK,
+    }
+}
+
+fn get_settings(repo_name: str) -> RepoSettingsInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    let text: Vec<u8> = try { let tip = r.tip("")?; r.read_at_most(tip, SETTINGS, 1_048_576)? } catch {
+        foundry.Error.NotFound(_) => return RepoSettingsInfo { repo_name: repo_name.clone() },
+        e => fail e,
+    }
+    settings_of(repo_name, text)?
+}
+
+fn set_settings(req: SetSettingsInput) -> RepoSettingsInfo
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let branch = if req.default_branch.len() == 0 { foundry.TRUNK } else { req.default_branch.clone() }
+    for i in 0..branch.len() { if branch.byte(i) <= 32 || branch.byte(i) == 127 { fail .Invalid("branch name must not contain whitespace or control characters") } }
+    if branch.len() > foundry.MAX_NAME { fail .Invalid("branch name must be at most ${foundry.MAX_NAME} bytes") }
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let _ = r.change(foundry.Change { author: foundry_server.author(), message: "Update repository settings", put: [foundry.File.text(SETTINGS, settings_text(req.description, branch))] })?
+    RepoSettingsInfo { repo_name: req.repo_name.clone(), configured: true, description: req.description.clone(), default_branch: branch }
+}

@@ -1,0 +1,206 @@
+/// Where the repositories are, and how an answer of the library becomes one of the service.
+namespace foundry_server
+
+/// `root/NAME/db.foundry` is the repository NAME. All of them share the store `blocks`.
+pub shareable service House {
+    fn root() -> str
+    fn blocks() -> str
+    /// Staged writes are committed when nothing was staged for so many milliseconds.
+    fn idle_ms() -> i64
+}
+
+pub layer House.At(root: str, blocks: str, idle: i64): House {
+    fn root() -> str { root.clone() }
+    fn blocks() -> str { blocks.clone() }
+    fn idle_ms() -> i64 { idle }
+}
+
+/// A rule of this service turned the call down. The text starts with a word a client can look for,
+/// as in `write_conflict: a.md now 12ab..`.
+pub struct Refused { pub text: str }
+
+pub fn refused(text: str) -> rpcbin.Fault { rpcbin.declared(0, text, .None) }
+pub fn forbidden(text: str) -> rpcbin.Fault { rpcbin.declared(1, text, .None) }
+pub fn not_found(text: str) -> rpcbin.Fault { rpcbin.declared(2, text, .None) }
+pub fn bad_input(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 6, code: -32602, text: text.clone() } }
+priv fn internal(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+
+/// The same codes as the Rust server gives.
+pub fn fault_of(e: foundry.Error) -> rpcbin.Fault {
+    match e {
+        .NotFound(what) => not_found("not found: $what"),
+        .NotARepository(path) => not_found("not a repository: $path"),
+        .Invalid(why) => bad_input(why),
+        .Ambiguous(hash) => refused("more than one starts with $hash"),
+        .Exists(what) => refused("already there: $what"),
+        .ReadOnly => refused("Repository is in read-only mode"),
+        .TooLarge { max } => refused("too_large: more than $max bytes"),
+        .Moved { branch, .. } => refused("write_conflict: $branch moved"),
+        .Conflicts(paths) => refused("conflicts: $paths"),
+        .Damaged(what) => internal("damaged: $what"),
+        .Io { path, why } => internal("$path: $why"),
+        .Db(why) => internal("database: $why"),
+    }
+}
+
+pub fn io_error(path: str, e: std.sys.IoError) -> foundry.Error { .Io { path: path.clone(), why: "${e.kind}" } }
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } fails { foundry.Error } {
+    try { std.sys.Fs.exists(path)? } catch { e => fail io_error(path, e) }
+}
+
+/// What this server was told of a repository. One that lies in its place under `root` needs none.
+@derive(std.Json)
+pub struct Note {
+    pub path: str
+    pub read_write: bool = true
+    /// False: it is there, but this server does not show it.
+    pub shown: bool = true
+}
+
+priv fn note_path(name: str) -> str needs { House } { "${House.root()}/.notes/$name.json" }
+
+pub fn note_of(name: str) -> Option<Note> needs { House, std.sys.Fs } fails { foundry.Error } {
+    if !foundry.is_repo_name(name) { return .None }
+    let path = note_path(name)
+    if !there(path)? { return .None }
+    let data = try { std.sys.Fs.read(path)? } catch { e => fail io_error(path, e) }
+    match (try std.json.decode_bytes<Note>(data)) { .Ok(n) => .Some(n), .Err(_) => fail .Damaged(path) }
+}
+
+pub fn set_note(name: str, n: Option<Note>) needs { House, std.sys.Fs } fails { foundry.Error } {
+    let path = note_path(name)
+    try {
+        match n {
+            .Some(note) => { std.sys.Fs.make_dir_all("${House.root()}/.notes")?; std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(note)))? },
+            .None => if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? },
+        }
+    } catch { e => fail io_error(path, e) }
+}
+
+/// The place that is NAME's own. The name is a plain word, so it cannot lead out of the folder.
+pub fn own_file(name: str) -> str needs { House } fails { foundry.Error } {
+    if !foundry.is_repo_name(name) { fail .NotFound("repository $name") }
+    "${House.root()}/$name/db.foundry"
+}
+
+/// The file of a repository that this server shows.
+pub fn file_of(name: str) -> str needs { House, std.sys.Fs } fails { foundry.Error } {
+    if note_of(name)? is .Some(n) {
+        if !n.shown { fail .NotFound("repository $name") }
+        return n.path.clone()
+    }
+    let path = own_file(name)?
+    if !there(path)? { fail .NotFound("repository $name") }
+    path
+}
+
+pub fn is_writable(name: str) -> bool needs { House, std.sys.Fs } fails { foundry.Error } {
+    match note_of(name)? { .Some(n) => n.read_write, .None => true }
+}
+
+/// Every name that this server shows, sorted.
+pub fn names() -> Vec<str> needs { House, std.sys.Fs } fails { foundry.Error } {
+    let root = House.root()
+    let out: Vec<str> = []
+    for e in (try { std.sys.Fs.list(root)? } catch { e => fail io_error(root, e) }) {
+        if foundry.is_repo_name(e.name) && there("$root/${e.name}/db.foundry")? { out.push(e.name.clone()) }
+    }
+    if there("$root/.notes")? {
+        for e in (try { std.sys.Fs.list("$root/.notes")? } catch { e => fail io_error(root, e) }) {
+            if !e.name.ends_with(".json") { continue }
+            let name = e.name[0..e.name.len() - 5].clone()
+            let .Some(n) = note_of(name)? else { continue }
+            out.retain() { x => x != name }
+            if n.shown { out.push(move name) }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn staged_file(file: str) -> str { "$file.staged" }
+
+/// The staged writes of a repository, or `.None` when there never were any.
+pub fn staging_of(name: str) -> Option<foundry.Staging> needs { House, std.sys.Fs } fails { foundry.Error } {
+    let path = staged_file(file_of(name)?)
+    if there(path)? { .Some(foundry.Staging.open(path)?) } else { .None }
+}
+
+pub fn staging_made(name: str) -> foundry.Staging needs { House, std.sys.Fs } fails { foundry.Error } { foundry.Staging.open(staged_file(file_of(name)?))? }
+
+pub fn reading(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = try { foundry.Repo.open(file_of(name)?)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
+    errdefer foundry.Repo.close(move r)
+    r.attach(foundry.Store.open(House.blocks())?)?
+    r
+}
+
+/// To write. What was staged is committed first, so that this comes after it.
+pub fn writing(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    let r = writing_only(name)?
+    errdefer foundry.Repo.close(move r)
+    let _ = flushed(name, mut r, FLUSHED)?
+    r
+}
+
+pub fn writing_only(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    if !is_writable(name)? { fail .ReadOnly }
+    let r = try { foundry.Repo.open_rw(file_of(name)?)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
+    errdefer foundry.Repo.close(move r)
+    r.attach(foundry.Store.open(House.blocks())?)?
+    r
+}
+
+pub const FLUSHED: str = "Commit staged changes"
+
+/// The commit, or "", and how many paths.
+pub fn flushed(name: str, mut r: foundry.Repo, message: str) -> (str, u64) needs { House, std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { foundry.Error } {
+    let .Some(s) = staging_of(name)? else { return ("", 0) }
+    defer foundry.Staging.close(move s)
+    s.flush(mut r, message)?
+}
+
+/// Commits what is staged and due, in every repository; with `all`, also what is not due.
+pub fn flush_due(all: bool) needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd } {
+    let found: Vec<str> = names() catch { e => { std.sys.Stdio.eprintln("staged writes: $e"); return } }
+    for name in found {
+        try {
+            if is_due(name, all)? {
+                let r = writing(name)?
+                foundry.Repo.close(move r)
+            }
+        } catch { e => std.sys.Stdio.eprintln("staged writes of $name: $e") }
+    }
+}
+
+priv fn is_due(name: str, all: bool) -> bool needs { House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let .Some(s) = staging_of(name)? else { return false }
+    defer foundry.Staging.close(move s)
+    let p = s.pending()?
+    if p.files == 0 { return false }
+    let now = now_ms()
+    all || (House.idle_ms() > 0 && now - p.newest >= House.idle_ms()) || now - p.oldest >= MAX_AGE_MS
+}
+
+/// The rules of the Rust server for when staged writes become a commit.
+pub const MAX_AGE_MS: i64 = 60_000
+pub const MAX_FILES: u64 = 1000
+pub const MAX_BYTES: u64 = 20_971_520
+
+/// Milliseconds since 1970.
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000) }
+
+/// Who a commit is by: the caller the router vouches for, and never what the call says.
+pub fn author() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { return "box" }
+    if who.user_key is .Some(key) { return key.clone() }
+    if who.router_key is .Some(key) { return key.clone() }
+    "anonymous"
+}
+
+/// Seconds since 1970 of a commit.
+pub fn seconds_of(c: foundry.Commit) -> Option<u64> {
+    match foundry.time_ms(c.time) { .Some(ms) => if ms > 0 { .Some((ms / 1000).to_u64()) } else { .None }, .None => .None }
+}

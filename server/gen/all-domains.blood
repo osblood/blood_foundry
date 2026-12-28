@@ -1,0 +1,33 @@
+/// oschema 2
+/// Written by `oschema`: the domains of this service as one list. Do not edit.
+namespace foundry_server
+
+/// The methods under the name the service runs under.
+pub fn rpc_methods(service: str) -> std.Vec<rpcbin.Method> {
+    let all: std.Vec<rpcbin.Method> = []
+    for m in foundry_server.issues.IssuesApi.Rpc.methods(service) { all.push(m.clone()) }
+    for m in foundry_server.repo.RepoApi.Rpc.methods(service) { all.push(m.clone()) }
+    for m in foundry_server.server.ServerApi.Rpc.methods(service) { all.push(m.clone()) }
+    for m in foundry_server.websync.WebsyncApi.Rpc.methods(service) { all.push(m.clone()) }
+    all
+}
+
+pub fn rpc_dispatch(index: u64, who: rpcbin.SessionInfo, params: std.Vec<u8>) -> std.Vec<u8>
+    needs { foundry_server.issues.IssuesApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.websync.WebsyncApi } fails { rpcbin.Fault, rpcbin.Malformed }
+{
+    if index < 21 { return foundry_server.issues.IssuesApi.Rpc.dispatch(index, who, params)? }
+    if index < 94 { return foundry_server.repo.RepoApi.Rpc.dispatch(index - 21, who, params)? }
+    if index < 112 { return foundry_server.server.ServerApi.Rpc.dispatch(index - 94, who, params)? }
+    if index < 121 { return foundry_server.websync.WebsyncApi.Rpc.dispatch(index - 112, who, params)? }
+    rpcbin.no_method()?
+}
+
+pub fn rpc_follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow
+    needs { foundry_server.issues.IssuesApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.websync.WebsyncApi } fails { rpcbin.Fault, rpcbin.Malformed }
+{
+    if index < 21 { return foundry_server.issues.IssuesApi.Rpc.follow(index, who, query)? }
+    if index < 94 { return foundry_server.repo.RepoApi.Rpc.follow(index - 21, who, query)? }
+    if index < 112 { return foundry_server.server.ServerApi.Rpc.follow(index - 94, who, query)? }
+    if index < 121 { return foundry_server.websync.WebsyncApi.Rpc.follow(index - 112, who, query)? }
+    rpcbin.no_stream()?
+}

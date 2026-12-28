@@ -1,0 +1,430 @@
+/// oschema 2
+/// Written by `oschema` from the schema of `issues`. Do not edit: it is written again.
+// b6636a9847c8c785 project_list
+// ec6adf68d701d5dd project_get
+// 5f8a087a1379424c project_create
+// e0d659c4f3b87db8 project_update
+// 88a95b31f5c53091 issue_list
+// bddc88621956789f issue_get
+// a5ee9ee7cfcbe2d3 issue_create
+// d4943e2b8b9b25c9 issue_update
+// 3ab1015f4ee0fc22 issue_delete
+// 6166d9caa5afaa3d comment_list
+// 52a71e96b7b0f4df comment_create
+// ea8a5421ba9d4d0f comment_delete
+// 7a67c3411070fb0a milestone_list
+// 7cb9e2429262b16d milestone_set
+// 4f4d0ccb3aefee7d milestone_delete
+// 875229dccbef4826 board_list
+// c74b2590600c210b board_set
+// be500e494f7cd6ee board_delete
+// 5e04242010a020e9 label_list
+// 94e4b440857657f8 label_set
+// 7ef49f0f46768e1f label_delete
+namespace foundry_server.issues
+
+/// hero_foundry.issues — projects (issue spaces) and their issues, milestones,
+/// boards and labels.
+/// A project keeps its data in a foundry repository of its own choosing, under
+/// `_meta/projects/<slug>/` on the project's branch, as OSIS rows:
+/// _meta/projects/<slug>/project/<sid>.otoml      the project itself (one row)
+/// _meta/projects/<slug>/issue/<sid>.otoml
+/// _meta/projects/<slug>/issue_comment/<sid>.otoml
+/// _meta/projects/<slug>/milestone/<sid>.otoml
+/// _meta/projects/<slug>/board/<sid>.otoml
+/// _meta/projects/<slug>/label/<sid>.otoml
+/// One foundry can hold many projects, or a project can have a foundry to
+/// itself. Projects are found by scanning the foundries for
+/// `_meta/projects/*/project/`, so a synced foundry brings its projects along.
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum IssueStatus {
+    Open,
+    InProgress,
+    Closed,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Priority {
+    Critical,
+    Major,
+    Minor,
+    Low,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Scheduling {
+    Now,
+    Next,
+    Later,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum IssueType {
+    Story,
+    Bug,
+    Changerequest,
+    Question,
+    Feature,
+    Requirement,
+    Task,
+    Epic,
+    Docs,
+}
+
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ContainerState {
+    Open,
+    Closed,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Project {
+    /// "<foundry>/<slug>": the handle every other call takes
+    pub id: str,
+    /// folder under _meta/projects/
+    pub slug: str = "",
+    pub name: str = "",
+    pub description: str = "",
+    /// the repository holding the project's data
+    pub foundry: str = "",
+    pub branch: str = "",
+    pub state: ContainerState,
+    pub created_at: rpcbin.Time,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Issue {
+    pub sid: str,
+    /// per-project sequential (#1, #2, ...)
+    pub number: u32 = 0,
+    pub title: str = "",
+    pub body: str = "",
+    pub status: IssueStatus,
+    pub priority: std.Option<Priority> = .None,
+    pub scheduling: std.Option<Scheduling> = .None,
+    pub issue_type: std.Option<IssueType> = .None,
+    pub labels: std.Vec<str> = [],
+    /// ""=none
+    pub milestone_sid: str = "",
+    /// ""=none
+    pub board_sid: str = "",
+    /// ""=none
+    pub board_column: str = "",
+    pub assignees: std.Vec<str> = [],
+    pub author: str = "",
+    /// deadline
+    pub due_date: std.Option<rpcbin.Time> = .None,
+    pub created_at: rpcbin.Time,
+    pub updated_at: rpcbin.Time,
+    pub closed_at: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct IssueComment {
+    pub sid: str,
+    pub issue_sid: str,
+    pub author: str = "",
+    pub body: str = "",
+    pub created_at: rpcbin.Time,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Milestone {
+    pub sid: str,
+    pub title: str = "",
+    pub description: str = "",
+    pub state: ContainerState,
+    /// deadline
+    pub due_date: std.Option<rpcbin.Time> = .None,
+}
+
+/// A kanban board with ordered columns.
+@derive(rpcbin.Wire, std.Json)
+pub struct Board {
+    pub sid: str,
+    pub title: str = "",
+    pub description: str = "",
+    pub state: ContainerState,
+    pub columns: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Label {
+    pub sid: str,
+    pub name: str = "",
+    /// hex, e.g. "#0d6efd"; ""=neutral
+    pub color: str = "",
+    pub description: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ProjectNew {
+    pub name: str = "",
+    pub description: str = "",
+    /// ""=a new foundry named after the project
+    pub foundry: str = "",
+    /// ?=trunk
+    pub branch: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ProjectChange {
+    /// "<foundry>/<slug>"
+    pub project: str = "",
+    pub name: std.Option<str> = .None,
+    pub description: std.Option<str> = .None,
+    pub state: std.Option<ContainerState> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ProjectRef {
+    /// "<foundry>/<slug>"
+    pub project: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ItemRef {
+    pub project: str = "",
+    pub sid: str,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct IssueFilter {
+    pub project: str = "",
+    /// ?=any
+    pub status: std.Option<IssueStatus> = .None,
+    pub priority: std.Option<Priority> = .None,
+    pub scheduling: std.Option<Scheduling> = .None,
+    pub issue_type: std.Option<IssueType> = .None,
+    pub label: std.Option<str> = .None,
+    pub milestone_sid: std.Option<str> = .None,
+    pub board_sid: std.Option<str> = .None,
+    /// case-insensitive match on title and body
+    pub query: std.Option<str> = .None,
+    /// only issues with a deadline before this instant
+    pub due_before: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct IssueNew {
+    pub project: str = "",
+    pub title: str = "",
+    pub body: str = "",
+    pub priority: std.Option<Priority> = .None,
+    pub scheduling: std.Option<Scheduling> = .None,
+    pub issue_type: std.Option<IssueType> = .None,
+    pub labels: std.Vec<str> = [],
+    pub milestone_sid: std.Option<str> = .None,
+    pub assignees: std.Vec<str> = [],
+    /// deprecated, ignored: the author is the verified caller
+    pub author: std.Option<str> = .None,
+    /// deadline
+    pub due_date: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct IssueChange {
+    pub project: str = "",
+    pub sid: str,
+    pub title: std.Option<str> = .None,
+    pub body: std.Option<str> = .None,
+    pub status: std.Option<IssueStatus> = .None,
+    pub priority: std.Option<Priority> = .None,
+    pub scheduling: std.Option<Scheduling> = .None,
+    pub issue_type: std.Option<IssueType> = .None,
+    pub labels: std.Option<std.Vec<str>> = .None,
+    /// ""=none
+    pub milestone_sid: std.Option<str> = .None,
+    /// ""=none
+    pub board_sid: std.Option<str> = .None,
+    pub board_column: std.Option<str> = .None,
+    pub assignees: std.Option<std.Vec<str>> = .None,
+    /// 0=clear the deadline; absent=unchanged
+    pub due_date: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct CommentNew {
+    pub project: str = "",
+    pub issue_sid: str,
+    /// deprecated, ignored: the author is the verified caller
+    pub author: std.Option<str> = .None,
+    pub body: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct MilestoneSpec {
+    pub project: str = "",
+    /// ?=create
+    pub sid: std.Option<str> = .None,
+    pub title: str = "",
+    pub description: str = "",
+    pub state: ContainerState,
+    /// deadline; absent=none (set replaces the record)
+    pub due_date: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct BoardSpec {
+    pub project: str = "",
+    /// ?=create
+    pub sid: std.Option<str> = .None,
+    pub title: str = "",
+    pub description: str = "",
+    pub state: ContainerState,
+    /// []=Backlog, In Progress, Review, Done
+    pub columns: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct LabelSpec {
+    pub project: str = "",
+    /// ?=create
+    pub sid: std.Option<str> = .None,
+    pub name: str = "",
+    pub color: str = "",
+    pub description: str = "",
+}
+
+/// Rule, conflict, or policy refusal.
+@derive(rpcbin.Wire, std.Json)
+pub struct Refused {
+    pub message: str = "",
+}
+
+/// Admin-only or insufficient access-list role.
+@derive(rpcbin.Wire, std.Json)
+pub struct Forbidden {
+    pub message: str = "",
+}
+
+/// Missing or invisible project, foundry or record.
+@derive(rpcbin.Wire, std.Json)
+pub struct NotFound {
+    pub message: str = "",
+}
+
+/// Projects and their issues, milestones, boards and labels, stored as OSIS rows in a foundry of each project's choosing.
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "issues")
+pub service IssuesApi {
+    /// ── projects ──
+    /// every project in every foundry this caller can reach
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn project_list() -> std.Vec<Project> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn project_get(req: ProjectRef) -> Project fails { rpcbin.Fault }
+    /// creates the foundry too when it does not exist yet
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn project_create(req: ProjectNew) -> Project fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn project_update(req: ProjectChange) -> Project fails { rpcbin.Fault }
+    /// ── issues ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn issue_list(req: IssueFilter) -> std.Vec<Issue> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn issue_get(req: ItemRef) -> Issue fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn issue_create(req: IssueNew) -> Issue fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn issue_update(req: IssueChange) -> Issue fails { rpcbin.Fault }
+    /// also deletes its comments
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn issue_delete(req: ItemRef) -> bool fails { rpcbin.Fault }
+    /// ── comments ── (ItemRef.sid = the issue)
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn comment_list(req: ItemRef) -> std.Vec<IssueComment> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn comment_create(req: CommentNew) -> IssueComment fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn comment_delete(req: ItemRef) -> bool fails { rpcbin.Fault }
+    /// ── milestones ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn milestone_list(req: ProjectRef) -> std.Vec<Milestone> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn milestone_set(req: MilestoneSpec) -> Milestone fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn milestone_delete(req: ItemRef) -> bool fails { rpcbin.Fault }
+    /// ── boards ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn board_list(req: ProjectRef) -> std.Vec<Board> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn board_set(req: BoardSpec) -> Board fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn board_delete(req: ItemRef) -> bool fails { rpcbin.Fault }
+    /// ── labels ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn label_list(req: ProjectRef) -> std.Vec<Label> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn label_set(req: LabelSpec) -> Label fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn label_delete(req: ItemRef) -> bool fails { rpcbin.Fault }
+}

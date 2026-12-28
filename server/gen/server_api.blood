@@ -1,0 +1,331 @@
+/// oschema 2
+/// Written by `oschema` from the schema of `server`. Do not edit: it is written again.
+// 70a17667f1a66df6 server_list_repositories
+// f1b218d974886d44 server_register_repository
+// 054c51195db3dd04 server_unregister_repository
+// 6cfe3ebd24ad3aac server_open_repository
+// 394e76a683ef5d77 server_close_repository
+// 27277d519c2fa5d3 server_create_repository
+// 6e0ccdd2fce86985 server_delete_repository
+// 1ddfcc3b10c3857d server_set_repository_aside
+// efe7f979b776d635 server_join_repository
+// 016488be40717137 server_discover_repositories
+// bd2dca9934386aaf server_get_storage_stats
+// 5fd77e562d3893e4 server_ping
+// 75ddbe51097a4fae server_get_sync_identity
+// 790f50d579f9c7ae server_get_signing_identity
+// 8a792891f67ed859 server_list_remotes
+// 59eb98d155302ba3 server_set_remote
+// f025696f8fe3dc69 server_remove_remote
+// 0d3e4915d3c67b90 server_probe_remote
+namespace foundry_server.server
+
+/// hero_foundry.server — in-memory repository fleet, storage, sync/signing identity types
+@derive(rpcbin.Wire, std.Json)
+pub struct RepositoryInfo {
+    pub name: str = "",
+    /// db.foundry path
+    pub path: str,
+    pub read_write: bool = false,
+    /// s
+    pub last_accessed_secs: u64 = 0,
+    /// owner's foundry fingerprint when joined; ""=my own repo
+    pub shared_from: str = "",
+    /// label of who shared it, as the join gave it; ""=unknown or own
+    pub shared_by: str = "",
+    /// unix s of the trunk head; 0=no commit yet; absent from an older server
+    pub last_change_unix: std.Option<u64> = .None,
+    /// this node's default repo (default); the navigator hides it from My files; absent=false
+    pub is_default: std.Option<bool> = .None,
+    /// made by a service on this node (hero_planner, hero_communicator), not by a person; the navigator hides it from My files; absent=false
+    pub is_system: std.Option<bool> = .None,
+}
+
+/// A RepoShareInvite as the communicator carries it, plus the sharer's label. An
+/// old caller sends the invite fields alone: shared_by is then absent.
+@derive(rpcbin.Wire, std.Json)
+pub struct JoinInvite {
+    pub repo_name: str = "",
+    pub project_code: str = "",
+    /// 64-hex
+    pub owner_foundry_fingerprint: str = "",
+    /// 64-hex
+    pub owner_router_key: str,
+    /// master fingerprint, uppercase hex
+    pub to_person: str = "",
+    /// ""=none
+    pub description: str = "",
+    /// display label of who shared it; own=true: the owner Hero's name
+    pub shared_by: std.Option<str> = .None,
+    /// true = the owner is another Hero of the same person (repo_sync_with_hero): a two-way copy, not a share
+    pub own: std.Option<bool> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct RegisterRepositoryInput {
+    /// db.foundry path
+    pub path: str,
+    /// ""=derive from path
+    pub name: str = "",
+    pub read_write: bool = false,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct RepoRegistration {
+    pub name: str = "",
+    /// db.foundry path
+    pub path: str,
+    pub read_write: bool = false,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct RepoOpenRegistration {
+    pub path: str,
+    pub name: str = "",
+    /// always true
+    pub read_write: bool = false,
+    /// always 0
+    pub last_accessed_secs: u64 = 0,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct CreateRepositoryInput {
+    /// normalized; non-empty after normalization
+    pub name: str = "",
+    /// ""=none
+    pub description: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct RepoCreateResult {
+    pub name: str = "",
+    /// db.foundry path
+    pub path: str,
+    pub description: str = "",
+    /// always true
+    pub read_write: bool = false,
+    /// server_join_repository only: true = joined, the first pull still runs in the background
+    pub pulling: std.Option<bool> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct DiscoverResult {
+    pub repositories: std.Vec<RepositoryInfo> = [],
+    pub newly_registered: u32 = 0,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct PingResult {
+    /// always true on response
+    pub ok: bool = false,
+    /// e.g. "hero_foundry_server"
+    pub r#service: str = "",
+    pub version: str = "",
+    /// the server's own build stamp (full sha); absent from an older server
+    pub build_sha: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct StorageStats {
+    /// bytes under foundry dir
+    pub storage_bytes: u64 = 0,
+    /// whole MB
+    pub storage_mb: u64 = 0,
+    /// subdirs with db.foundry
+    pub fossils_on_disk: u32 = 0,
+    /// ""=unconfigured
+    pub foundry_dir: str = "",
+    /// total bytes of the disk holding foundry_dir; 0=unknown
+    pub capacity_bytes: u64 = 0,
+    /// db.foundry paths the block store still lists but are gone from disk; while any, no unused block is freed; absent from an older server
+    pub missing_repositories: std.Option<std.Vec<str>> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct SyncIdentityInfo {
+    /// ""=none configured
+    pub fingerprint: str = "",
+    /// false if no foundry dir
+    pub configured: bool = false,
+    /// X25519; "" until router overlay reachable
+    pub mycelium_pubkey: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct SigningIdentityInfo {
+    /// hero_router signing profile
+    pub profile: str = "",
+    /// hero_router signing domain
+    pub reachable: bool = false,
+    /// ""=reachable; else error
+    pub detail: str = "",
+}
+
+/// A registered remote Hero Foundry peer (node-local registry).
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteFoundry {
+    /// unique local name ([a-z0-9_-])
+    pub name: str = "",
+    /// 64-hex lowercase X25519 router/overlay pubkey
+    pub mycelium_pubkey: str = "",
+    /// optional 64-hex lowercase SHA3-256 sync fingerprint
+    pub foundry_fingerprint: std.Option<str> = .None,
+    /// optional free text
+    pub description: std.Option<str> = .None,
+    /// true when ensured on local hero_router remoting domain
+    pub router_registered: std.Option<bool> = .None,
+    /// non-fatal warning if local hero_router peer registration failed
+    pub router_warning: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct SetRemoteFoundryInput {
+    /// unique local name ([a-z0-9_-])
+    pub name: str = "",
+    /// 64-hex router/overlay pubkey
+    pub mycelium_pubkey: str = "",
+    /// optional 64-hex sync fingerprint (""=clear/auto)
+    pub foundry_fingerprint: std.Option<str> = .None,
+    /// optional free text
+    pub description: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct RemoteFoundryProbeResult {
+    pub name: str = "",
+    pub mycelium_pubkey: str = "",
+    pub reachable: bool = false,
+    /// e.g. "hero_foundry_server"; "" if unreachable
+    pub r#service: str = "",
+    /// remote version; "" if unreachable
+    pub version: str = "",
+    /// fetched 64-hex fingerprint; "" if unavailable
+    pub foundry_fingerprint: str = "",
+    /// "" when reachable
+    pub error: str = "",
+}
+
+/// Rule or conflict refusal.
+@derive(rpcbin.Wire, std.Json)
+pub struct Refused {
+    pub message: str = "",
+}
+
+/// Admin-only operation.
+@derive(rpcbin.Wire, std.Json)
+pub struct Forbidden {
+    pub message: str = "",
+}
+
+/// Missing or invisible repo or path.
+@derive(rpcbin.Wire, std.Json)
+pub struct NotFound {
+    pub message: str = "",
+}
+
+/// In-memory repository fleet management for hero_foundry.
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "server")
+pub service ServerApi {
+    /// ── fleet ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn server_list_repositories() -> std.Vec<RepositoryInfo> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_register_repository(req: RegisterRepositoryInput) -> RepoRegistration fails { rpcbin.Fault }
+    /// drops from cache; keeps files
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_unregister_repository(repo_name: str) -> bool fails { rpcbin.Fault }
+    /// opens read-write
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_open_repository(path: str) -> RepoOpenRegistration fails { rpcbin.Fault }
+    /// drops from cache
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_close_repository(path: str) -> bool fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_create_repository(req: CreateRepositoryInput) -> RepoCreateResult fails { rpcbin.Fault }
+    /// admin/owner; deletes dir and policy
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_delete_repository(repo_name: str) -> bool fails { rpcbin.Fault }
+    /// admin; keeps it (files, history, policy) as <name>_local_<yyyymmdd>, frees the name
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_set_repository_aside(repo_name: str) -> str fails { rpcbin.Fault }
+    /// SLOW; idempotent join + first pull via router
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_join_repository(invite: JoinInvite) -> RepoCreateResult fails { rpcbin.Fault }
+    /// rescan foundry dir
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_discover_repositories() -> DiscoverResult fails { rpcbin.Fault }
+    /// ── liveness ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn server_get_storage_stats() -> StorageStats fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_ping() -> PingResult fails { rpcbin.Fault }
+    /// ── identity ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_get_sync_identity() -> SyncIdentityInfo fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_get_signing_identity() -> SigningIdentityInfo fails { rpcbin.Fault }
+    /// ── remotes (node-local remote foundry registry) ──
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn server_list_remotes() -> std.Vec<RemoteFoundry> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_set_remote(req: SetRemoteFoundryInput) -> RemoteFoundry fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_remove_remote(name: str) -> bool fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn server_probe_remote(name: str) -> RemoteFoundryProbeResult fails { rpcbin.Fault }
+}

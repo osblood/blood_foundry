@@ -67,18 +67,18 @@ pub fn Repo.diff(mut r: Repo, old: str, new: str, o: DiffOptions) -> Vec<FileCha
     let out: Vec<FileChange> = []
     for e in after {
         match entry_of(before, e.path) {
-            .Some(was) => if was != e { out.push(compare_files(mut r, e.path, .Modified, was.hash, e.hash, o)?) },
+            .Some(was) => if was != e { out.push(compare_files(mut r, e.path, .Modified, .Some(was.clone()), .Some(e.clone()), o)?) },
             .None => match gone.find_index({ g => g.hash == e.hash && !moved.contains(g.path) }) {
                 .Some(i) => {
                     let size = info_of(mut r, e)?.size ?? 0
                     out.push(FileChange { path: e.path.clone(), old_path: .Some(gone[i].path.clone()), status: .Renamed, old_size: size, new_size: size })
                     let _ = moved.insert(gone[i].path.clone())
                 }
-                .None => out.push(compare_files(mut r, e.path, .Added, "", e.hash, o)?),
+                .None => out.push(compare_files(mut r, e.path, .Added, .None, .Some(e.clone()), o)?),
             },
         }
     }
-    for e in gone { if !moved.contains(e.path) { out.push(compare_files(mut r, e.path, .Deleted, e.hash, "", o)?) } }
+    for e in gone { if !moved.contains(e.path) { out.push(compare_files(mut r, e.path, .Deleted, .Some(e.clone()), .None, o)?) } }
     out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
     out
 }
@@ -90,10 +90,13 @@ pub fn Repo.changes(mut r: Repo, commit: str, o: DiffOptions) -> Vec<FileChange>
     r.diff(parent, c.hash, o)?
 }
 
-priv fn compare_files(mut r: Repo, path: str, status: FileStatus, old: str, new: str, o: DiffOptions) -> FileChange needs { std.sys.Fs } fails { Error } {
-    let a: Vec<u8> = if old.len() > 0 { r.artifact(old)? } else { [] }
-    // The same content: only its mode is another.
-    let b: Vec<u8> = if new.len() == 0 { [] } else if new == old { a.clone() } else { r.artifact(new)? }
+priv fn compare_files(mut r: Repo, path: str, status: FileStatus, old: Option<Entry>, new: Option<Entry>, o: DiffOptions) -> FileChange needs { std.sys.Fs } fails { Error } {
+    let a: Vec<u8> = if old is .Some(e) { content_at(mut r, e, MAX_ARTIFACT)? } else { [] }
+    let b: Vec<u8> = []
+    if new is .Some(e) {
+        // The same content: only its mode is another.
+        b = if old is .Some(was) && was.hash == e.hash { a.clone() } else { content_at(mut r, e, MAX_ARTIFACT)? }
+    }
     let out = FileChange { path: path.clone(), status, old_size: a.len(), new_size: b.len() }
     if is_binary(a) || is_binary(b) { out.binary = true; return out }
     if a.len() > MAX_COMPARED || b.len() > MAX_COMPARED { out.cut = true; return out }

@@ -1,0 +1,10 @@
+/// Makes and shows a repository, to compare with the Rust library: see ../run.sh.
+Package {
+    name: "foundry_interop"
+    caps: [.Fs, .Clock, .Random, .Stdio, .Env]
+    entry: "foundry_interop.main"
+    deps: [
+        Dep { name: "zstd", source: .Path { path: "../../../zstd" }, allow_ffi: true }
+        Dep { name: "foundry", source: .Path { path: "../../../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }
+    ]
+}

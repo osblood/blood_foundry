@@ -1,0 +1,75 @@
+/// What a repository keeps of a large file whose content is in a store: its blocks, in order. It
+/// lies beside the other files as `NAME.hfblob`.
+namespace foundry
+
+/// The end of the name that a large file has in the repository.
+pub const LARGE_SUFFIX: str = ".hfblob"
+/// A file with more bytes than this is large.
+pub const LARGE: u64 = 65_536
+
+priv const MAX_BLOCKS: u64 = 1_000_000
+priv const FASTCDC: u8 = 1
+
+/// What the blocks make when they are put together.
+@derive(Copy, Eq, Show)
+pub enum LargeKind {
+    /// The file.
+    File
+    /// The text of another `LargeFile`: the list of blocks was itself too long.
+    List
+}
+
+@derive(Eq, Show)
+pub struct LargeFile {
+    pub kind: LargeKind = .File
+    pub path: str
+    /// Bytes in all blocks together.
+    pub size: u64
+    /// The first 24 bytes of the BLAKE3 of all blocks together.
+    pub hash: [u8; 24]
+    pub blocks: Vec<Block>
+}
+
+pub fn LargeFile.bytes(f: LargeFile) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(47 + f.path.len() + f.blocks.len() * 44)
+    out.push_str("HFBM")
+    out.push_byte(1)
+    out.push_byte(if f.kind is .List { 1 } else { 0 })
+    out.push_byte(FASTCDC)
+    out.push_u64_le(f.size)
+    out.push_bytes(f.hash)
+    out.push_u16_le(f.path.len().to_u16())
+    out.push_str(f.path)
+    out.push_u32_le(f.blocks.len().to_u32())
+    for b in f.blocks {
+        out.push_bytes(b.key)
+        out.push_bytes(b.address)
+        out.push_u32_le(b.len)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Reads one, from anyone: nothing in it is believed before the bytes are there.
+pub fn LargeFile.parse(data: [u8]) -> LargeFile fails { Error } {
+    if data.len < 45 || !std.bytes.starts_with(data, "HFBM") { fail .Invalid("not a list of blocks") }
+    if data[4] != 1 { fail .Invalid("a list of blocks in version ${data[4]}") }
+    let kind = match data[5] { 0 => LargeKind.File, 1 => LargeKind.List, k => fail .Invalid("a list of blocks of kind $k") }
+    let path_len = std.bytes.load_u16_le(data, 39).to_u64()
+    let list = 45 + path_len
+    if data.len < list { fail .Invalid("a list of blocks that is cut off") }
+    let path = try { std.bytes.to_str(data[41..41 + path_len])? } catch { _ => fail .Invalid("a list of blocks for a path that is no text") }
+    let count = std.bytes.load_u32_le(data, 41 + path_len).to_u64()
+    if count > MAX_BLOCKS { fail .Invalid("a list of $count blocks") }
+    if data.len != list + count * 44 { fail .Invalid("a list of blocks with another length than it says") }
+    let hash: [u8; 24] = [0; 24]
+    for i in 0..24 { hash[i] = data[15 + i] }
+    let blocks: Vec<Block> = Vec.with_capacity(count)
+    for n in 0..count {
+        let at = list + n * 44
+        let b = Block { key: [0; 16], address: [0; 24], len: std.bytes.load_u32_le(data, at + 40) }
+        for i in 0..16 { b.key[i] = data[at + i] }
+        for i in 0..24 { b.address[i] = data[at + 16 + i] }
+        blocks.push(b)
+    }
+    LargeFile { kind, path, size: std.bytes.load_u64_le(data, 7), hash, blocks: move blocks }
+}

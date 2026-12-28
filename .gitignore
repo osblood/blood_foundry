@@ -57,4 +57,4 @@ Thumbs.db
 *.bak
 *.orig
 *.rej
-interop/rust/target/
+integration_tests/compatibility/rust/target/

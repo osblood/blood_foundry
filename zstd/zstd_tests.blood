@@ -21,3 +21,13 @@ test "what it writes can be read again" {
         }
     }
 }
+
+// As the Rust crate does it; otherwise the same block would get two addresses in one store.
+test "a frame says its length only below 128 KiB" {
+    provide { zstd.Zstd } {
+        for (n, told) in [(1000u64, true), (131071, true), (131072, false), (262144, false)] {
+            let packed = zstd.compress(sample(n), 19) ?? []
+            assert (packed[4] >> 5 != 0) == told
+        }
+    }
+}

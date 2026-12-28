@@ -1,0 +1,393 @@
+/// Every method that the server has, over its socket and with a session of the real router.
+///
+///     foundry_live_test SERVICE ROOT all        everything, in the repository test_live
+///     foundry_live_test SERVICE ROOT remains    after a restart: what `all` left is still there
+namespace foundry_live_test
+
+priv const REPO: str = "test_live"
+
+priv struct Wrong { priv what: str }
+
+priv fn holds(ok: bool, what: str) fails { Wrong } { if !ok { fail Wrong { what: what.clone() } } }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn put(path: str, text: str) -> foundry_server.repo.WriteFileInput {
+    foundry_server.repo.WriteFileInput { repo_name: REPO, path: path.clone(), content: text.clone(), encoding: .Utf8 }
+}
+
+priv fn read(branch: str, path: str) -> str needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault } {
+    foundry_server.repo.RepoApi.repo_read_file(foundry_server.repo.ReadFileInput { repo_name: REPO, branch: branch.clone(), path: path.clone() })?.content ?? "(no text)"
+}
+
+/// That a call is refused, with this code and with a text that starts like this.
+priv fn refused<T>(r: Result<T, rpcbin.Fault>, code: i64, start: str) fails { Wrong } {
+    match r {
+        .Ok(_) => fail Wrong { what: "not refused: $code $start" },
+        .Err(f) => if f.code != code || !f.text.starts_with(start) { fail Wrong { what: "refused with ${f.code} ${f.text}, and not $code $start" } },
+    }
+}
+
+priv fn repositories() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi } fails { rpcbin.Fault, Wrong } {
+    holds(foundry_server.server.ServerApi.server_ping()?.ok, "ping")?
+    let made = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "Test-Live", description: "a \"test\"\nof two lines" })?
+    holds(made.name == REPO, "the name is made plain")?
+    refused(try foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: REPO }), -32000, "already there")?
+    refused(try foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "..//.." }), -32602, "name must")?
+    refused(try foundry_server.repo.RepoApi.repo_get_info("../$REPO"), -32002, "")?
+    refused(try foundry_server.repo.RepoApi.repo_get_info("test_nowhere"), -32002, "")?
+    let list = foundry_server.server.ServerApi.server_list_repositories()?
+    holds(list.len() == 1 && list[0].name == REPO && (list[0].last_change_unix ?? 0) > 1_700_000_000, "the list of repositories")?
+    let s = foundry_server.repo.RepoApi.repo_get_settings(REPO)?
+    holds(s.configured && s.description == "a \"test\"\nof two lines" && s.default_branch == "trunk", "the settings of a new repository")?
+    let s = foundry_server.repo.RepoApi.repo_set_settings(foundry_server.repo.SetSettingsInput { repo_name: REPO, description: "für alle" })?
+    let t = foundry_server.repo.RepoApi.repo_get_settings(REPO)?
+    holds(s.description == "für alle" && t.description == s.description && t.default_branch == s.default_branch, "the settings that were set")?
+    let i = foundry_server.repo.RepoApi.repo_get_info(REPO)?
+    holds(i.read_write && i.code.len() > 0 && i.trunk_tip.len() == 64, "what is told of a repository")?
+    holds(foundry_server.server.ServerApi.server_get_storage_stats()?.fossils_on_disk == 1, "the statistics")?
+}
+
+priv fn files() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    let one = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\ntwo\n"))?
+    holds(read("", "docs/a.md")? == "one\ntwo\n" && one.size == 8, "a file that was written")?
+    // A checked write.
+    refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some(""), ..put("docs/a.md", "x") }), -32000, "path_exists: docs/a.md")?
+    refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some("00ff"), ..put("docs/a.md", "x") }), -32000, "write_conflict: docs/a.md now ${one.hash ?? ""}")?
+    refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "") }), -32000, "empty_overwrite")?
+    let two = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "one\n2\n") })?
+    // Paths that are not for a client.
+    for path in ["../x", "/x", "a//b", "a/./b", "", "x.hfblob", ".incoming/x", ".trash/.groups/x"] {
+        refused(try foundry_server.repo.RepoApi.repo_write_file(put(path, "x")), -32602, "")?
+    }
+    // Any bytes, and more than the 64 KiB from where on a file goes to the store.
+    let raw: Vec<u8> = []
+    for i in 0..300_000u64 { raw.push(((i * i + i / 7) % 256).to_u8()) }
+    let big = foundry_server.repo.WriteFileInput { encoding: .Base64, content: std.enc.base64_str(raw, .Standard), ..put("big.bin", "") }
+    let _ = foundry_server.repo.RepoApi.repo_write_file(big)?
+    let back = foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: "big.bin" })?
+    holds(back.content == std.enc.base64_str(raw, .Standard) && back.size == raw.len(), "the bytes of a large file")?
+    holds(back.sha256 == std.enc.hex_str(std.crypto.sha256(raw)), "its sum")?
+    let c = foundry_server.repo.RepoApi.repo_read_file(foundry_server.repo.ReadFileInput { repo_name: REPO, path: "big.bin" })?
+    holds(c.content is .None && c.encoding is .Binary, "a large file is no text")?
+    // Move, copy, folders.
+    let pair = foundry_server.repo.RepoPathPairOpInput { repo_name: REPO, source: "docs/a.md", destination: "docs/b.md", if_absent: .Some(true) }
+    let _ = foundry_server.repo.RepoApi.repo_copy_file(pair)?
+    refused(try foundry_server.repo.RepoApi.repo_copy_file(pair), -32000, "path_exists: docs/b.md")?
+    let _ = foundry_server.repo.RepoApi.repo_move_file(foundry_server.repo.RepoPathPairOpInput { repo_name: REPO, source: "docs/b.md", destination: "more/deep/c.md" })?
+    refused(try foundry_server.repo.RepoApi.repo_move_file(foundry_server.repo.RepoPathPairOpInput { repo_name: REPO, source: ".foundry/settings.toml", destination: "s" }), -32602, "")?
+    let _ = foundry_server.repo.RepoApi.repo_create_directory(foundry_server.repo.RepoPathOpInput { repo_name: REPO, path: "empty" })?
+    let top = foundry_server.repo.RepoApi.repo_list_files(foundry_server.repo.ListFilesInput { repo_name: REPO })?
+    holds([f.path.clone() for f in top] == [".foundry", "docs", "empty", "more", "big.bin"], "the top folder: ${[f.path.clone() for f in top]}")?
+    holds(top[4].size == 300_000 && top[4].modified is .Some(_) && top[0].is_dir, "a line of the top folder")?
+    refused(try foundry_server.repo.RepoApi.repo_delete_directory(foundry_server.repo.RepoDeleteDirInput { repo_name: REPO, path: "more", if_empty: .Some(true) }), -32000, "not_empty: more")?
+    let _ = foundry_server.repo.RepoApi.repo_delete_directory(foundry_server.repo.RepoDeleteDirInput { repo_name: REPO, path: "empty", if_empty: .Some(true) })?
+    let _ = foundry_server.repo.RepoApi.repo_delete_directory(foundry_server.repo.RepoDeleteDirInput { repo_name: REPO, path: "more" })?
+    refused(try foundry_server.repo.RepoApi.repo_delete_file(foundry_server.repo.RepoPathOpInput { repo_name: REPO, path: "more/deep/c.md" }), -32002, "")?
+    let found = foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: "*.md" })?
+    holds(found.count == 1 && found.files[0].path == "docs/a.md", "what is found")?
+    let s = foundry_server.repo.RepoApi.repo_stat_file(foundry_server.repo.StatFileInput { repo_name: REPO, path: "docs/a.md" })?
+    holds(s.exists && s.size == 6 && s.file_type == "Regular" && s.hash == (two.hash ?? ""), "a file by its path")?
+    holds(!foundry_server.repo.RepoApi.repo_stat_file(foundry_server.repo.StatFileInput { repo_name: REPO, path: "nope" })?.exists, "a file that is not there")?
+    let recent = foundry_server.repo.RepoApi.repo_recent_files(foundry_server.repo.RecentFilesInput { repo_name: REPO, limit: .Some(2) })?
+    holds([f.path.clone() for f in recent] == ["big.bin", "docs/a.md"], "the files that changed last")?
+}
+
+priv fn history() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    let texts: Map<str, str> = Map.new()
+    let _ = texts.insert("h/x", "1\n2\n3\n")
+    let _ = texts.insert("h/y", "y")
+    let made = foundry_server.repo.RepoApi.repo_create_commit(foundry_server.repo.CommitInput { repo_name: REPO, message: "two\nlines", author: .Some("somebody else"), files: move texts })?
+    let edit = foundry_server.repo.RepoApi.repo_write_file(put("h/x", "1\nTWO\n3\n"))?
+    let c = foundry_server.repo.RepoApi.repo_get_commit(foundry_server.repo.GetCommitInput { repo_name: REPO, hash: edit.commit[0..12].clone() })?
+    holds(c.hash == edit.commit && c.parents == [made.hash.clone()] && c.author == "box" && c.branch == "trunk", "a commit by the start of its hash")?
+    let log = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 2 })?
+    holds(log.len() == 2 && log[1].message == "two\nlines" && log[1].author == "box", "the log, with the caller as the author")?
+    let d = foundry_server.repo.RepoApi.repo_get_commit_diff(foundry_server.repo.GetCommitDiffInput { repo_name: REPO, hash: edit.commit.clone() })?
+    holds(d.files_changed == 1 && d.total_additions == 1 && d.total_deletions == 1 && d.base_hash == made.hash, "the counts of a change")?
+    holds(d.files[0].hunks[0].header == "@@ -1,3 +1,3 @@" && [l.content.clone() for l in d.files[0].hunks[0].lines] == ["1", "2", "TWO", "3"], "the lines of a change")?
+    let then = foundry_server.repo.ReadFileAtCommitInput { repo_name: REPO, commit: made.hash.clone(), path: "h/x" }
+    holds(foundry_server.repo.RepoApi.repo_read_file_at_commit(then)?.content == .Some("1\n2\n3\n"), "a file as it was")?
+    holds(foundry_server.repo.RepoApi.repo_read_file_at_commit_b64(then)?.size == 6, "the same as bytes")?
+    refused(try foundry_server.repo.RepoApi.repo_read_file_at_commit(foundry_server.repo.ReadFileAtCommitInput { repo_name: REPO, commit: "%", path: "h/x" }), -32602, "commit must be")?
+    holds(foundry_server.repo.RepoApi.repo_list_files_at_commit(foundry_server.repo.ListFilesAtCommitInput { repo_name: REPO, commit: made.hash.clone(), directory: "h" })?.len() == 2, "a folder as it was")?
+    // Tags.
+    let t = foundry_server.repo.RepoApi.repo_create_tag(foundry_server.repo.CreateTagInput { repo_name: REPO, name: "v1", at_commit: made.hash.clone() })?
+    let which = foundry_server.repo.RepoTagRefInput { repo_name: REPO, name: "v1" }
+    holds(t.commit == made.hash && foundry_server.repo.RepoApi.repo_get_tag(which)?.commit == t.commit && foundry_server.repo.RepoApi.repo_list_tags(REPO)? == ["v1"], "a tag")?
+    holds(foundry_server.repo.RepoApi.repo_delete_tag(which)? && foundry_server.repo.RepoApi.repo_list_tags(REPO)?.len() == 0, "a tag that was taken off")?
+}
+
+priv fn branches() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    let b = foundry_server.repo.RepoApi.repo_create_branch(foundry_server.repo.CreateBranchInput { repo_name: REPO, name: "draft" })?
+    let draft = foundry_server.repo.RepoBranchRefInput { repo_name: REPO, name: "draft" }
+    holds(b.name == "draft" && foundry_server.repo.RepoApi.repo_get_branch(draft)?.tip == b.tip && foundry_server.repo.RepoApi.repo_list_branches(REPO)? == ["draft", "trunk"], "a branch")?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { branch: "draft", ..put("h/x", "1\n2\n3\nfour\n") })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { branch: "draft", ..put("h/y", "theirs") })?
+    holds(read("trunk", "h/y")? == "y" && read("draft", "h/y")? == "theirs", "branches are apart")?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("h/y", "ours"))?
+    let m = foundry_server.repo.MergeBranchesInput { repo_name: REPO, r#from: "draft", into: "trunk", dry_run: true, policy: .Fail }
+    let plan = foundry_server.repo.RepoApi.repo_merge_branches(m)?
+    holds(plan.has_conflicts && plan.commit == "" && [f.path.clone() for f in plan.files if f.conflict] == ["h/y"], "a merge that is only planned")?
+    refused(try foundry_server.repo.RepoApi.repo_merge_branches(foundry_server.repo.MergeBranchesInput { dry_run: false, ..m.clone() }), -32000, "conflicts: h/y")?
+    let done = foundry_server.repo.RepoApi.repo_merge_branches(foundry_server.repo.MergeBranchesInput { dry_run: false, policy: .Theirs, ..m.clone() })?
+    holds(done.commit.len() == 64 && read("", "h/y")? == "theirs", "a merge with theirs")?
+    holds(foundry_server.repo.RepoApi.repo_delete_branch(draft)? && foundry_server.repo.RepoApi.repo_list_branches(REPO)? == ["trunk"], "a branch that was closed")?
+    let before = foundry_server.repo.RepoApi.repo_get_info(REPO)?
+    holds(foundry_server.repo.RepoApi.repo_rebuild_metadata(REPO)?.trunk_tip == before.trunk_tip, "the index made again")?
+}
+
+/// Many at once: nothing is lost, and of all who replace the same content one wins.
+priv fn at_once(peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
+    let before = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 10_000 })?.len()
+    let from = std.sys.Clock.now()
+    let failed: str = scope {
+        let all = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for i in 0..8u64 { all.push_linear(fork { writer(peer, i) }) }
+        let out: str = ""
+        for t in move all { out.push(std.tasks.Task.join_ok(move t)) }
+        out
+    }
+    holds(failed.len() == 0, "8 writers at once: $failed")?
+    let ms = (std.sys.Clock.now() - from) / 1_000_000
+    let after = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 10_000 })?.len()
+    holds(after == before + 80, "80 commits by 8 writers, and ${after - before} are there")?
+    for i in 0..8u64 { holds(read("", "w/$i")? == "9", "the last of writer $i")? }
+    say("  80 commits by 8 writers at once: $ms ms")
+    let now = foundry_server.repo.RepoApi.repo_write_file(put("race", "start"))?.hash ?? ""
+    let won: u64 = scope {
+        let all = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        for i in 0..8u64 { all.push_linear(fork { racer(peer, now, i) }) }
+        let out: u64 = 0
+        for t in move all { out += std.tasks.Task.join_ok(move t) }
+        out
+    }
+    holds(won == 1, "$won of 8 replaced the same content")?
+}
+
+/// Empty when all went well.
+priv fn writer(peer: rpcbin.Peer, i: u64) -> str needs { std.sys.Net } {
+    provide { foundry_server.repo.RepoApi.Remote(peer) } {
+        for n in 0..10u64 { match (try foundry_server.repo.RepoApi.repo_write_file(put("w/$i", "$n"))) { .Ok(_) => (), .Err(f) => return "writer $i: ${f.text}; " } }
+    }
+    ""
+}
+
+priv fn racer(peer: rpcbin.Peer, hash: str, i: u64) -> u64 needs { std.sys.Net } {
+    provide { foundry_server.repo.RepoApi.Remote(peer) } {
+        if (try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some(hash.clone()), ..put("race", "won by $i") })) is .Ok(_) { 1 } else { 0 }
+    }
+}
+
+/// What is staged shows in the files at once, and in the history only once it is committed.
+priv fn staging() needs { foundry_server.repo.RepoApi, std.sys.Clock } fails { rpcbin.Fault, Wrong } {
+    let info = foundry_server.repo.StagingInfoInput { repo_name: REPO }
+    let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
+    let writes: Map<str, str> = Map.new()
+    let _ = writes.insert("s/one", "1")
+    let _ = writes.insert("s/two", "2")
+    let b64: Map<str, str> = Map.new()
+    let _ = b64.insert("s/raw", "AAEC/w==")
+    let done = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move writes, writes_b64: move b64, deletes: ["docs/a.md"] })?
+    holds(done.staged == 4 && done.pending_files == 4 && done.pending_bytes == 6, "what was staged")?
+    holds(foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip == tip, "staging makes no commit")?
+    holds(read("", "s/one")? == "1", "a staged file is read")?
+    refused(try foundry_server.repo.RepoApi.repo_read_file(foundry_server.repo.ReadFileInput { repo_name: REPO, path: "docs/a.md" }), -32002, "")?
+    let list = foundry_server.repo.RepoApi.repo_list_files(foundry_server.repo.ListFilesInput { repo_name: REPO, directory: "s" })?
+    holds([f.name.clone() for f in list] == ["one", "raw", "two"], "staged files are listed")?
+    let top = foundry_server.repo.RepoApi.repo_list_files(foundry_server.repo.ListFilesInput { repo_name: REPO })?
+    holds(![f.path.clone() for f in top].contains("docs"), "a folder whose last file is staged to go is not listed")?
+    holds(foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: "s/*" })?.count == 3, "staged files are found")?
+    let staged = foundry_server.repo.RepoApi.repo_staged_paths(info)?
+    holds([p.path.clone() for p in staged.paths] == ["docs/a.md", "s/one", "s/raw", "s/two"] && staged.paths[0].deleted && staged.trunk_tip == tip, "the staged paths")?
+    // Made only when it is not there.
+    let again: Map<str, str> = Map.new()
+    let _ = again.insert("s/one", "other")
+    let none = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move again, absent: ["s/one"] })?
+    holds(none.staged == 0 && none.present == ["s/one"] && read("", "s/one")? == "1", "a path that must be absent")?
+    refused(try foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, branch: "draft" }), -32602, "staged writes go to 'trunk'")?
+    let f = foundry_server.repo.RepoApi.repo_flush(foundry_server.repo.FlushInput { repo_name: REPO, message: "a burst" })?
+    holds(f.files_changed == 4 && f.commit == foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip, "a flush")?
+    holds(foundry_server.repo.RepoApi.repo_get_commit(foundry_server.repo.GetCommitInput { repo_name: REPO, hash: f.commit.clone() })?.message == "a burst", "its message")?
+    holds(foundry_server.repo.RepoApi.repo_flush(foundry_server.repo.FlushInput { repo_name: REPO })?.commit == "", "a flush of nothing")?
+    // Left alone, it is committed when nothing more comes. Here after a second: see run.sh.
+    let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, deletes: ["s/raw"] })?
+    for _ in 0..40u64 { if foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files > 0 { std.sys.Clock.sleep(std.time.millis(100)) } }
+    holds(foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files == 0 && foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip != f.commit, "a commit by itself")?
+    // A write waits for what was staged before it.
+    let more: Map<str, str> = Map.new()
+    let _ = more.insert("s/one", "staged first")
+    let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move more })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("s/one", "written after"))?
+    holds(read("", "s/one")? == "written after" && foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files == 0, "a write after a staged one")?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n"))?
+}
+
+priv fn trash() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    for (path, text) in [("t/in/a.txt", "a"), ("t/b.txt", "b"), ("t/c%2F.txt", "c"), ("single.txt", "x")] { let _ = foundry_server.repo.RepoApi.repo_write_file(put(path, text))? }
+    let one = foundry_server.repo.RepoApi.repo_trash_file(foundry_server.repo.TrashInput { repo_name: REPO, path: "single.txt" })?
+    holds(one.items.len() == 1 && one.items[0].original_path == "single.txt" && one.items[0].group is .None, "a file in the trash")?
+    let whole = foundry_server.repo.RepoApi.repo_trash_file(foundry_server.repo.TrashInput { repo_name: REPO, path: "t" })?
+    holds(whole.items.len() == 3 && whole.items[0].group is .Some(_) && whole.items[0].group_folder == .Some("t"), "a folder in the trash")?
+    holds(foundry_server.repo.RepoApi.repo_trash_list(REPO)?.count == 4, "the list of the trash")?
+    refused(try foundry_server.repo.RepoApi.repo_trash_file(foundry_server.repo.TrashInput { repo_name: REPO, path: "t" }), -32002, "")?
+    refused(try foundry_server.repo.RepoApi.repo_trash_file(foundry_server.repo.TrashInput { repo_name: REPO, path: ".foundry/settings.toml" }), -32000, "'.foundry/settings.toml' is repository")?
+    // Another file took the place meanwhile.
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("single.txt", "new"))?
+    let back = foundry_server.repo.RestoreInput { repo_name: REPO, trash_names: ["single.txt"] }
+    refused(try foundry_server.repo.RepoApi.repo_trash_restore(back), -32000, "path_exists: single.txt")?
+    let both = foundry_server.repo.RepoApi.repo_trash_restore(foundry_server.repo.RestoreInput { on_clash: .Some(.KeepBoth), ..back.clone() })?
+    holds(both.restored[0].path == "single (2).txt" && read("", "single (2).txt")? == "x" && read("", "single.txt")? == "new", "both are kept")?
+    let _ = foundry_server.repo.RepoApi.repo_trash_restore(foundry_server.repo.RestoreInput { repo_name: REPO, trash_names: [i.trash_name.clone() for i in whole.items] })?
+    holds(read("", "t/in/a.txt")? == "a" && read("", "t/c%2F.txt")? == "c", "a folder that came back")?
+    let left = foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: ".trash/*" })?
+    holds(left.count == 0, "nothing stays behind in the trash")?
+    let _ = foundry_server.repo.RepoApi.repo_trash_file(foundry_server.repo.TrashInput { repo_name: REPO, path: "t" })?
+    holds(foundry_server.repo.RepoApi.repo_trash_empty(foundry_server.repo.TrashEmptyInput { repo_name: REPO })?.removed == 3 && foundry_server.repo.RepoApi.repo_trash_list(REPO)?.count == 0, "the trash is emptied")?
+}
+
+priv fn issues() needs { foundry_server.repo.RepoApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault, Wrong } {
+    let p = foundry_server.issues.IssuesApi.project_create(foundry_server.issues.ProjectNew { name: "The Moon!", description: "far", foundry: REPO })?
+    let id = p.id.clone()
+    holds(id == "$REPO/the_moon" && p.branch == "trunk" && p.created_at.secs > 1_700_000_000, "a project")?
+    refused(try foundry_server.issues.IssuesApi.project_create(foundry_server.issues.ProjectNew { name: "the moon", foundry: REPO }), -32000, "already there")?
+    let m = foundry_server.issues.IssuesApi.milestone_set(foundry_server.issues.MilestoneSpec { project: id.clone(), title: "Landing", state: .Open, due_date: .Some(rpcbin.Time { secs: 1_900_000_000 }) })?
+    let b = foundry_server.issues.IssuesApi.board_set(foundry_server.issues.BoardSpec { project: id.clone(), title: "Work", state: .Open })?
+    holds(b.columns == ["Backlog", "In Progress", "Review", "Done"] && m.due_date == .Some(rpcbin.Time { secs: 1_900_000_000 }), "a milestone and a board")?
+    let _ = foundry_server.issues.IssuesApi.label_set(foundry_server.issues.LabelSpec { project: id.clone(), name: "Urgent", color: "#f00" })?
+    refused(try foundry_server.issues.IssuesApi.label_set(foundry_server.issues.LabelSpec { project: id.clone(), name: "urgent" }), -32000, "already there: label")?
+    let i = foundry_server.issues.IssuesApi.issue_create(foundry_server.issues.IssueNew { project: id.clone(), title: " No \"fuel\" ", body: "one\n\ttwo \\ é", priority: .Some(.Major), labels: ["Urgent", " "], milestone_sid: .Some(m.sid.clone()), author: .Some("not me") })?
+    holds(i.number == 1 && i.sid == "0001" && i.title == "No \"fuel\"" && i.labels == ["Urgent"] && i.author == "box" && i.status == .Open, "an issue")?
+    let j = foundry_server.issues.IssuesApi.issue_create(foundry_server.issues.IssueNew { project: id.clone(), title: "Second", issue_type: .Some(.Bug) })?
+    let ref = foundry_server.issues.ItemRef { project: id.clone(), sid: i.sid.clone() }
+    let same = foundry_server.issues.IssuesApi.issue_get(ref)?
+    holds(same.body == "one\n\ttwo \\ é" && same.priority == .Some(.Major) && same.created_at == i.created_at, "an issue that is read back")?
+    let closed = foundry_server.issues.IssuesApi.issue_update(foundry_server.issues.IssueChange { project: id.clone(), sid: i.sid.clone(), status: .Some(.Closed), board_sid: .Some(b.sid.clone()), board_column: .Some("Done") })?
+    holds(closed.closed_at is .Some(_) && closed.title == i.title && closed.board_column == "Done", "an issue that was closed")?
+    let open = foundry_server.issues.IssuesApi.issue_list(foundry_server.issues.IssueFilter { project: id.clone(), status: .Some(.Open) })?
+    holds(open.len() == 1 && open[0].sid == j.sid, "the open issues")?
+    holds(foundry_server.issues.IssuesApi.issue_list(foundry_server.issues.IssueFilter { project: id.clone(), query: .Some("FUEL") })?.len() == 1, "issues with a word")?
+    holds([x.number for x in foundry_server.issues.IssuesApi.issue_list(foundry_server.issues.IssueFilter { project: id.clone() })?] == [2u32, 1], "the newest issue first")?
+    let c = foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: i.sid.clone(), body: "seen" })?
+    holds(foundry_server.issues.IssuesApi.comment_list(ref)?.len() == 1 && c.issue_sid == i.sid, "a comment")?
+    refused(try foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: "zzzz", body: "seen" }), -32002, "")?
+    holds(foundry_server.issues.IssuesApi.issue_delete(ref)? && !foundry_server.issues.IssuesApi.issue_delete(ref)?, "an issue that was deleted")?
+    let rest = foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: "_meta/projects/the_moon/issue*" })?
+    holds(rest.count == 1, "its comments went along")?
+    // The milestone goes, and the next one does not get the issues of the old one.
+    let _ = foundry_server.issues.IssuesApi.issue_update(foundry_server.issues.IssueChange { project: id.clone(), sid: j.sid.clone(), milestone_sid: .Some(m.sid.clone()) })?
+    let _ = foundry_server.issues.IssuesApi.milestone_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: m.sid.clone() })?
+    let n = foundry_server.issues.IssuesApi.milestone_set(foundry_server.issues.MilestoneSpec { project: id.clone(), title: "Orbit", state: .Open })?
+    holds(n.sid != m.sid, "a sid that is still named is not given out again")?
+    let u = foundry_server.issues.IssuesApi.project_update(foundry_server.issues.ProjectChange { project: id.clone(), state: .Some(.Closed) })?
+    holds(u.state == .Closed && u.name == "The Moon!" && foundry_server.issues.IssuesApi.project_list()?.len() == 1, "a project that was closed")?
+}
+
+/// Repositories that lie elsewhere, that are put away and shown again, and get another name.
+priv fn places(root: str) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi } fails { rpcbin.Fault, Wrong } {
+    let path = "$root/elsewhere/db.foundry"
+    let _ = foundry_server.repo.RepoApi.repo_init(path)?
+    let r = foundry_server.server.ServerApi.server_register_repository(foundry_server.server.RegisterRepositoryInput { path: path.clone() })?
+    holds(r.name == "elsewhere" && !r.read_write, "a repository that lies elsewhere")?
+    refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: "elsewhere", ..put("a", "a") }), -32000, "Repository is in read-only mode")?
+    let _ = foundry_server.server.ServerApi.server_open_repository(path)?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: "elsewhere", ..put("a", "a") })?
+    holds(foundry_server.server.ServerApi.server_close_repository(path)?, "it is closed")?
+    refused(try foundry_server.repo.RepoApi.repo_get_info("elsewhere"), -32002, "")?
+    holds(foundry_server.server.ServerApi.server_unregister_repository(REPO)? && foundry_server.server.ServerApi.server_list_repositories()?.len() == 0, "a repository is put away")?
+    holds(foundry_server.server.ServerApi.server_discover_repositories()?.repositories.len() == 1, "and found again")?
+    let _ = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "aside" })?
+    let new = foundry_server.server.ServerApi.server_set_repository_aside("aside")?
+    holds(new.starts_with("aside_local_20"), "another name")?
+    let _ = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "aside" })?
+    holds(foundry_server.repo.RepoApi.repo_reset(foundry_server.repo.ResetRepoInput { repo_name: "aside" })? && foundry_server.server.ServerApi.server_delete_repository("aside")? && foundry_server.server.ServerApi.server_delete_repository(new)?, "both are deleted")?
+}
+
+/// Who the router does not know sees only what is open to all, and who has no session nothing.
+priv fn strangers(service: str, peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
+    let other = foundry_client.connect_as(service, true)?
+    defer { foundry_client.disconnect(other) ?? () }
+    let key = "ab".repeat(20)
+    refused(try foundry_server.repo.RepoApi.repo_set_users(foundry_server.repo.SetUsersInput { repo_name: REPO, admins: [foundry_server.repo.UserEntry { pubkey: "short" }] }), -32602, "admins: 'short'")?
+    let set = foundry_server.repo.RepoApi.repo_set_users(foundry_server.repo.SetUsersInput { repo_name: REPO, writers: [foundry_server.repo.UserEntry { pubkey: key.upper(), name: "Ada \"A\"" }, foundry_server.repo.UserEntry { pubkey: key.clone() }] })?
+    holds(set.configured && set.writers.len() == 1 && set.writers[0].pubkey == key, "the list of users")?
+    hidden(other)?
+    let open = foundry_server.repo.RepoApi.repo_access_set(foundry_server.repo.SetAccessInput { repo_name: REPO, public_read: .Some(true), write_groups: .Some([" local:Team A "]) })?
+    holds(open.public_read == .Some(true) && open.write_groups == .Some(["local:Team A"]) && open.writers[0].name == "Ada \"A\"", "a repository that is open to read")?
+    provide { foundry_server.repo.RepoApi.Remote(other), foundry_server.server.ServerApi.Remote(other) } {
+        holds(foundry_server.server.ServerApi.server_list_repositories()?.len() == 1 && read("", "h/y")? == "theirs", "a stranger reads what is open")?
+        refused(try foundry_server.repo.RepoApi.repo_write_file(put("h/y", "mine")), -32001, "caller is not authorized for Write")?
+        refused(try foundry_server.repo.RepoApi.repo_set_users(foundry_server.repo.SetUsersInput { repo_name: REPO }), -32001, "")?
+        refused(try foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "theirs" }), -32001, "")?
+        refused(try foundry_server.server.ServerApi.server_delete_repository(REPO), -32001, "")?
+        refused(try foundry_server.repo.RepoApi.repo_open(foundry_server.repo.OpenRepoInput { path: "/etc/passwd" }), -32001, "")?
+    }
+    // A list that nobody can read lets nobody in.
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put(".foundry/users.toml", "public_read = true"))?
+    provide { foundry_server.repo.RepoApi.Remote(other) } { refused(try read("", "h/y"), -32603, "")? }
+    let _ = foundry_server.repo.RepoApi.repo_set_users(foundry_server.repo.SetUsersInput { repo_name: REPO })?
+    hidden(other)?
+    let none = rpcbin.Peer { session: rpcbin.no_session(), ..peer.clone() }
+    provide { foundry_server.server.ServerApi.Remote(none) } { refused(try foundry_server.server.ServerApi.server_list_repositories(), -32053, "")? }
+}
+
+/// As if there were no repository.
+priv fn hidden(other: rpcbin.Peer) needs { std.sys.Net } fails { rpcbin.Fault, Wrong } {
+    provide { foundry_server.repo.RepoApi.Remote(other), foundry_server.server.ServerApi.Remote(other) } {
+        holds(foundry_server.server.ServerApi.server_list_repositories()?.len() == 0, "a stranger sees no repository")?
+        refused(try read("", "h/y"), -32002, "Repository 'test_live' not found")?
+    }
+}
+
+priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
+    repositories()?
+    say("ok: repositories")
+    files()?
+    say("ok: files")
+    history()?
+    say("ok: history and tags")
+    branches()?
+    say("ok: branches and merges")
+    at_once(peer)?
+    say("ok: many at once")
+    strangers(service, peer)?
+    say("ok: strangers")
+    staging()?
+    say("ok: staged writes")
+    trash()?
+    say("ok: the trash")
+    issues()?
+    say("ok: issues")
+    places(root)?
+    say("ok: places and names")
+    let last: Map<str, str> = Map.new()
+    let _ = last.insert("staged/last", "still here")
+    let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move last })?
+    refused(try foundry_server.repo.RepoApi.repo_get_sync_peers(REPO), -32601, "`repo_get_sync_peers` is not written yet")?
+}
+
+priv fn remains() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+    holds(read("", "staged/last")? == "still here", "what was staged when the server stopped")?
+    holds(read("", "h/y")? == "theirs" && read("", "docs/a.md")? == "one\n2\n", "the files after a restart")?
+    holds(foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: "big.bin" })?.size == 300_000, "the large file after a restart")?
+    holds(foundry_server.server.ServerApi.server_delete_repository(REPO)? && foundry_server.server.ServerApi.server_list_repositories()?.len() == 0, "a repository that was deleted")?
+    say("ok: after a restart")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 3 { std.sys.Stdio.eprintln("foundry_live_test SERVICE ROOT all|remains: see run.sh"); return 2 }
+        try {
+            let peer = foundry_client.connect(args[0])?
+            defer { foundry_client.disconnect(peer) ?? () }
+            provide { foundry_server.repo.RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer), foundry_server.issues.IssuesApi.Remote(peer) } {
+                if args[2] == "all" { everything(args[0], args[1], peer)? } else { remains()? }
+            }
+            0
+        } catch {
+            Wrong { what } => { std.sys.Stdio.eprintln("WRONG: $what"); 1 },
+            rpcbin.Fault { text, code, .. } => { std.sys.Stdio.eprintln("WRONG: a call failed with $code $text"); 1 },
+        }
+    }
+}

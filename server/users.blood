@@ -1,0 +1,96 @@
+/// The lists of who may use a repository.
+namespace foundry_server.repo
+
+priv fn is_hex(text: str) -> bool {
+    for i in 0..text.len() { let c = text.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+/// A key that is no key is refused: it would sit in the list and let nobody in.
+priv fn users_in(title: str, entries: Vec<UserEntry>) -> Vec<foundry_server.User> fails { foundry.Error } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<foundry_server.User> = []
+    for e in entries {
+        let key = e.pubkey.trim().lower()
+        if (key.len() != 64 && key.len() != 40) || !is_hex(key) { fail .Invalid("$title: '${e.pubkey}' is neither a 64-hex router key nor a 40-hex user key") }
+        if !seen.insert(key.clone()) { continue }
+        let mark = e.fingerprint.trim().lower()
+        if mark.len() > 0 && (mark.len() < 16 || !is_hex(mark)) { fail .Invalid("$title: '${e.fingerprint}' is not a lowercase-hex OpenPGP fingerprint") }
+        let cert = e.certificate.trim().clone()
+        if cert.len() > 0 && !(cert.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----") && cert.contains("-----END PGP PUBLIC KEY BLOCK-----")) {
+            fail .Invalid("$title: certificate for '$key' is not an armored OpenPGP public key block")
+        }
+        out.push(foundry_server.User { pubkey: key, name: given(e.name), fingerprint: given(mark), certificate: given(cert) })
+    }
+    out
+}
+
+priv fn given(text: str) -> Option<str> { if text.len() == 0 { .None } else { .Some(text.clone()) } }
+
+priv fn users_out(users: Vec<foundry_server.User>) -> Vec<UserEntry> {
+    [UserEntry { pubkey: u.pubkey.clone(), name: u.name.clone() ?? "", fingerprint: u.fingerprint.clone() ?? "", certificate: u.certificate.clone() ?? "" } for u in users]
+}
+
+priv fn users_told(name: str, configured: bool, u: foundry_server.Users) -> RepoUsersInfo {
+    RepoUsersInfo {
+        repo_name: name.clone(), configured, admins: users_out(u.admins), writers: users_out(u.writers), readers: users_out(u.readers),
+        listable: .Some(u.listable), public_read: .Some(u.public_read), write_groups: .Some(u.write_groups.clone()), admin_groups: .Some(u.admin_groups.clone()),
+    }
+}
+
+/// `local:GROUP` or `NODE:CIRCLE`, written in one way.
+priv fn groups_in(field: str, groups: Vec<str>) -> Vec<str> fails { foundry.Error } {
+    let out: Vec<str> = []
+    for raw in groups {
+        let bad = "$field: '$raw' is not a valid group reference (expected 'local:<group>' or '<node>:<circle>')"
+        let text = raw.trim().clone()
+        let colon = std.bytes.find_byte(text, 0, text.len(), ':')
+        if colon == text.len() { fail .Invalid(bad) }
+        let node = text[0..colon].trim().clone()
+        let rest = text[colon + 1..text.len()].trim().clone()
+        if node.len() == 0 || node.len() > 64 || rest.len() == 0 || rest.contains("/") { fail .Invalid(bad) }
+        for i in 0..node.len() { let c = std.text.ascii_lower(node.byte(i)); if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail .Invalid(bad) } }
+        for i in 0..rest.len() { if rest.byte(i) < 32 || rest.byte(i) == 127 { fail .Invalid(bad) } }
+        let one = "${node.lower()}:$rest"
+        if !out.contains(one) { out.push(move one) }
+    }
+    out
+}
+
+fn get_users(name: str) -> RepoUsersInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let l = foundry_server.users_of(name)?
+    users_told(name, l.configured, l.users)
+}
+
+/// A list that cannot be read is replaced whole: that repairs it.
+fn set_users(req: SetUsersInput) -> RepoUsersInfo
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let users: foundry_server.Users = match (try foundry_server.users_of(req.repo_name)) {
+        .Ok(l) => l.users.clone(), .Err(.Damaged(_)) => foundry_server.Users { version: 1 }, .Err(e) => fail e,
+    }
+    users.admins = users_in("admins", req.admins)?
+    users.writers = users_in("writers", req.writers)?
+    users.readers = users_in("readers", req.readers)?
+    commit_users(req.repo_name, users)?
+}
+
+fn set_access(req: SetAccessInput) -> RepoUsersInfo
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let users = foundry_server.users_of(req.repo_name)?.users
+    if req.listable is .Some(x) { users.listable = x }
+    if req.public_read is .Some(x) { users.public_read = x }
+    if req.write_groups is .Some(x) { users.write_groups = groups_in("write_groups", x)? }
+    if req.admin_groups is .Some(x) { users.admin_groups = groups_in("admin_groups", x)? }
+    commit_users(req.repo_name, users)?
+}
+
+priv fn commit_users(name: str, users: foundry_server.Users) -> RepoUsersInfo
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let r = foundry_server.writing(name)?
+    defer foundry.Repo.close(move r)
+    let _ = r.change(foundry.Change { author: foundry_server.author(), message: "Update user access lists", put: [foundry.File.text(foundry_server.USERS, users.text())] })?
+    users_told(name, true, users)
+}

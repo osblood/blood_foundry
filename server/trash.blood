@@ -1,0 +1,246 @@
+/// The trash: files under `.trash`, each under its whole old path as one name. A folder that went
+/// there whole has a note in `.trash/.groups`, so that it can come back whole.
+namespace foundry_server.repo
+
+priv const TRASH: str = ".trash"
+priv const GROUPS: str = ".trash/.groups"
+priv const MAX_COPIES: u64 = 1000
+/// A file name has 255 bytes, and a copy adds ` (999)`.
+priv const MAX_TRASH_NAME: u64 = 248
+
+@derive(std.Json)
+priv struct GroupItem { priv name: str, priv hash: str }
+@derive(std.Json)
+priv struct Group { priv v: u64, priv folder: str, priv items: Vec<GroupItem> }
+
+fn trash_name(path: str) -> str { path.replace("%", "%25").replace("/", "%2F") }
+fn trash_original(name: str) -> str { name.replace("%2F", "/").replace("%25", "%") }
+
+priv fn is_trash_name(name: str) -> bool { name.len() > 0 && !name.contains("/") && !name.contains("\0") && name != "." && name != ".." }
+
+/// `a/b.txt` as `a/b (2).txt`.
+fn numbered(path: str, n: u64) -> str {
+    let base: u64 = 0
+    let dot = path.len()
+    for i in 0..path.len() { if path.byte(i) == '/' { base = i + 1; dot = path.len() } else if path.byte(i) == '.' && i > base { dot = i } }
+    if dot + 1 >= path.len() { "$path ($n)" } else { "${path[0..dot]} ($n)${path[dot..path.len()]}" }
+}
+
+priv fn say_no(text: str) -> foundry_server.Refused { foundry_server.Refused { text: text.clone() } }
+
+/// The path of something outside the trash and outside `.foundry`.
+priv fn outside(raw: str) -> str fails { foundry.Error, foundry_server.Refused } {
+    let path = std.text.trim_matches(raw, "/").clone()
+    if path.len() == 0 { fail say_no("a path is required") }
+    check_client_path(path)?
+    if path == ".foundry" || path.starts_with(".foundry/") { fail say_no("'$path' is repository metadata") }
+    if path == TRASH || path.starts_with("$TRASH/") { fail say_no("'$path' is already in the Trash folder") }
+    path
+}
+
+priv fn is_outside(path: str) -> bool { let p: Option<str> = try outside(path); p is .Some(_) }
+
+priv fn trash_on_trunk(branch: str) fails { foundry_server.Refused } { if !is_trunk(branch) { fail say_no("the Trash works on trunk only") } }
+
+/// The files of the tip by path, to look things up without asking for each.
+priv struct Seen { priv files: Map<str, str>, priv folders: Set<str> }
+
+priv fn seen_at(mut r: foundry.Repo, tip: str) -> Seen needs { std.sys.Fs } fails { foundry.Error } {
+    let out = Seen { files: Map.new(), folders: Set.new() }
+    if tip.len() == 0 { return out }
+    for e in r.tree(tip)? {
+        let _ = out.files.insert(e.path.clone(), e.hash.clone())
+        for i in 0..e.path.len() { if e.path.byte(i) == '/' { let _ = out.folders.insert(e.path[0..i].clone()) } }
+    }
+    out
+}
+
+priv fn is_taken(s: Seen, path: str) -> bool { s.files.contains(path) || s.folders.contains(path) }
+
+priv fn groups_at(mut r: foundry.Repo, tip: str) -> Vec<(str, Group)> needs { std.sys.Fs } fails { foundry.Error } {
+    let out: Vec<(str, Group)> = []
+    if tip.len() == 0 { return out }
+    for f in r.folder(tip, GROUPS)?.files {
+        if !f.path.ends_with(".json") || (f.size ?? 0) > 65_536 { continue }
+        // Anybody may have written this file: one that says nothing sensible is left alone.
+        match (try std.json.decode_bytes<Group>(r.read(tip, f.path)?)) { .Ok(g) => if g.v == 1 { out.push((f.path.clone(), g.clone())) }, .Err(_) => () }
+    }
+    out
+}
+
+priv fn sane(g: Group) -> bool {
+    if !is_outside(g.folder) { return false }
+    for i in g.items { if !is_trash_name(i.name) || !is_outside(trash_original(i.name)) || !trash_original(i.name).starts_with("${g.folder}/") { return false } }
+    true
+}
+
+/// Takes `gone` out of every note, and a note with nothing left away.
+priv fn prune(mut c: foundry.Change, groups: Vec<(str, Group)>, gone: Set<str>) {
+    for (path, g) in groups {
+        let left: Vec<GroupItem> = [i.clone() for i in g.items if !gone.contains(i.name)]
+        if left.len() == g.items.len() { continue }
+        if left.len() == 0 { c.remove.push(path.clone()) } else { c.put.push(foundry.File.text(path, std.json.encode(Group { v: 1, folder: g.folder.clone(), items: move left }))) }
+    }
+}
+
+priv fn trash_items(mut r: foundry.Repo, tip: str) -> Vec<TrashItem> needs { std.sys.Fs } fails { foundry.Error } {
+    let out: Vec<TrashItem> = []
+    if tip.len() == 0 { return out }
+    let groups = [g.clone() for (_, g) in groups_at(mut r, tip)? if sane(g)]
+    let ids = [id_of(path) for (path, g) in groups_at(mut r, tip)? if sane(g)]
+    for f in r.folder(tip, TRASH)?.files {
+        let name = f.path[TRASH.len() + 1..f.path.len()].clone()
+        if name == ".gitkeep" { continue }
+        let item = TrashItem { trash_name: name.clone(), original_path: trash_original(name), size: f.size ?? 0, hash: f.hash.clone() }
+        // Two notes that both claim it: then neither is believed.
+        let claims: u64 = 0
+        for k in 0..groups.len() {
+            let mine = false
+            for i in groups[k].items { if i.name == name { mine = true; if i.hash == f.hash { item.group = .Some(ids[k].clone()); item.group_folder = .Some(groups[k].folder.clone()) } } }
+            if mine { claims += 1 }
+        }
+        if claims != 1 { item.group = .None; item.group_folder = .None }
+        out.push(move item)
+    }
+    out
+}
+
+priv fn id_of(path: str) -> str { path[GROUPS.len() + 1..path.len() - 5].clone() }
+
+fn trash_list(name: str) -> TrashListing needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry.Repo.close(move r)
+    let items = trash_items(mut r, tip_or_empty(mut r, "")?)?
+    let n = items.len()
+    TrashListing { repo_name: name.clone(), items, count: n }
+}
+
+/// A move keeps the content as it is, with its mode.
+priv fn moved(mut r: foundry.Repo, tip: str, from: str, to: str, mut c: foundry.Change) needs { std.sys.Fs } fails { foundry.Error } {
+    let mode: Option<str> = match r.stat(tip, from)? { .Some(f) => f.mode.clone(), .None => .None }
+    c.put.push(foundry.File { path: to.clone(), data: r.read(tip, from)?, mode })
+    c.remove.push(from.clone())
+}
+
+fn trash_file(req: TrashInput) -> TrashResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    let path = outside(req.path)?
+    trash_on_trunk(req.branch)?
+    let id = random_id()?
+    let names: Vec<str> = []
+    let whole = false
+    let commit = on_tip(req.repo_name, "", "Trash $path") { mut r, tip =>
+        let c = nothing()
+        names = []
+        let s = seen_at(mut r, tip)?
+        whole = !s.files.contains(path)
+        if whole && !s.folders.contains(path) { fail foundry.Error.NotFound("'$path'") }
+        let files: Vec<str> = []
+        for f in r.files(tip)? {
+            if f.path != path && !f.path.starts_with("$path/") { continue }
+            // The mark of an empty folder is no file of anybody.
+            if whole && f.path.ends_with("/.gitkeep") && f.size == .Some(0) { c.remove.push(f.path.clone()) } else { files.push(f.path.clone()) }
+        }
+        let used: Set<str> = Set.new()
+        let g = Group { v: 1, folder: path.clone(), items: [] }
+        for f in files {
+            let name = trash_name(f)
+            let n: u64 = 1
+            while used.contains(name) || is_taken(s, "$TRASH/$name") {
+                n += 1
+                if n > MAX_COPIES { fail say_no("path_exists: too many copies of this name in the Trash") }
+                name = trash_name(numbered(f, n))
+            }
+            if name.len() > MAX_TRASH_NAME { fail say_no("the path is too long to move to the Trash (${name.len()} bytes of $MAX_TRASH_NAME)") }
+            let _ = used.insert(name.clone())
+            moved(mut r, tip, f, "$TRASH/$name", mut c)?
+            g.items.push(GroupItem { name: name.clone(), hash: s.files.get_cloned(f) ?? "" })
+            names.push(move name)
+        }
+        prune(mut c, groups_at(mut r, tip)?, used)
+        if whole && g.items.len() > 0 { c.put.push(foundry.File.text("$GROUPS/$id.json", std.json.encode(g))) }
+        c
+    }?
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    TrashResult { items: [i.clone() for i in trash_items(mut r, commit)? if names.contains(i.trash_name)], commit }
+}
+
+fn random_id() -> str needs { std.sys.Random } fails { foundry.Error } {
+    try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { e => fail .Io { path: "random", why: "$e" } }
+}
+
+fn trash_restore(req: RestoreInput) -> RestoreResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    trash_on_trunk(req.branch)?
+    let asked: Set<str> = Set.new()
+    for name in req.trash_names {
+        if !is_trash_name(name) || outside(trash_original(name))? != trash_original(name) { fail say_no("'$name' is not a Trash item (it does not decode to a file path)") }
+        if !asked.insert(name.clone()) { fail say_no("'$name' is listed twice") }
+    }
+    if req.trash_names.len() == 0 { return RestoreResult {} }
+    let both = req.on_clash is .Some(.KeepBoth)
+    let restored: Vec<RestoredItem> = []
+    let wanted = req.trash_names.clone()
+    let repo = req.repo_name.clone()
+    let what = "Restore ${req.trash_names.len()} from the Trash"
+    let commit = on_tip(repo, "", what) { mut r, tip =>
+        let c = nothing()
+        let back: Vec<RestoredItem> = []
+        let s = seen_at(mut r, tip)?
+        let used: Set<str> = Set.new()
+        for name in wanted {
+            if !s.files.contains("$TRASH/$name") { fail foundry.Error.NotFound("'$name' is not in the Trash") }
+            let original = trash_original(name)
+            for i in 0..original.len() {
+                if original.byte(i) != '/' { continue }
+                let above = original[0..i].clone()
+                if s.files.contains(above) || used.contains(above) { fail say_no("cannot restore '$original': '$above' is a file") }
+            }
+            let to = original.clone()
+            let n: u64 = 1
+            while used.contains(to) || is_taken(s, to) {
+                if !both { fail say_no("path_exists: $to") }
+                n += 1
+                if n > MAX_COPIES { fail say_no("path_exists: too many copies of this name") }
+                to = numbered(original, n)
+            }
+            let _ = used.insert(to.clone())
+            moved(mut r, tip, "$TRASH/$name", to, mut c)?
+            back.push(RestoredItem { trash_name: name.clone(), path: move to })
+        }
+        let groups = groups_at(mut r, tip)?
+        prune(mut c, groups, asked)
+        restored = move back
+        c
+    }?
+    RestoreResult { restored, commit }
+}
+
+fn trash_empty(req: TrashEmptyInput) -> TrashEmptyResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+{
+    trash_on_trunk(req.branch)?
+    if req.trash_names is .Some(names) { for name in names { if !is_trash_name(name) { fail say_no("'$name' is not a Trash item (it does not decode to a file path)") } } }
+    if trash_list(req.repo_name)?.count == 0 && req.trash_names is .None { return TrashEmptyResult {} }
+    let n: u64 = 0
+    let commit = on_tip(req.repo_name, "", "Empty the Trash") { mut r, tip =>
+        let c = nothing()
+        let there = [i.trash_name.clone() for i in trash_items(mut r, tip)?]
+        let gone: Set<str> = Set.new()
+        match req.trash_names {
+            .Some(names) => for name in names {
+                if !there.contains(name) { fail foundry.Error.NotFound("'$name' is not in the Trash") }
+                if gone.insert(name.clone()) { c.remove.push("$TRASH/$name") }
+            },
+            .None => for name in there { let _ = gone.insert(name.clone()); c.remove.push("$TRASH/$name") },
+        }
+        n = gone.len()
+        let groups = groups_at(mut r, tip)?
+        if req.trash_names is .None { for (path, _) in groups { c.remove.push(path.clone()) } } else { prune(mut c, groups, gone) }
+        c
+    }?
+    TrashEmptyResult { removed: n, commit }
+}

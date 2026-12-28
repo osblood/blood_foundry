@@ -1,7 +1,7 @@
 namespace foundry
 
 test "many files, and many commits on them" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
         let r = fresh()?
         defer Repo.close(move r)
         let files: Vec<File> = [File.text("dir${i % 50}/file$i", "content $i") for i in 0u64..5000u64]

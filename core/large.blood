@@ -1,0 +1,282 @@
+/// A repository with a store: its large files lie in the store, and it keeps their lists.
+namespace foundry
+
+/// Beside `db.foundry`: the id that this copy has in the store.
+priv const SOURCE_FILE: str = ".dedupe-claim-source"
+
+/// Puts large files in `store` from now on, and reads those that are there. Without a store they
+/// show as what the repository holds: `NAME.hfblob`.
+///
+/// A repository that is open to write gets its claims in the store here. The first time, that
+/// reads its whole history.
+pub fn Repo.attach(mut r: Repo, given: Store) needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let store = given.clone()
+    r.store = .Some(store.clone())
+    r.listed = ""
+    if !r.writable { return }
+    let index = open_index(store)?
+    defer Repo.close(move index)
+    let path = try { std.sys.Fs.resolve(r.file)? } catch { e => fail io(e) }
+    if known_source(store, mut index, r.file, path)? is .Some(id) { r.source = id.clone(); return }
+    let lock = one_at_a_time(store.root)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    let list = "${store.root}/meta/source-catalog.complete"
+    store.listed = note(list)? is .Some(_)
+    let was_whole = store.listed && note(list)? is .Some(_)
+    let token = new_id()?
+    // Nothing goes until this source is known. A process that stops here leaves it so.
+    let healthy = atomic(mut index) { mut index =>
+        let ok = number(mut index, "SELECT 1 FROM claim_state WHERE deletion_ready = 1 AND rebuild_required = 0", [])? is .Some(_)
+        stop_freeing(mut index, true)?
+        let _ = run(mut index, "UPDATE catalog_update SET token = ?1", [txt(token)])?
+        ok
+    }?
+    if was_whole { try { std.sys.Fs.remove(list)? } catch { e => fail io(e) } }
+
+    let said = source_said(r.file)?
+    let known = word(mut index, "SELECT source_id FROM claim_sources WHERE checkout_path = ?1", [txt(path)])?
+    let source = match said { .Some(id) => id.clone(), .None => match known { .Some(id) => id.clone(), .None => new_id()? } }
+    let project = project_number(mut index, r.project_urls()?)?
+    let state = register(mut index, source, project, path)?
+    if state is .Taken {
+        // A copied folder has the id of the one it was copied from.
+        source = match known { .Some(id) => id.clone(), .None => new_id()? }
+        state = register(mut index, source, project, path)?
+        if state is .Taken { fail .Invalid("another process attached this repository just now: $path") }
+    }
+    if said != .Some(source.clone()) { write_note("${folder_of(r.file)}/$SOURCE_FILE", "$source\n")? }
+    let whole = state is .Whole || take_claims(mut r, store, mut index, source)?
+    write_note("${store.root}/meta/sources/$source.source", "$project\n$path\n")?
+    if store.listed { write_note(list, "v1\n")? }
+    r.source = source.clone()
+
+    let done = healthy && was_whole && whole && atomic(mut index) { mut index =>
+        let ok = number(mut index, "SELECT 1 FROM catalog_update WHERE token = ?1 AND NOT EXISTS(SELECT 1 FROM claim_sources WHERE ready = 0)", [txt(token)])? is .Some(_)
+        if ok {
+            script(mut index, "UPDATE claim_state SET deletion_ready = 1, rebuild_required = 0, epoch = epoch + 1 WHERE rebuild_required = 1")?
+            script(mut index, "UPDATE catalog_update SET token = ''")?
+        }
+        ok
+    }?
+    if !done { let _ = rebuild_claims(store, mut index)? }
+}
+
+pub fn Repo.has_store(r: Repo) -> bool { r.store is .Some(_) }
+
+priv fn new_id() -> str needs { std.sys.Random } fails { Error } {
+    let id = try { std.Uuid.v4()? } catch { e => fail .Io { path: "random", why: "$e" } }
+    id.text()
+}
+
+priv fn folder_of(file: str) -> str {
+    let at = file.len()
+    while at > 0 && file.byte(at - 1) != '/' { at -= 1 }
+    if at == 0 { "." } else if at == 1 { "/" } else { file[0..at - 1].clone() }
+}
+
+priv fn is_id(text: str) -> bool { (try std.Uuid.parse(text)) is .Ok(_) }
+
+/// The id of a repository that is in the store already, in a store where all is known. Then there
+/// is nothing to do: a server attaches on each call.
+priv fn known_source(store: Store, mut index: Repo, file: str, path: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if !store.listed { return .None }
+    let .Some(id) = source_said(file)? else { return .None }
+    let ready = number(mut index, "SELECT 1 FROM claim_sources, claim_state WHERE source_id = ?1 AND checkout_path = ?2 AND ready = 1 AND deletion_ready = 1 AND rebuild_required = 0", [txt(id), txt(path)])? is .Some(_)
+    if ready && note("${store.root}/meta/sources/$id.source")? is .Some(_) { .Some(id) } else { .None }
+}
+
+priv fn source_said(file: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(text) = note("${folder_of(file)}/$SOURCE_FILE")? else { return .None }
+    let id = std.text.trim(text).clone()
+    if is_id(id) { .Some(id) } else { .None }
+}
+
+/// What the project is known by: the `dedup-urls` setting, one on each line, or its code.
+priv fn Repo.project_urls(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<str> = []
+    if r.config("dedup-urls")? is .Some(text) {
+        for line in std.text.split_views(text, "\n") { if std.text.trim(line).len() > 0 { out.push(std.text.trim(line).clone()) } }
+    }
+    if out.len() == 0 { out.push(r.project_code()?) }
+    out
+}
+
+/// Every block that this copy needs: of all commits, of what the sync of hero_foundry holds back,
+/// and of what waits in its staging folder. Fails when any of it cannot be read, for then the
+/// answer would be too short.
+priv fn needed(mut r: Repo, store: Store) -> Set<str> needs { std.sys.Fs } fails { Error } {
+    let commits = rows(mut r, "SELECT objid FROM event WHERE type = 'ci'", [])?
+    let lists: Set<str> = Set.new()
+    for i in 0..commits.len() {
+        let rid = int_at(commits, i, 0)?
+        // A commit never changes, so each is read once.
+        if r.scanned.contains(rid) { continue }
+        for e in entries_of(mut r, rid)? {
+            if !e.path.ends_with(LARGE_SUFFIX) || !lists.insert(e.hash.clone()) { continue }
+            let f = LargeFile.parse(r.artifact(e.hash)?)?
+            for b in store.blocks_of(f)? { let _ = r.held.insert(std.enc.hex_str(b.address)) }
+        }
+        let _ = r.scanned.insert(rid)
+    }
+    let out = r.held.clone()
+    if has_table(mut r, "sync_pending_locator")? {
+        for a in addresses(mut r, "SELECT DISTINCT locator FROM sync_pending_locator", [])? { let _ = out.insert(a.clone()) }
+    }
+    add_staged(store, "${folder_of(r.file)}/staging", mut out)?
+    out
+}
+
+priv fn add_staged(store: Store, folder: str, mut out: Set<str>) needs { std.sys.Fs } fails { Error } {
+    let entries = try { if std.sys.Fs.exists(folder)? { std.sys.Fs.list(folder)? } else { [] } } catch { e => fail io(e) }
+    for e in entries {
+        let path = "$folder/${e.name}"
+        if e.kind is .Symlink { fail .Invalid("a link in a staging folder: $path") }
+        if e.kind is .Dir { add_staged(store, path, mut out)?; continue }
+        if !e.name.ends_with(LARGE_SUFFIX) { continue }
+        let data = try { std.sys.Fs.read(path)? } catch { e => fail io(e) }
+        let f = LargeFile.parse(data)?
+        for b in store.blocks_of(f)? { let _ = out.insert(std.enc.hex_str(b.address)) }
+    }
+}
+
+/// Claims all that the repository needs. A block that is not there is claimed too: it may come
+/// with another repository, and must not go again before this one looks.
+priv fn take_claims(mut r: Repo, store: Store, mut index: Repo, source: str) -> bool needs { std.sys.Fs } fails { Error } {
+    match (try needed(mut r, store)) {
+        .Ok(all) => {
+            atomic(mut index) { mut index =>
+                for a in all.items_view() { add_claim(mut index, a, source)? }
+                next_epoch(mut index)?
+            }?
+            source_is_whole(mut index, source)?
+            true
+        }
+        .Err(.Db(e)) => fail .Db(e),
+        .Err(_) => { source_is_unknown(mut index, source)?; false }
+    }
+}
+
+/// Makes the claims again from every repository on the list. False when one could not be read, or
+/// when something changed meanwhile: then no block goes, and the next attach tries again.
+priv fn rebuild_claims(store: Store, mut index: Repo) -> bool needs { std.sys.Fs } fails { Error } {
+    if number(mut index, "SELECT rebuild_required FROM claim_state", [])? != .Some(1) { return true }
+    if !store.listed || note("${store.root}/meta/source-catalog.complete")? is .None { return false }
+    let found: Set<str> = Set.new()
+    let folder = "${store.root}/meta/sources"
+    let entries = try { std.sys.Fs.list(folder)? } catch { e => fail io(e) }
+    for e in entries {
+        if !e.name.ends_with(".source") { continue }
+        let source = e.name[0..e.name.len() - 7].clone()
+        let record = note("$folder/${e.name}")? ?? ""
+        let lines = std.text.split_views(record, "\n")
+        if !is_id(source) || lines.len() < 2 { return false }
+        let project: Option<i64> = try std.num.parse_i64(lines[0])
+        let .Some(own) = project else { return false }
+        let path = "${lines[1]}"
+        let .Ok(other) = (try Repo.open(path)) else { return false }
+        defer Repo.close(move other)
+        if register(mut index, source, own, path)? is .Taken { return false }
+        if !take_claims(mut other, store, mut index, source)? { return false }
+        let _ = found.insert(source.clone())
+    }
+    let epoch = epoch_of(mut index)?
+    atomic(mut index) { mut index =>
+        if epoch_of(mut index)? != epoch { return false }
+        let set = rows(mut index, "SELECT source_id, ready FROM claim_sources", [])?
+        if set.len() != found.len() { return false }
+        for i in 0..set.len() { if int_at(set, i, 1)? == 0 || !found.contains(text_at(set, i, 0)?) { return false } }
+        script(mut index, "DELETE FROM ownership")?
+        script(mut index, "UPDATE claim_state SET deletion_ready = 1, rebuild_required = 0, epoch = epoch + 1")?
+        script(mut index, "UPDATE catalog_update SET token = ''")?
+        true
+    }?
+}
+
+/// Frees the blocks that no repository needs: those of a commit that failed. History only grows, so
+/// what a commit needs stays. Gives how many went; 0 also while the store does not know enough, or
+/// while others keep writing to it. New blocks are safe for ten minutes, so those go later.
+pub fn Repo.free_blocks(mut r: Repo) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if !r.writable { fail .ReadOnly }
+    let .Some(store) = r.store.clone() else { return 0 }
+    let index = open_index(store)?
+    defer Repo.close(move index)
+    for _ in 0..3 {
+        let epoch = epoch_of(mut index)?
+        match (try needed(mut r, store)) {
+            .Ok(keep) => {
+                if !replace_claims(mut index, r.source, keep, epoch)? { continue }
+                source_is_whole(mut index, r.source)?
+                return sweep(mut index, store)?
+            }
+            .Err(e) => { source_is_unknown(mut index, r.source)?; fail e }
+        }
+    }
+    0
+}
+
+/// `path` as it is in the repository's own list of files.
+priv fn stored_path(e: Entry) -> str { if e.large { "${e.path}$LARGE_SUFFIX" } else { e.path.clone() } }
+
+/// How many bytes the large file has whose list is the artifact `hash`. `.None`: it is no list.
+priv fn large_size(mut r: Repo, hash: str) -> Option<u64> needs { std.sys.Fs } fails { Error } {
+    if r.sizes.get_cloned(hash) is .Some(n) { return n }
+    let size: Option<u64> = match (try r.artifact(hash)) {
+        .Ok(data) => match (try LargeFile.parse(data)) { .Ok(f) => .Some(f.size), .Err(_) => .None },
+        .Err(.Db(e)) => fail .Db(e),
+        .Err(_) => return .None,
+    }
+    r.sizes.insert(hash.clone(), size)
+    size
+}
+
+/// Gives large files their own name, when there is a store to read them from.
+priv fn name_large(mut r: Repo, entries: Vec<Entry>) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
+    if r.store is .None { return entries.clone() }
+    let out: Vec<Entry> = []
+    for e in entries {
+        let x = e.clone()
+        if e.path.ends_with(LARGE_SUFFIX) && e.path.len() > LARGE_SUFFIX.len() {
+            let name = e.path[0..e.path.len() - LARGE_SUFFIX.len()].clone()
+            // A copy without a store can have written `x` beside `x.hfblob`. Then `x` is that file.
+            if entry_of(entries, name) is .None && large_size(mut r, e.hash)? is .Some(_) { x.path = move name; x.large = true }
+        }
+        out.push(move x)
+    }
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// The content of a file of a commit, wherever it lies.
+priv fn content_at(mut r: Repo, e: Entry, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let data = r.artifact(e.hash)?
+    if !e.large {
+        if data.len() > max { fail .TooLarge { max } }
+        return data
+    }
+    let .Some(store) = r.store.clone() else { fail .NotFound("a store for ${e.path}") }
+    store.read(LargeFile.parse(data)?, max)?
+}
+
+/// Files that are ready to be put in a commit, and which of them are lists of large ones.
+priv struct Ready { priv files: Vec<File>, priv large: Set<str>, priv blocks: Vec<str> }
+
+/// Puts the content of large files in the store. Slow work, so before the repository is locked.
+/// `old` are the files as they are now: blocks that did not change are not packed again.
+priv fn store_large(mut r: Repo, files: Vec<File>, old: Vec<Entry>) -> Ready needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let out = Ready { files: [], large: Set.new(), blocks: [] }
+    for f in files {
+        let .Some(store) = r.store.clone() else { out.files.push(f.clone()); continue }
+        if f.data.len() <= LARGE || f.path.ends_with(LARGE_SUFFIX) { out.files.push(f.clone()); continue }
+        check_path(f.path)?
+        let known: Vec<Block> = []
+        if entry_of(old, f.path) is .Some(e) && e.large {
+            // An old version that cannot be read only costs the time.
+            if (try store.blocks_of(LargeFile.parse(r.artifact(e.hash)?)?)) is .Ok(b) { known = b.clone() }
+        }
+        let made = put_large(store, r.source, f.path, f.data, known)?
+        for b in store.blocks_of(made)? { out.blocks.push(std.enc.hex_str(b.address)) }
+        out.files.push(File { path: f.path.clone(), data: made.bytes(), mode: f.mode.clone() })
+        let _ = out.large.insert(f.path.clone())
+    }
+    out
+}

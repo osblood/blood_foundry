@@ -1,0 +1,60 @@
+/// The server: its wiring, and its start and stop.
+///
+///     foundry_server                       serves on its socket until it is told to stop
+///     foundry_server NAME FOLDER STORE     under another name, with other data
+///     foundry_server ids                   the id of each method, as hero_foundry has it
+namespace foundry_server
+
+/// Not `hero_foundry`: that is the Rust server, and its data is its own.
+pub const NAME: str = "blood_foundry"
+pub const VERSION: str = "0.1.0"
+
+/// What runs for each call. Each method asks first whether the caller may: see access.blood.
+priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { rpcbin.Caller.Is(who) } {
+            provide {
+                foundry_server.repo.RepoApi.Live, foundry_server.server.ServerApi.Live,
+                foundry_server.issues.IssuesApi.Live, foundry_server.websync.WebsyncApi.Live,
+            } { rpc_dispatch(index, who, params)? }
+        }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd } {
+        let args = std.os.args()
+        if args.contains("ids") {
+            for m in rpc_methods("hero_foundry") { std.sys.Stdio.write_out("${std.enc.hex_str(m.id)} ${m.full}\n") ?? () }
+            return 0
+        }
+        let name = if args.len() > 0 { args[0].clone() } else { NAME }
+        let home = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
+        let root = if args.len() > 1 { args[1].clone() } else { "$home/$NAME/repositories" }
+        let blocks = if args.len() > 2 { args[2].clone() } else { "$home/$NAME/dedupestor" }
+        try { std.sys.Fs.make_dir_all(root)? } catch { e => { std.sys.Stdio.eprintln("$root: ${e.kind}"); return 1 } }
+        let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name) }
+        let bus = rpcbin.Bus.new()
+        defer rpcbin.Bus.close(move bus)
+        let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
+        provide { House.At(root, blocks, idle), std.sys.Signals.Live } {
+            // Before the first task starts: a thread that does not hold these signals back is
+            // ended by them, and the whole server with it.
+            let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+            defer { std.sys.Signals.close(move watch) ?? () }
+            let code = provide { App } {
+                scope {
+                    // This sleep ends when the task is cancelled, and a flush that runs is finished first.
+                    let due = fork { while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) { flush_due(false) } }
+                    let code = rpcbin.serve_until_told(server, bus, watch)
+                    std.tasks.Task.cancel(move due)
+                    code
+                }
+            }
+            // Nobody stages any more. What waits goes into the history before this ends.
+            flush_due(true)
+            code
+        }
+    }
+}

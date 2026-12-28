@@ -10,6 +10,8 @@ pub struct Entry {
     pub path: str
     pub hash: str
     pub mode: Option<str> = .None
+    /// Its content is in the store, and `hash` is that of the list of its blocks.
+    pub large: bool = false
 }
 
 /// One F card. Without a hash it takes the file away: only a manifest with a baseline says that.

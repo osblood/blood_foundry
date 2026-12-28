@@ -1,0 +1,210 @@
+/// A store for the content of large files, shared by every repository of a machine: each block is
+/// there once, whoever has it.
+///
+///     blobs/aa/bb/REST.blob    one encrypted block, at the address that its bytes give
+///     meta/index.db            who claims which block: see claims.blood
+///     meta/sources/ID.source   the repositories that are attached, to make the index again
+///
+/// It is the store of hero_foundry, with its blocks in files. One that keeps them in HeroDB is
+/// refused.
+namespace foundry
+
+/// Where a store is. Opening it checks the folder and holds nothing open.
+@derive(Eq, Show)
+pub struct Store {
+    priv root: str
+    /// The list of attached repositories was whole when it was opened. Without it a lost index
+    /// cannot be made again, and no block is ever freed.
+    priv listed: bool
+}
+
+priv const BACKEND: str = "the filesystem"
+
+pub fn Store.root(s: Store) -> str { s.root.clone() }
+
+priv fn io(e: std.sys.IoError) -> Error {
+    if e.kind is .NotFound { Error.NotFound(e.path.clone()) } else { Error.Io { path: e.path.clone(), why: "${e.kind}" } }
+}
+
+/// The text of a small file, or `.None` when it is not there.
+priv fn note(path: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let there = try { std.sys.Fs.exists(path)? } catch { e => fail io(e) }
+    if !there { return .None }
+    // Another process may take it away just now.
+    let data = match (try std.sys.Fs.read(path)) { .Ok(d) => d, .Err(e) => if e.kind is .NotFound { return .None } else { fail io(e) } }
+    try { .Some(std.bytes.to_str(data)?) } catch { _ => fail .Invalid("not text: $path") }
+}
+
+priv fn write_note(path: str, text: str) needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.write(path, std.bytes.of_str(text))? } catch { e => fail io(e) }
+}
+
+/// Opens the store in the folder `root`, and makes it when there is none.
+pub fn Store.open(root: str) -> Store needs { std.sys.Fs } fails { Error } {
+    let made = try { std.sys.Fs.exists("$root/meta/index.db")? && std.sys.Fs.exists("$root/meta/source-catalog.complete")? } catch { e => fail io(e) }
+    if made { return opened_store(root)? }
+    // Several at once may find that there is none, or one adds a repository just now. The others wait.
+    let lock = one_at_a_time(root)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    opened_store(root)?
+}
+
+/// While this is open, no other process here makes the store or adds a repository to it.
+priv fn one_at_a_time(root: str) -> std.os.Fd needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.make_dir_all("$root/meta")?
+        let lock = std.sys.Fs.open("$root/meta/.making", .ReadWriteCreate)?
+        errdefer { std.sys.Fs.close(move lock) ?? () }
+        std.sys.Fs.lock(lock, .Exclusive)?
+        lock
+    } catch { e => fail io(e) }
+}
+
+priv fn opened_store(root: str) -> Store needs { std.sys.Fs } fails { Error } {
+    let blobs = "$root/blobs"
+    let list = "$root/meta/source-catalog.complete"
+    let backend = "$root/meta/payload-backend"
+    let index = "$root/meta/index.db"
+    let had_index = try { std.sys.Fs.exists(index)? } catch { e => fail io(e) }
+    let had_blobs = try { std.sys.Fs.exists(blobs)? && std.sys.Fs.list(blobs)?.len() > 0 } catch { e => fail io(e) }
+    let fresh = !had_index && !had_blobs
+    if note("$root/meta/payload-migration")? is .Some(text) {
+        // While blocks move, one side has them all. Only that side may be opened.
+        let words = std.text.trim(text)
+        if words != "copying $BACKEND" && words != "reclaiming $BACKEND" { fail .Invalid("the blocks of $root are being moved: $words") }
+    } else if note(backend)? is .Some(text) {
+        if std.text.trim(text) != BACKEND { fail .Invalid("the blocks of $root are in ${std.text.trim(text)}, not in files") }
+    } else if fresh {
+        try { std.sys.Fs.make_dir_all("$root/meta")? } catch { e => fail io(e) }
+        write_note(backend, "$BACKEND\n")?
+    }
+    try {
+        std.sys.Fs.make_dir_all(blobs)?
+        std.sys.Fs.make_dir_all("$root/meta/sources")?
+    } catch { e => fail io(e) }
+    if fresh { write_note(list, "v1\n")? }
+    let whole_root = try { std.sys.Fs.resolve(root)? } catch { e => fail io(e) }
+    let s = Store { root: move whole_root, listed: note(list)? is .Some(_) }
+    make_index(s, fresh)?
+    s
+}
+
+priv fn block_path(s: Store, address: str) -> str { "${s.root}/blobs/${address[0..2]}/${address[2..4]}/${address[4..48]}.blob" }
+
+priv fn has_block(s: Store, address: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let path = block_path(s, address)
+    try { std.sys.Fs.exists(path)? } catch { e => fail io(e) }
+}
+
+priv fn all_there(s: Store, blocks: Vec<Block>) -> bool needs { std.sys.Fs } fails { Error } {
+    for b in blocks { if !has_block(s, std.enc.hex_str(b.address))? { return false } }
+    true
+}
+
+/// Has the block on the disk, and waits until it is there to stay.
+priv fn write_block(s: Store, address: str, sealed: [u8]) needs { std.sys.Fs } fails { Error } {
+    let path = block_path(s, address)
+    let there = try { std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len == sealed.len } catch { e => fail io(e) }
+    if there {
+        // Another writer may have stopped between writing it and waiting for the disk.
+        try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            let done = try std.sys.Fs.sync(fd, .Ordered)
+            std.sys.Fs.close(move fd)?
+            done?
+        } catch { e => fail io(e) }
+        return
+    }
+    let first = "${s.root}/blobs/${address[0..2]}"
+    let folder = "$first/${address[2..4]}"
+    let new_folder = try { !std.sys.Fs.exists(folder)? } catch { e => fail io(e) }
+    if new_folder { try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail io(e) } }
+    try { std.sys.Fs.write(path, sealed.to_vec())? } catch { e => fail io(e) }
+    // `write` waited for the file and its folder; the folders above are new too.
+    if new_folder {
+        for d in ["${s.root}/blobs", first] { try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(d))? } catch { e => fail io(e) } }
+    }
+}
+
+pub fn Store.block(s: Store, block: Block) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let address = std.enc.hex_str(block.address)
+    let path = block_path(s, address)
+    if !has_block(s, address)? { fail .NotFound("block $address") }
+    let sealed = try { std.sys.Fs.read(path)? } catch { e => fail io(e) }
+    open_block(block, sealed)?
+}
+
+/// Lists of lists shrink some 5000 times at each step, so an honest one is never deep.
+priv const MAX_DEPTH: u64 = 8
+
+/// The bytes of the blocks of `f` together, which are the file or another list.
+priv fn joined(s: Store, f: LargeFile, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    if f.size > max { fail .TooLarge { max } }
+    let out = std.bytes.Bytes.new()
+    for b in f.blocks {
+        let part = s.block(b)?
+        if out.len() + part.len() > max { fail .TooLarge { max } }
+        out.push_bytes(part)
+    }
+    if out.len() != f.size || blake3_24(out.view_of()) != f.hash { fail .Damaged("a large file: ${f.path}") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The content of a large file, whole and checked. Never holds more than `max` bytes of it.
+pub fn Store.read(s: Store, f: LargeFile, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    if f.size > max { fail .TooLarge { max } }
+    let at = f.clone()
+    for _ in 0..MAX_DEPTH {
+        let data = joined(s, at, max)?
+        if at.kind is .File { return data }
+        at = LargeFile.parse(data)?
+    }
+    fail .Damaged("lists of lists without an end: ${f.path}")
+}
+
+/// Every block that a large file needs, also those that hold its list.
+pub fn Store.blocks_of(s: Store, f: LargeFile) -> Vec<Block> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<Block> = []
+    let at = f.clone()
+    for _ in 0..MAX_DEPTH {
+        for b in at.blocks { out.push(b) }
+        if at.kind is .File { return out }
+        let data = joined(s, at, MAX_ARTIFACT)?
+        at = LargeFile.parse(data)?
+    }
+    fail .Damaged("lists of lists without an end: ${f.path}")
+}
+
+/// Stores the content of a large file for the repository `source`. `known` are blocks that are
+/// likely there: of an earlier version. They are not packed again, which is what takes the time.
+priv fn put_large(s: Store, source: str, path: str, data: [u8], known: Vec<Block>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let index = open_index(s)?
+    defer Repo.close(move index)
+    let f = put_blocks(mut index, s, source, path, data, .File, known)?
+    while f.bytes().len() > LARGE { f = put_blocks(mut index, s, source, path, f.bytes(), .List, known)? }
+    f
+}
+
+priv fn put_blocks(mut index: Repo, s: Store, source: str, path: str, data: [u8], kind: LargeKind, known: Vec<Block>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let have: Map<str, Block> = Map.new()
+    for b in known { have.insert(std.enc.hex_str(b.key), b) }
+    let lengths = chunk_lengths(data)
+    // A second round only when a known block was gone after all: then nothing counts as known.
+    for round in 0..2 {
+        if round == 1 { have = Map.new() }
+        let blocks: Vec<Block> = []
+        let at: u64 = 0
+        for n in lengths {
+            let plain = data[at..at + n]
+            at += n
+            if have.get_cloned(std.enc.hex_str(block_key(plain))) is .Some(b) && b.len.to_u64() == n { blocks.push(b); continue }
+            let (block, sealed) = seal_block(plain)?
+            put_block(mut index, s, source, std.enc.hex_str(block.address), sealed)?
+            have.insert(std.enc.hex_str(block.key), block)
+            blocks.push(block)
+        }
+        // A file can take longer than new blocks are safe for, so all are claimed anew at the end.
+        if claim_all(mut index, s, source, blocks)? { return LargeFile { kind, path: path.clone(), size: data.len, hash: blake3_24(data), blocks: move blocks } }
+    }
+    fail .Damaged("blocks went away while they were written: ${s.root}")
+}

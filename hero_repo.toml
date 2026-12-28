@@ -8,9 +8,22 @@ forge_org   = "blood_code"
 forge_repo  = "blood_foundry"
 forge_repo_branch = "development"
 
-# The folders in services/ are the contracts of the Rust services, kept the same. Blood does not serve
-# them yet, so nothing is declared here.
-services = []
+# services/hero_foundry and hero_foundry_policy are the contracts of the Rust services, kept the same.
+# services/blood_foundry links to the first: server/ serves it under this name.
+[[services]]
+name = "blood_foundry"
+path = "services/blood_foundry"
+display = "Blood Foundry"
+description = "Repositories with their history, staged writes, trash, access and issues, served by Blood."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+dioxuswidgets = []
+dependencies = []
+# Its one socket, rpc_bin.sock, is not declared: hero_router would make another service of it.
+sockets = []
 
 [[content]]
 name         = "blood_foundry_docs"

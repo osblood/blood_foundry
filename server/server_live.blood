@@ -1,0 +1,159 @@
+/// What the domain `server` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace foundry_server.server
+
+pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } {
+    fn server_list_repositories() -> std.Vec<RepositoryInfo> fails { rpcbin.Fault } { 
+        let names: Vec<str> = try { foundry_server.names()? } catch { e => fail foundry_server.fault_of(e) }
+        [told(n) for n in names if foundry_server.may_read(n)]
+    }
+    fn server_register_repository(req: RegisterRepositoryInput) -> RepoRegistration fails { rpcbin.Fault } { foundry_server.admin_only("server_register_repository")?; try { register(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_unregister_repository(repo_name: str) -> bool fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { unregister(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_open_repository(path: str) -> RepoOpenRegistration fails { rpcbin.Fault } { foundry_server.admin_only("server_open_repository")?; try { open(path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_close_repository(path: str) -> bool fails { rpcbin.Fault } { foundry_server.admin_only("server_close_repository")?; try { close(path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_create_repository(req: CreateRepositoryInput) -> RepoCreateResult fails { rpcbin.Fault } { foundry_server.known_only("server_create_repository")?; try { create(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_delete_repository(repo_name: str) -> bool fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { delete(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_set_repository_aside(repo_name: str) -> str fails { rpcbin.Fault } { foundry_server.admin_only("server_set_repository_aside")?; try { aside(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_join_repository(invite: JoinInvite) -> RepoCreateResult fails { rpcbin.Fault } { rpcbin.not_made("server_join_repository")? }
+    fn server_discover_repositories() -> DiscoverResult fails { rpcbin.Fault } { foundry_server.admin_only("server_discover_repositories")?; try { discover()? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_get_storage_stats() -> StorageStats fails { rpcbin.Fault } { try { stats()? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_ping() -> PingResult fails { rpcbin.Fault } { PingResult { ok: true, r#service: "blood_foundry", version: foundry_server.VERSION } }
+    fn server_get_sync_identity() -> SyncIdentityInfo fails { rpcbin.Fault } { rpcbin.not_made("server_get_sync_identity")? }
+    fn server_get_signing_identity() -> SigningIdentityInfo fails { rpcbin.Fault } { rpcbin.not_made("server_get_signing_identity")? }
+    fn server_list_remotes() -> std.Vec<RemoteFoundry> fails { rpcbin.Fault } { rpcbin.not_made("server_list_remotes")? }
+    fn server_set_remote(req: SetRemoteFoundryInput) -> RemoteFoundry fails { rpcbin.Fault } { rpcbin.not_made("server_set_remote")? }
+    fn server_remove_remote(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("server_remove_remote")? }
+    fn server_probe_remote(name: str) -> RemoteFoundryProbeResult fails { rpcbin.Fault } { rpcbin.not_made("server_probe_remote")? }
+}
+
+/// One that cannot be read is in the list too, without a time: it should be seen.
+priv fn told(name: str) -> RepositoryInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    RepositoryInfo {
+        name: name.clone(), path: (foundry_server.file_of(name) ?? ""), read_write: foundry_server.is_writable(name) ?? false, is_default: .Some(name == "default"), is_system: .Some(false),
+        last_change_unix: match (try last_change(name)) { .Ok(t) => t, .Err(_) => .None },
+    }
+}
+
+priv fn last_change(name: str) -> Option<u64> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry.Repo.close(move r)
+    let log = r.log(.Some(foundry.TRUNK), 1)?
+    if log.len() == 0 { return .Some(0) }
+    foundry_server.seconds_of(log[0])
+}
+
+/// The first commit holds what the repository says of itself, and who made it as its admin.
+priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let name = foundry.repo_name(req.name)
+    if name.len() == 0 { fail .Invalid("name must contain at least one ascii alphanumeric character") }
+    let path = foundry_server.own_file(name)?
+    if foundry_server.there(path)? || foundry_server.note_of(name)? is .Some(_) { fail .Exists("repository $name") }
+    let folder = "${foundry_server.House.root()}/$name"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
+    foundry.Repo.close(foundry.Repo.create(path, .None)?)
+    let r = foundry_server.writing_only(name)?
+    defer foundry.Repo.close(move r)
+    let first = foundry.Change { author: foundry_server.author(), message: "Create repository settings", put: [foundry.File.text(foundry_server.repo.SETTINGS, foundry_server.repo.settings_text(req.description, foundry.TRUNK))] }
+    if !rpcbin.Caller.who().box && rpcbin.Caller.who().user_key is .Some(key) {
+        first.put.push(foundry.File.text(foundry_server.USERS, foundry_server.Users { version: 1, admins: [foundry_server.User { pubkey: key.trim().upper() }] }.text()))
+    }
+    let _ = r.change(first)?
+    RepoCreateResult { name, path, description: req.description.clone(), read_write: true }
+}
+
+/// The name of the repository for a project of this name.
+fn make_if_missing(text: str) -> str
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let name = foundry.repo_name(text)
+    match (try create(CreateRepositoryInput { name: name.clone() })) { .Ok(_) | .Err(.Exists(_)) => name, .Err(e) => fail e }
+}
+
+/// Takes the folder away. Its large files stay in the store, which other repositories use too.
+/// A repository that lies elsewhere is only forgotten.
+priv fn delete(name: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let own = foundry_server.own_file(name)?
+    let noted = foundry_server.note_of(name)?
+    if !foundry_server.there(own)? && noted is .None { fail .NotFound("repository $name") }
+    foundry_server.set_note(name, .None)?
+    if noted is .Some(n) && n.path != own { return true }
+    let folder = "${foundry_server.House.root()}/$name"
+    try { std.sys.Fs.remove_tree(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
+    true
+}
+
+/// What lies in its own place and was closed or forgotten is shown again.
+priv fn discover() -> DiscoverResult needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let root = foundry_server.House.root()
+    for e in (try { std.sys.Fs.list(root)? } catch { e => fail foundry_server.io_error(root, e) }) {
+        if !foundry.is_repo_name(e.name) || !foundry_server.there("$root/${e.name}/db.foundry")? { continue }
+        if foundry_server.note_of(e.name)? is .Some(n) && !n.shown { foundry_server.set_note(e.name, .Some(foundry_server.Note { path: n.path.clone(), read_write: n.read_write }))? }
+    }
+    DiscoverResult { repositories: [told(n) for n in foundry_server.names()?] }
+}
+
+/// `x/NAME/db.foundry` is NAME, and `x/NAME.foundry` too.
+priv fn name_of(path: str) -> str {
+    let parts = [p.clone() for p in path.split("/") if p.len() > 0]
+    if parts.len() == 0 { return "" }
+    let last = parts[parts.len() - 1].clone()
+    if last == "db.foundry" && parts.len() > 1 { return foundry.repo_name(parts[parts.len() - 2]) }
+    foundry.repo_name(if last.ends_with(".foundry") { last[0..last.len() - 8].clone() } else { last })
+}
+
+priv fn register(req: RegisterRepositoryInput) -> RepoRegistration needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let name = if req.name.len() == 0 { name_of(req.path) } else { foundry.repo_name(req.name) }
+    if name.len() == 0 { fail .Invalid("name must contain at least one ascii alphanumeric character") }
+    let path = try { std.sys.Fs.resolve(req.path)? } catch { _ => fail .NotFound("repository ${req.path}") }
+    foundry.Repo.close(foundry.Repo.open(path)?)
+    if (try foundry_server.file_of(name)) is .Ok(other) && other != path && other != req.path { fail .Exists("repository $name, at $other") }
+    foundry_server.set_note(name, .Some(foundry_server.Note { path, read_write: req.read_write }))?
+    RepoRegistration { name, path: req.path.clone(), read_write: req.read_write }
+}
+
+priv fn unregister(name: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let path = foundry_server.file_of(name)?
+    if path == foundry_server.own_file(name)? {
+        foundry_server.set_note(name, .Some(foundry_server.Note { path, read_write: foundry_server.is_writable(name)?, shown: false }))?
+    } else { foundry_server.set_note(name, .None)? }
+    true
+}
+
+priv fn open(path: str) -> RepoOpenRegistration needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let r = register(RegisterRepositoryInput { path: path.clone(), read_write: true })?
+    RepoOpenRegistration { path: r.path, name: r.name, read_write: true }
+}
+
+priv fn close(path: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError => path.clone() }
+    for name in foundry_server.names()? { let at = foundry_server.file_of(name)?; if at == real || at == path { return unregister(name)? } }
+    fail .NotFound("repository $path")
+}
+
+/// Gives a repository another name, so that its old one is free. The new name.
+priv fn aside(name: str) -> str needs { foundry_server.House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let _ = foundry_server.file_of(name)?
+    let root = foundry_server.House.root()
+    if !foundry_server.there(foundry_server.own_file(name)?)? { fail .Invalid("Repository '$name' is not stored in this Foundry's directory, so it cannot be set aside") }
+    let now = foundry.time_text(foundry_server.now_ms())
+    let day = now[0..10].clone().replace("-", "")
+    let new = "${name}_local_$day"
+    let n: u64 = 1
+    while foundry_server.there("$root/$new")? || foundry_server.note_of(new)? is .Some(_) { n += 1; new = "${name}_local_${day}_$n" }
+    let writable = foundry_server.is_writable(name)?
+    try { std.sys.Fs.rename("$root/$name", "$root/$new")? } catch { e => fail foundry_server.io_error("$root/$name", e) }
+    foundry_server.set_note(name, .None)?
+    if !writable { foundry_server.set_note(new, .Some(foundry_server.Note { path: foundry_server.own_file(new)?, read_write: false }))? }
+    new
+}
+
+priv fn stats() -> StorageStats needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let found = foundry_server.names()?
+    let bytes: u64 = 0
+    for name in found {
+        let path = foundry_server.file_of(name)?
+        bytes += try { std.sys.Fs.stat(path)? } catch { e => fail foundry_server.io_error(path, e) }.len
+    }
+    StorageStats { storage_bytes: bytes, storage_mb: bytes / 1_048_576, fossils_on_disk: found.len().to_u32(), foundry_dir: foundry_server.House.root() }
+}

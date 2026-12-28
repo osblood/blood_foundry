@@ -1,0 +1,511 @@
+/// Projects with their issues, milestones, boards and labels. Each is a file in a repository, as
+/// the Rust server has them: `_meta/projects/SLUG/KIND/SID.otoml`.
+namespace foundry_server.issues
+
+priv const PROJECTS: str = "_meta/projects"
+priv const COLUMNS: Vec<str> = ["Backlog", "In Progress", "Review", "Done"]
+
+// The files. Their names and times are those of OSIS; the calls have other ones.
+
+@derive(std.Json)
+priv struct ProjectRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv name: str = "", priv description: str = "", priv branch: str = "", priv state: ContainerState = .Open, priv started_at: str = "",
+}
+@derive(std.Json)
+priv struct IssueRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv number: u32 = 0, priv title: str = "", priv body: str = "", priv status: IssueStatus = .Open,
+    priv priority: Option<Priority> = .None, priv scheduling: Option<Scheduling> = .None, priv issue_type: Option<IssueType> = .None,
+    priv labels: Vec<str> = [], priv milestone_sid: str = "", priv board_sid: str = "", priv board_column: str = "", priv assignees: Vec<str> = [],
+    priv author: str = "", priv due_date: Option<str> = .None, priv opened_at: str = "", priv changed_at: str = "", priv closed_at: Option<str> = .None,
+}
+@derive(std.Json)
+priv struct CommentRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv issue_sid: str = "", priv author: str = "", priv body: str = "", priv posted_at: str = "",
+}
+@derive(std.Json)
+priv struct MilestoneRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv title: str = "", priv description: str = "", priv state: ContainerState = .Open, priv due_date: Option<str> = .None,
+}
+@derive(std.Json)
+priv struct BoardRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv title: str = "", priv description: str = "", priv state: ContainerState = .Open, priv columns: Vec<str> = [],
+}
+@derive(std.Json)
+priv struct LabelRow {
+    priv sid: str = "", priv created_at: str = "", priv updated_at: str = "",
+    priv name: str = "", priv color: str = "", priv description: str = "",
+}
+
+/// The text of a row: `O:` and then a line for each field, by name.
+priv fn otoml<T: std.Json>(row: T) -> str {
+    let lines: Vec<str> = []
+    // What was just encoded can be read.
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(std.json.encode(row)))
+        while c.next_field()? is .Some(f) {
+            let v = f.value
+            let key = f.key_str()?
+            match v.kind()? {
+                .Null => (),
+                .Str => lines.push("$key = ${quoted(v.as_str()?)}"),
+                .Array => {
+                    let words: Vec<str> = []
+                    while v.next_elem()? is .Some(w) { words.push(quoted(w.as_str()?)) }
+                    lines.push("$key = [${std.text.join(words, ", ")}]")
+                },
+                _ => lines.push("$key = ${v.as_i64()?}"),
+            }
+        }
+    } catch { std.json.Bad => return "" }
+    lines.sort()
+    "O:\n${std.text.join(lines, "\n")}\n"
+}
+
+priv fn quoted(text: str) -> str { toml.format_toml_string(text) }
+
+/// `.None` when it is no row of this kind. Such a file is left out, as OSIS does.
+priv fn row_of<T: std.Json>(data: Vec<u8>) -> Option<T> {
+    let text: str = match (try std.text.from_utf8(data)) { .Ok(t) => t.clone(), .Err(_) => return .None }
+    if !text.starts_with("O:\n") { return .None }
+    let doc = match (try toml.parse(text[3..text.len()].clone())) { .Ok(d) => d, .Err(_) => return .None }
+    match (try std.json.decode<T>(toml.encode_json(doc, false))) { .Ok(row) => .Some(move row), .Err(_) => .None }
+}
+
+priv fn time_word(secs: i64) -> str { "${foundry.time_text(secs * 1000)[0..19]}Z" }
+priv fn now_word() -> str needs { std.sys.Clock } { time_word(foundry_server.now_ms() / 1000) }
+priv fn time_of(word: str) -> rpcbin.Time { rpcbin.Time { secs: match foundry.time_ms(word) { .Some(ms) => ms / 1000, .None => 0 } } }
+priv fn maybe_time(word: Option<str>) -> Option<rpcbin.Time> { match word { .Some(w) => .Some(time_of(w)), .None => .None } }
+/// A deadline of 0 takes the deadline away.
+priv fn deadline(t: Option<rpcbin.Time>) -> Option<str> { match t { .Some(x) => if x.secs > 0 { .Some(time_word(x.secs)) } else { .None }, .None => .None } }
+
+priv fn clean(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words { let x = w.trim().clone(); if x.len() > 0 && (out.len() == 0 || out[out.len() - 1] != x) { out.push(move x) } }
+    out
+}
+
+priv fn need_text(what: str, text: str) -> str fails { foundry.Error } {
+    let out = text.trim().clone()
+    if out.len() == 0 { fail .Invalid("$what must not be empty") }
+    out
+}
+
+/// `0001`, `0002`, `0010`: base 36, four long or more.
+priv fn sid_text(n: u64) -> str {
+    let out: Vec<u8> = []
+    let left = n
+    while left > 0 || out.len() < 4 { let d = (left % 36).to_u8(); out.push(if d < 10 { '0' + d } else { 'a' + (d - 10) }); left /= 36 }
+    out.reverse()
+    std.bytes.to_str(out) ?? ""
+}
+
+/// 0 for what is no sid.
+priv fn sid_number(sid: str) -> u64 {
+    if sid.len() < 3 || sid.len() > 6 { return 0 }
+    let n: u64 = 0
+    for i in 0..sid.len() {
+        let c = sid.byte(i)
+        if c >= '0' && c <= '9' { n = n * 36 + (c - '0').to_u64() } else if c >= 'a' && c <= 'z' { n = n * 36 + (c - 'a').to_u64() + 10 } else { return 0 }
+    }
+    n
+}
+
+priv fn good_sid(sid: str) -> str fails { foundry.Error } {
+    let s = sid.trim().clone()
+    if sid_number(s) == 0 { fail .Invalid("sid '$sid' is no sid") }
+    s
+}
+
+/// Where a project is.
+priv struct Place { priv foundry: str, priv slug: str, priv branch: str }
+
+priv fn row_path(p: Place, kind: str, sid: str) -> str { "$PROJECTS/${p.slug}/$kind/$sid.otoml" }
+
+priv fn is_slug(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
+    s.len() > 0 && s.len() <= 64
+}
+
+/// `FOUNDRY/SLUG`.
+fn project_parts(id: str) -> (str, str) fails { foundry.Error } {
+    let text = std.text.trim_matches(id.trim(), "/").clone()
+    let slash = std.bytes.find_byte(text, 0, text.len(), '/')
+    if slash == 0 || slash >= text.len() || !is_slug(text[slash + 1..text.len()].clone()) { fail .Invalid("project '$text' must be named \"<foundry>/<slug>\"") }
+    (text[0..slash].clone(), text[slash + 1..text.len()].clone())
+}
+
+priv fn slug_of(name: str) -> str {
+    let s = foundry.repo_name(name)
+    let cut = s[0..std.num.min(64, s.len())].clone()
+    std.text.trim_matches(cut, "_").clone()
+}
+
+/// One file of a project as this caller sees it: a row, and nothing of a merge that went wrong.
+priv fn row_name(path: str, folder: str) -> Option<str> {
+    if !path.starts_with(folder) || !path.ends_with(".otoml") { return .None }
+    let name = path[folder.len()..path.len() - 6].clone()
+    if name.contains("/") || name.starts_with(".") || name.starts_with("_") || name.contains(".conflict-") { .None } else { .Some(name) }
+}
+
+/// Every row of one kind at a commit, by sid.
+priv fn rows_at<T: std.Json + std.Clone>(mut r: foundry.Repo, tip: str, p: Place, kind: str) -> Vec<(str, T)> needs { std.sys.Fs } fails { foundry.Error } {
+    let out: Vec<(str, T)> = []
+    if tip.len() == 0 { return out }
+    let folder = "$PROJECTS/${p.slug}/$kind/"
+    let paths = [e.path.clone() for e in r.tree(tip)? if e.path.starts_with(folder)]
+    for path in paths {
+        let .Some(sid) = row_name(path, folder) else { continue }
+        if row_of<T>(r.read(tip, path)?) is .Some(row) { out.push((sid.clone(), row.clone())) }
+    }
+    out
+}
+
+priv fn row_at<T: std.Json + std.Clone>(mut r: foundry.Repo, tip: str, p: Place, kind: str, sid: str) -> T needs { std.sys.Fs } fails { foundry.Error } {
+    let path = row_path(p, kind, good_sid(sid)?)
+    let data: Vec<u8> = match (try r.read(tip, path)) { .Ok(d) => d.clone(), .Err(.NotFound(_)) => fail .NotFound("$kind '$sid'"), .Err(e) => fail e }
+    match row_of<T>(data) { .Some(row) => row.clone(), .None => fail .Damaged(path) }
+}
+
+priv fn next_sid(sids: Vec<str>) -> str {
+    let top: u64 = 0
+    for s in sids { top = std.num.max(top, sid_number(s)) }
+    sid_text(top + 1)
+}
+
+/// Each project of a repository, with the branch it was made on. A copy of it on a later branch
+/// is not a second one.
+priv fn projects_in(foundry_name: str) -> Vec<(Place, ProjectRow)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(foundry_name)?
+    defer foundry.Repo.close(move r)
+    let out: Vec<(Place, ProjectRow)> = []
+    for b in r.branches()? {
+        let slugs: Vec<str> = []
+        for e in r.tree(b.tip)? {
+            if !e.path.starts_with("$PROJECTS/") { continue }
+            let parts = [x.clone() for x in e.path.split("/")]
+            if parts.len() == 5 && parts[3] == "project" && is_slug(parts[2]) && !slugs.contains(parts[2]) { slugs.push(parts[2].clone()) }
+        }
+        for slug in slugs {
+            let p = Place { foundry: foundry_name.clone(), slug: slug.clone(), branch: b.name.clone() }
+            for (_, row) in rows_at<ProjectRow>(mut r, b.tip, p, "project")? { if row.branch == b.name { out.push((p.clone(), row.clone())) }; break }
+        }
+    }
+    out
+}
+
+priv fn place_of(id: str) -> (Place, ProjectRow) needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (name, slug) = project_parts(id)?
+    for (p, row) in projects_in(name)? { if p.slug == slug { return (p.clone(), row.clone()) } }
+    fail .NotFound("project '$name/$slug'")
+}
+
+priv fn project_told(p: Place, r: ProjectRow) -> Project {
+    Project { id: "${p.foundry}/${p.slug}", slug: p.slug.clone(), name: r.name.clone(), description: r.description.clone(), foundry: p.foundry.clone(), branch: p.branch.clone(), state: r.state, created_at: time_of(r.started_at) }
+}
+
+priv fn issue_told(sid: str, r: IssueRow) -> Issue {
+    Issue {
+        sid: sid.clone(), number: r.number, title: r.title.clone(), body: r.body.clone(), status: r.status, priority: r.priority, scheduling: r.scheduling, issue_type: r.issue_type,
+        labels: r.labels.clone(), milestone_sid: r.milestone_sid.clone(), board_sid: r.board_sid.clone(), board_column: r.board_column.clone(), assignees: r.assignees.clone(), author: r.author.clone(),
+        due_date: maybe_time(r.due_date), created_at: time_of(r.opened_at), updated_at: time_of(r.changed_at), closed_at: maybe_time(r.closed_at),
+    }
+}
+priv fn comment_told(sid: str, r: CommentRow) -> IssueComment { IssueComment { sid: sid.clone(), issue_sid: r.issue_sid.clone(), author: r.author.clone(), body: r.body.clone(), created_at: time_of(r.posted_at) } }
+priv fn milestone_told(sid: str, r: MilestoneRow) -> Milestone { Milestone { sid: sid.clone(), title: r.title.clone(), description: r.description.clone(), state: r.state, due_date: maybe_time(r.due_date) } }
+priv fn board_told(sid: str, r: BoardRow) -> Board { Board { sid: sid.clone(), title: r.title.clone(), description: r.description.clone(), state: r.state, columns: r.columns.clone() } }
+priv fn label_told(sid: str, r: LabelRow) -> Label { Label { sid: sid.clone(), name: r.name.clone(), color: r.color.clone(), description: r.description.clone() } }
+
+/// Reads every row of one kind of a project.
+priv fn all_of<T: std.Json + std.Clone>(id: str, kind: str) -> Vec<(str, T)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (p, _) = place_of(id)?
+    let r = foundry_server.reading(p.foundry)?
+    defer foundry.Repo.close(move r)
+    let tip = r.tip(p.branch)?
+    rows_at<T>(mut r, tip, p, kind)?
+}
+
+priv fn put_row<T: std.Json>(p: Place, kind: str, sid: str, row: T) -> foundry.Change { foundry.Change { author: "", message: "", put: [foundry.File.text(row_path(p, kind, sid), otoml(row))] } }
+
+/// Takes one row away. False when it was not there.
+priv fn drop_row(id: str, kind: str, sid: str) -> bool
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let (p, _) = place_of(id)?
+    let path = row_path(p, kind, good_sid(sid)?)
+    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete $kind $sid of ${p.slug}") { mut r, tip =>
+        if r.stat(tip, path)? is .None { fail foundry.Error.NotFound("$kind '$sid'") }
+        foundry.Change { author: "", message: "", remove: [path.clone()] }
+    }
+    match gone { .Ok(_) => true, .Err(.NotFound(_)) => false, .Err(e) => fail e }
+}
+
+fn project_get(id: str) -> Project needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (p, row) = place_of(id)?
+    project_told(p, row)
+}
+
+fn project_list(names: Vec<str>) -> Vec<Project> needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let out: Vec<Project> = []
+    for name in names {
+        match (try projects_in(name)) {
+            .Ok(found) => for (p, row) in found { out.push(project_told(p, row)) },
+            .Err(e) => std.sys.Stdio.eprintln("projects of $name: $e"),
+        }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.name.lower(), b.name.lower()) }
+    out
+}
+
+fn project_create(name: str, req: ProjectNew) -> Project
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let title = req.name.trim().clone()
+    let slug = slug_of(title)
+    if slug.len() == 0 { fail .Invalid("name must contain at least one ascii letter or digit") }
+    let branch = (req.branch.clone() ?? "").trim().clone()
+    if branch.len() == 0 { branch = foundry.TRUNK }
+    let now = now_word()
+    let p = Place { foundry: name.clone(), slug: slug.clone(), branch: branch.clone() }
+    let row = ProjectRow { sid: sid_text(1), created_at: now.clone(), updated_at: now.clone(), name: title, description: req.description.clone(), branch: branch.clone(), started_at: now }
+    let _ = foundry_server.repo.on_tip(name, branch, "Create project $slug") { mut r, _tip =>
+        for b in r.branches()? { if r.folder(b.tip, "$PROJECTS/$slug/project")?.files.len() > 0 { fail foundry.Error.Exists("project '$slug' in foundry '$name'") } }
+        put_row(p, "project", row.sid, row)
+    }?
+    project_told(p, row)
+}
+
+fn project_update(req: ProjectChange) -> Project
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let done = ProjectRow {}
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update project ${p.slug}") { mut r, tip =>
+        let found = rows_at<ProjectRow>(mut r, tip, p, "project")?
+        if found.len() == 0 { fail foundry.Error.NotFound("project '${req.project}'") }
+        let (sid, row) = found[0].clone()
+        if req.name is .Some(x) && x.trim().len() > 0 { row.name = x.trim().clone() }
+        if req.description is .Some(x) { row.description = x.clone() }
+        if req.state is .Some(x) { row.state = x }
+        row.updated_at = now.clone()
+        done = row.clone()
+        put_row(p, "project", sid, row)
+    }?
+    project_told(p, done)
+}
+
+priv fn has(text: Option<str>, value: str) -> bool { match text { .Some(t) => t.len() == 0 || t == value, .None => true } }
+
+priv fn fits(r: IssueRow, f: IssueFilter) -> bool {
+    if f.status is .Some(x) && r.status != x { return false }
+    if f.priority is .Some(x) && r.priority != Option<Priority>.Some(x) { return false }
+    if f.scheduling is .Some(x) && r.scheduling != Option<Scheduling>.Some(x) { return false }
+    if f.issue_type is .Some(x) && r.issue_type != Option<IssueType>.Some(x) { return false }
+    if f.label is .Some(x) && x.len() > 0 && !r.labels.contains(x) { return false }
+    if !has(f.milestone_sid, r.milestone_sid) || !has(f.board_sid, r.board_sid) { return false }
+    if f.due_before is .Some(t) { match r.due_date { .Some(d) => if time_of(d).secs >= t.secs { return false }, .None => return false } }
+    if f.query is .Some(q) {
+        let word = q.trim().lower()
+        if word.len() > 0 && !r.title.lower().contains(word) && !r.body.lower().contains(word) { return false }
+    }
+    true
+}
+
+/// The newest first.
+fn issue_list(f: IssueFilter) -> Vec<Issue> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = [issue_told(sid, row) for (sid, row) in all_of<IssueRow>(f.project, "issue")? if fits(row, f)]
+    out.sort_by() { a, b => b.number.cmp(a.number) }
+    out
+}
+
+fn issue_get(req: ItemRef) -> Issue needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (p, _) = place_of(req.project)?
+    let r = foundry_server.reading(p.foundry)?
+    defer foundry.Repo.close(move r)
+    let tip = r.tip(p.branch)?
+    issue_told(req.sid.trim().clone(), row_at<IssueRow>(mut r, tip, p, "issue", req.sid)?)
+}
+
+fn issue_create(req: IssueNew) -> Issue
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let title = need_text("title", req.title)?
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let row = IssueRow {
+        created_at: now.clone(), updated_at: now.clone(), title, body: req.body.clone(), priority: req.priority, scheduling: req.scheduling, issue_type: req.issue_type,
+        labels: clean(req.labels), milestone_sid: req.milestone_sid.clone() ?? "", assignees: clean(req.assignees), author: foundry_server.author(), due_date: deadline(req.due_date), opened_at: now.clone(), changed_at: now,
+    }
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Create issue: ${row.title}") { mut r, tip =>
+        // Two who make one at once: the second looks again, and gets the next number.
+        let all = rows_at<IssueRow>(mut r, tip, p, "issue")?
+        row.number = 1
+        for (_, x) in all { row.number = std.num.max(row.number, x.number + 1) }
+        row.sid = next_sid([sid.clone() for (sid, _) in all])
+        put_row(p, "issue", row.sid, row)
+    }?
+    issue_told(row.sid, row)
+}
+
+fn issue_update(req: IssueChange) -> Issue
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let done = IssueRow {}
+    let sid = req.sid.trim().clone()
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Update issue $sid of ${p.slug}") { mut r, tip =>
+        let row = row_at<IssueRow>(mut r, tip, p, "issue", sid)?
+        if req.title is .Some(x) && x.trim().len() > 0 { row.title = x.trim().clone() }
+        if req.body is .Some(x) { row.body = x.clone() }
+        if req.status is .Some(x) {
+            if x != .Closed { row.closed_at = .None } else if row.status != .Closed { row.closed_at = .Some(now.clone()) }
+            row.status = x
+        }
+        if req.priority is .Some(_) { row.priority = req.priority }
+        if req.scheduling is .Some(_) { row.scheduling = req.scheduling }
+        if req.issue_type is .Some(_) { row.issue_type = req.issue_type }
+        if req.labels is .Some(x) { row.labels = clean(x) }
+        if req.milestone_sid is .Some(x) { row.milestone_sid = x.trim().clone() }
+        if req.board_sid is .Some(x) { row.board_sid = x.trim().clone() }
+        if req.board_column is .Some(x) { row.board_column = x.clone() }
+        if req.assignees is .Some(x) { row.assignees = clean(x) }
+        if req.due_date is .Some(_) { row.due_date = deadline(req.due_date) }
+        row.changed_at = now.clone()
+        row.updated_at = now.clone()
+        done = row.clone()
+        put_row(p, "issue", sid, row)
+    }?
+    issue_told(sid, done)
+}
+
+/// With its comments, in one commit.
+fn issue_delete(req: ItemRef) -> bool
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let (p, _) = place_of(req.project)?
+    let sid = good_sid(req.sid)?
+    let gone = try foundry_server.repo.on_tip(p.foundry, p.branch, "Delete issue $sid of ${p.slug}") { mut r, tip =>
+        let path = row_path(p, "issue", sid)
+        if r.stat(tip, path)? is .None { fail foundry.Error.NotFound("issue '$sid'") }
+        let c = foundry.Change { author: "", message: "", remove: [path] }
+        for (id, x) in rows_at<CommentRow>(mut r, tip, p, "issue_comment")? { if x.issue_sid == sid { c.remove.push(row_path(p, "issue_comment", id)) } }
+        c
+    }
+    match gone { .Ok(_) => true, .Err(.NotFound(_)) => false, .Err(e) => fail e }
+}
+
+/// The oldest first.
+fn comment_list(req: ItemRef) -> Vec<IssueComment> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = [comment_told(sid, row) for (sid, row) in all_of<CommentRow>(req.project, "issue_comment")? if row.issue_sid == req.sid.trim()]
+    out.sort_by() { a, b => a.created_at.secs.cmp(b.created_at.secs) }
+    out
+}
+
+fn comment_create(req: CommentNew) -> IssueComment
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let _ = need_text("body", req.body)?
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let row = CommentRow { created_at: now.clone(), updated_at: now.clone(), issue_sid: req.issue_sid.trim().clone(), author: foundry_server.author(), body: req.body.clone(), posted_at: now }
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Comment on issue ${row.issue_sid} of ${p.slug}") { mut r, tip =>
+        let _ = row_at<IssueRow>(mut r, tip, p, "issue", row.issue_sid)?
+        row.sid = next_sid([sid.clone() for (sid, _) in rows_at<CommentRow>(mut r, tip, p, "issue_comment")?])
+        put_row(p, "issue_comment", row.sid, row)
+    }?
+    comment_told(row.sid, row)
+}
+
+fn comment_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "issue_comment", req.sid)? }
+
+/// The first that is due comes first, and those without a deadline last.
+fn milestone_list(req: ProjectRef) -> Vec<Milestone> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = [milestone_told(sid, row) for (sid, row) in all_of<MilestoneRow>(req.project, "milestone")?]
+    out.sort_by() { a, b =>
+        let x = match a.due_date { .Some(t) => t.secs, .None => std.i64.MAX }
+        let y = match b.due_date { .Some(t) => t.secs, .None => std.i64.MAX }
+        if x == y { std.text.cmp(a.title, b.title) } else { x.cmp(y) }
+    }
+    out
+}
+
+/// The sid to write under: the given one, which must be there, or the next that nothing has.
+/// Issues keep naming a milestone or board that is gone, so its sid is not given out again.
+priv fn sid_for<T: std.Json + std.Clone>(mut r: foundry.Repo, tip: str, p: Place, kind: str, asked: Option<str>) -> (str, Option<T>) needs { std.sys.Fs } fails { foundry.Error } {
+    if asked is .Some(s) && s.trim().len() > 0 { return (s.trim().clone(), .Some(row_at<T>(mut r, tip, p, kind, s)?)) }
+    let used = [sid.clone() for (sid, _) in rows_at<T>(mut r, tip, p, kind)?]
+    for (_, x) in rows_at<IssueRow>(mut r, tip, p, "issue")? { used.push(x.milestone_sid.clone()); used.push(x.board_sid.clone()) }
+    (next_sid(used), .None)
+}
+
+fn milestone_set(req: MilestoneSpec) -> Milestone
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let title = need_text("title", req.title)?
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let done = MilestoneRow {}
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set milestone: $title") { mut r, tip =>
+        let (sid, old) = sid_for<MilestoneRow>(mut r, tip, p, "milestone", req.sid)?
+        done = MilestoneRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), title: title.clone(), description: req.description.clone(), state: req.state, due_date: deadline(req.due_date) }
+        put_row(p, "milestone", sid, done)
+    }?
+    milestone_told(done.sid, done)
+}
+
+fn milestone_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "milestone", req.sid)? }
+
+fn board_list(req: ProjectRef) -> Vec<Board> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = [board_told(sid, row) for (sid, row) in all_of<BoardRow>(req.project, "board")?]
+    out.sort_by() { a, b => std.text.cmp(a.title.lower(), b.title.lower()) }
+    out
+}
+
+fn board_set(req: BoardSpec) -> Board
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let title = need_text("title", req.title)?
+    let columns = clean(req.columns)
+    if columns.len() == 0 { columns = COLUMNS.clone() }
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let done = BoardRow {}
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set board: $title") { mut r, tip =>
+        let (sid, old) = sid_for<BoardRow>(mut r, tip, p, "board", req.sid)?
+        done = BoardRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), title: title.clone(), description: req.description.clone(), state: req.state, columns: columns.clone() }
+        put_row(p, "board", sid, done)
+    }?
+    board_told(done.sid, done)
+}
+
+fn board_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "board", req.sid)? }
+
+fn label_list(req: ProjectRef) -> Vec<Label> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = [label_told(sid, row) for (sid, row) in all_of<LabelRow>(req.project, "label")?]
+    out.sort_by() { a, b => std.text.cmp(a.name.lower(), b.name.lower()) }
+    out
+}
+
+fn label_set(req: LabelSpec) -> Label
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    let name = need_text("name", req.name)?
+    let (p, _) = place_of(req.project)?
+    let now = now_word()
+    let done = LabelRow {}
+    let _ = foundry_server.repo.on_tip(p.foundry, p.branch, "Set label: $name") { mut r, tip =>
+        let (sid, old) = sid_for<LabelRow>(mut r, tip, p, "label", req.sid)?
+        for (id, x) in rows_at<LabelRow>(mut r, tip, p, "label")? { if id != sid && x.name.lower() == name.lower() { fail foundry.Error.Exists("label '$name'") } }
+        done = LabelRow { sid: sid.clone(), created_at: match old { .Some(o) => o.created_at.clone(), .None => now.clone() }, updated_at: now.clone(), name: name.clone(), color: req.color.trim().clone(), description: req.description.clone() }
+        put_row(p, "label", sid, done)
+    }?
+    label_told(done.sid, done)
+}
+
+fn label_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "label", req.sid)? }

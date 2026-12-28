@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.25"
-    members: ["zstd", "core", "interop/blood"]
+    members: ["zstd", "core", "server", "client", "vendor/rpcbin", "integration_tests/server", "integration_tests/compatibility/blood"]
 }

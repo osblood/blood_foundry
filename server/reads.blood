@@ -1,0 +1,344 @@
+/// The methods of `repo` that change nothing.
+namespace foundry_server.repo
+
+/// A text is read up to here, and any file as base64 up to the other: as in the Rust server.
+priv const MAX_TEXT: u64 = 1_048_576
+priv const MAX_FILE: u64 = 26_214_400
+/// How far back is looked for when a file last changed. Older than that, it has no time.
+priv const MAX_BACK: u64 = 200
+
+/// The names of the files, for the calls that make them.
+priv fn entry_of(f: foundry.FileInfo, times: Map<str, u64>) -> FileEntry {
+    let start: u64 = try { f.path.rfind("/")? + 1 } catch { std.NotFound => 0 }
+    FileEntry {
+        name: f.path[start..f.path.len()].clone(),
+        path: f.path.clone(),
+        size: f.size ?? 0,
+        hash: f.hash.clone(),
+        permissions: mode_of(f.mode),
+        modified: times.get_cloned(f.path),
+    }
+}
+
+/// `x` is a program, `l` a link; Rust reads the same word as an octal number, which neither is.
+priv fn mode_of(mode: Option<str>) -> u32 {
+    let .Some(text) = mode else { return 0 }
+    let out: u32 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '7' || i > 9 { return 0 }
+        out = out * 8 + (c - '0').to_u32()
+    }
+    out
+}
+
+/// When each of `paths` last changed, back from `tip` along first parents.
+priv fn change_times(mut r: foundry.Repo, tip: str, paths: Set<str>) -> Map<str, u64> needs { std.sys.Fs } fails { foundry.Error } {
+    let out: Map<str, u64> = Map.new()
+    let left = paths.clone()
+    let at = tip.clone()
+    for _ in 0..MAX_BACK {
+        if left.len() == 0 { break }
+        let (paths_changed, commit) = changed_in(mut r, at)?
+        for path in paths_changed {
+            if left.remove(path) && foundry_server.seconds_of(commit) is .Some(t) { let _ = out.insert(path.clone(), t) }
+        }
+        if commit.parents.len() == 0 { break }
+        at = commit.parents[0].clone()
+    }
+    out
+}
+
+/// The files that a commit put or changed, by path, against its first parent.
+priv fn changed_in(mut r: foundry.Repo, hash: str) -> (Vec<str>, foundry.Commit) needs { std.sys.Fs } fails { foundry.Error } {
+    let commit = r.commit(hash)?
+    let before: Map<str, str> = Map.new()
+    if commit.parents.len() > 0 { for e in r.tree(commit.parents[0])? { let _ = before.insert(e.path.clone(), "${e.hash} ${e.mode ?? ""}") } }
+    let out: Vec<str> = []
+    for e in r.tree(commit.hash)? {
+        if before.get_cloned(e.path) != .Some("${e.hash} ${e.mode ?? ""}") { out.push(e.path.clone()) }
+    }
+    (out, commit)
+}
+
+/// Folders first, then files.
+priv fn listing(mut r: foundry.Repo, commit: str, directory: str, dated: bool) -> Vec<FileEntry> needs { std.sys.Fs } fails { foundry.Error } {
+    told(mut r, commit, r.folder(commit, directory)?, std.text.trim_matches(directory, "/").clone(), dated)?
+}
+
+priv fn told(mut r: foundry.Repo, commit: str, folder: foundry.Folder, start: str, dated: bool) -> Vec<FileEntry> needs { std.sys.Fs } fails { foundry.Error } {
+    let out: Vec<FileEntry> = []
+    for name in folder.folders {
+        out.push(FileEntry { name: name.clone(), path: if start.len() == 0 { name.clone() } else { "$start/$name" }, is_dir: true })
+    }
+    let times: Map<str, u64> = Map.new()
+    if dated && commit.len() > 0 {
+        let paths: Set<str> = Set.new()
+        for f in folder.files { let _ = paths.insert(f.path.clone()) }
+        times = change_times(mut r, commit, paths)?
+    }
+    for f in folder.files { out.push(entry_of(f, times)) }
+    out
+}
+
+fn list_files(repo_name: str, branch: str, directory: str) -> Vec<FileEntry> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    let waiting = waiting_on(repo_name, branch)?
+    if waiting.len() == 0 { let tip = r.tip(branch)?; return listing(mut r, tip, directory, true)? }
+    let tip = tip_or_empty(mut r, branch)?
+    let start = std.text.trim_matches(directory, "/").clone()
+    let files: Vec<foundry.FileInfo> = if tip.len() > 0 { r.files(tip)? } else { [] }
+    let folder = folder_of(with_staged(files, waiting), if start.len() == 0 { "" } else { "$start/" })
+    told(mut r, tip, folder, start, true)?
+}
+
+fn list_at(req: ListFilesAtCommitInput) -> Vec<FileEntry> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let commit = commit_named(mut r, req.commit)?
+    listing(mut r, commit, req.directory, false)?
+}
+
+/// A commit as a client names it: 4 to 64 of `0-9a-f`.
+priv fn commit_named(mut r: foundry.Repo, hash: str) -> str needs { std.sys.Fs } fails { foundry.Error } {
+    let good = hash.len() >= 4 && hash.len() <= 64
+    for i in 0..hash.len() { let c = hash.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { good = false } }
+    if !good { fail .Invalid("commit must be 4 to 64 lower-case hex characters") }
+    r.commit(hash)?.hash
+}
+
+/// The path without empty parts and dots. One that leads out of the repository is refused.
+priv fn tidy(raw: str, what: str) -> str fails { foundry.Error } {
+    if raw.starts_with("/") || raw.contains("\\") || raw.contains("\0") { fail .Invalid("$what must be relative, without backslashes or NUL bytes") }
+    let parts: Vec<str> = []
+    for part in raw.split("/") {
+        if part == ".." { fail .Invalid("$what must not hold '..'") }
+        if part.len() > 0 && part != "." { parts.push(part.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+fn recent_files(req: RecentFilesInput) -> Vec<FileEntry> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let folder = tidy(req.directory ?? "", "directory")?
+    if folder.len() > 0 { folder.push("/") }
+    let most = std.num.max(1, std.num.min(200, (req.limit ?? 50).to_u64()))
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let tip = r.tip(req.branch ?? "")?
+    let out: Vec<FileEntry> = []
+    let seen: Set<str> = Set.new()
+    let at = tip.clone()
+    for _ in 0..1000 {
+        let (paths, commit) = changed_in(mut r, at)?
+        for path in paths {
+            if out.len() == most { return out }
+            if !path.starts_with(folder) || !seen.insert(path.clone()) { continue }
+            // It may be gone since.
+            let .Some(f) = r.stat(tip, path)? else { continue }
+            let times: Map<str, u64> = Map.new()
+            if foundry_server.seconds_of(commit) is .Some(t) { let _ = times.insert(path.clone(), t) }
+            out.push(entry_of(f, times))
+        }
+        if commit.parents.len() == 0 { break }
+        at = commit.parents[0].clone()
+    }
+    out
+}
+
+priv fn content_of(path: str, data: Vec<u8>) -> FileContent {
+    let size = data.len()
+    match (try std.text.from_utf8(data)) {
+        .Ok(text) => FileContent { path: path.clone(), content: .Some(move text), size, encoding: .Utf8 },
+        .Err(_) => FileContent { path: path.clone(), size, encoding: .Binary },
+    }
+}
+
+priv fn base64_of(data: Vec<u8>) -> FileContentB64 {
+    FileContentB64 { content: std.enc.base64_str(data, .Standard), size: data.len(), sha256: std.enc.hex_str(std.crypto.sha256(data)) }
+}
+
+fn read_file(repo_name: str, branch: str, path: str) -> FileContent needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    if staged_content(repo_name, branch, path, MAX_TEXT)? is .Some(data) { return content_of(path, data) }
+    let tip = r.tip(branch)?
+    content_of(path, r.read_at_most(tip, path, MAX_TEXT)?)
+}
+
+fn read_b64(repo_name: str, branch: str, path: str) -> FileContentB64 needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    if staged_content(repo_name, branch, path, MAX_FILE)? is .Some(data) { return base64_of(data) }
+    let tip = r.tip(branch)?
+    base64_of(r.read_at_most(tip, path, MAX_FILE)?)
+}
+
+priv fn bytes_at(req: ReadFileAtCommitInput, max: u64) -> (str, Vec<u8>) needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let path = tidy(req.path, "path")?
+    if path.len() == 0 { fail .Invalid("path must name a file") }
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let commit = commit_named(mut r, req.commit)?
+    let data = r.read_at_most(commit, path, max)?
+    (path, data)
+}
+
+fn read_at(req: ReadFileAtCommitInput) -> FileContent needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (path, data) = bytes_at(req, MAX_TEXT)?
+    content_of(path, data)
+}
+
+fn read_at_b64(req: ReadFileAtCommitInput) -> FileContentB64 needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (_, data) = bytes_at(req, MAX_FILE)?
+    base64_of(data)
+}
+
+fn list_commits(req: ListCommitsInput) -> Vec<CommitSummary> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let _ = r.tip(req.branch)?
+    [CommitSummary { hash: c.hash.clone(), timestamp: c.time.clone(), author: c.author.clone(), message: c.message.clone() } for c in r.log(.Some(req.branch.clone()), req.limit.to_u64())?]
+}
+
+fn get_commit(req: GetCommitInput) -> Commit needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let c = r.commit(req.hash)?
+    Commit { hash: c.hash, timestamp: c.time, author: c.author, message: c.message, branch: c.branch, parents: c.parents }
+}
+
+priv fn change_of(f: foundry.FileChange) -> CommitFileChange {
+    CommitFileChange {
+        path: f.path.clone(), old_path: f.old_path.clone(),
+        status: match f.status { .Added => .Added, .Modified => .Modified, .Deleted => .Deleted, .Renamed => .Renamed },
+        additions: f.added.to_u32(), deletions: f.deleted.to_u32(), is_binary: f.binary, truncated: f.cut, old_size: f.old_size, new_size: f.new_size,
+        hunks: [DiffHunk {
+            old_start: h.old_start.to_u32(), old_lines: h.old_lines.to_u32(), new_start: h.new_start.to_u32(), new_lines: h.new_lines.to_u32(), header: h.header(),
+            lines: [line_of(l) for l in h.lines],
+        } for h in f.hunks],
+    }
+}
+
+priv fn line_of(l: foundry.Line) -> DiffLine {
+    DiffLine {
+        kind: match l.kind { .Same => .Context, .Add => .Add, .Delete => .Delete },
+        old_line: number_of(l.old), new_line: number_of(l.new), content: l.text.clone(),
+    }
+}
+
+priv fn number_of(n: Option<u64>) -> Option<u32> { match n { .Some(x) => .Some(x.to_u32()), .None => .None } }
+
+fn get_commit_diff(req: GetCommitDiffInput) -> CommitDiff needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let c = r.commit(req.hash)?
+    let base: str = match req.base_hash { .Some(b) => r.commit(b)?.hash, .None => if c.parents.len() > 0 { c.parents[0].clone() } else { "" } }
+    let options = foundry.DiffOptions { context: std.num.min(20, (req.context_lines ?? 3).to_u64()), lines: req.include_hunks ?? true }
+    let out = CommitDiff { hash: c.hash.clone(), timestamp: c.time.clone(), author: c.author.clone(), message: c.message.clone(), branch: c.branch.clone(), parents: c.parents.clone(), base_hash: base.clone() }
+    for f in r.diff(base, c.hash, options)? {
+        if req.path is .Some(only) && f.path != only && f.old_path != .Some(only.clone()) { continue }
+        out.files_changed += 1
+        out.total_additions += f.added.to_u32()
+        out.total_deletions += f.deleted.to_u32()
+        out.files.push(change_of(f))
+    }
+    out
+}
+
+fn list_branches(repo_name: str) -> Vec<str> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    [b.name.clone() for b in r.branches()?]
+}
+
+fn list_tags(repo_name: str) -> Vec<str> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    r.tags()?
+}
+
+priv fn branch_told(mut r: foundry.Repo, name: str) -> Branch needs { std.sys.Fs } fails { foundry.Error } {
+    let c = r.commit(r.tip(name)?)?
+    Branch { name: name.clone(), tip: c.hash, created: c.time, author: c.author }
+}
+
+fn get_branch(repo_name: str, name: str) -> Branch needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    branch_told(mut r, name)?
+}
+
+priv fn tag_told(mut r: foundry.Repo, name: str) -> Tag needs { std.sys.Fs } fails { foundry.Error } {
+    let c = r.commit(r.tagged(name)?)?
+    Tag { name: name.clone(), commit: c.hash, created: c.time, author: c.author }
+}
+
+fn get_tag(repo_name: str, name: str) -> Tag needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    tag_told(mut r, name)?
+}
+
+/// `Regular`, `Executable` or `Symlink`.
+priv fn kind_of(f: foundry.FileInfo) -> str {
+    match f.mode { .Some(m) => if m == "x" { "Executable" } else if m == "l" { "Symlink" } else { "Regular" }, .None => "Regular" }
+}
+
+fn find_files(req: FindFilesInput) -> FindFilesResult needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let start = std.text.trim_matches(req.directory, "/")
+    if start.len() > 0 { start.push("/") }
+    let out = FindFilesResult { pattern: req.pattern.clone() }
+    let waiting = waiting_on(req.repo_name, req.branch)?
+    let files: Vec<foundry.FileInfo> = if waiting.len() == 0 { r.find(r.tip(req.branch)?, req.pattern)? } else {
+        let tip = tip_or_empty(mut r, req.branch)?
+        let all: Vec<foundry.FileInfo> = if tip.len() > 0 { r.files(tip)? } else { [] }
+        [f.clone() for f in with_staged(all, waiting) if foundry.matches(req.pattern, f.path)]
+    }
+    for f in files {
+        if !f.path.starts_with(start) { continue }
+        let depth: u64 = 1
+        for i in start.len()..f.path.len() { if f.path.byte(i) == '/' { depth += 1 } }
+        if req.max_depth > 0 && depth > req.max_depth.to_u64() { continue }
+        out.files.push(FoundFile { path: f.path.clone(), hash: f.hash.clone(), size: f.size ?? 0, file_type: kind_of(f) })
+    }
+    out.count = out.files.len()
+    out
+}
+
+fn stat_file(req: StatFileInput) -> StatResult needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    for w in waiting_on(req.repo_name, "")? {
+        if w.path != req.path { continue }
+        return match w.data {
+            .Some(data) => StatResult { path: req.path.clone(), exists: true, hash: foundry.sha3_hex(data), size: data.len(), file_type: "Regular" },
+            .None => StatResult { path: req.path.clone() },
+        }
+    }
+    let tip = r.tip("")?
+    let .Some(f) = r.stat(tip, req.path)? else { return StatResult { path: req.path.clone() } }
+    let log = r.file_log(tip, req.path, 1)?
+    StatResult {
+        path: f.path.clone(), exists: true, hash: f.hash.clone(), size: f.size ?? 0, file_type: kind_of(f),
+        modified: if log.len() > 0 { foundry_server.seconds_of(log[0]) } else { .None },
+    }
+}
+
+fn info(repo_name: str) -> RepoInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(repo_name)?
+    defer foundry.Repo.close(move r)
+    info_told(mut r, repo_name)?
+}
+
+/// A repository without a commit has no tip.
+fn tip_or_empty(mut r: foundry.Repo, branch: str) -> str needs { std.sys.Fs } fails { foundry.Error } {
+    match (try r.tip(branch)) { .Ok(tip) => tip.clone(), .Err(.NotFound(_)) => "", .Err(e) => fail e }
+}
+
+fn info_told(mut r: foundry.Repo, name: str) -> RepoInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let tip = tip_or_empty(mut r, "")?
+    RepoInfo { path: r.path(), name: r.config("project-name")? ?? "unknown", code: r.project_code()?, read_write: foundry_server.is_writable(name)?, staged_seq: staged_seq(name)?, trunk_tip: tip }
+}

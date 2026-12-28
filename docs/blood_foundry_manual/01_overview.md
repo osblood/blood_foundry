@@ -2,7 +2,7 @@
 
 **A repository with its whole history is one SQLite file, `db.foundry`. This library makes, reads and changes such files, and the Rust library of hero_foundry opens the same ones.**
 
-It is a library. There is no server, no RPC and no UI yet. The contracts of those are in `services/`, copied from hero_foundry.
+A server and a client use the library: see [The Server](03_server.md). There is no UI.
 
 ```blood
 let r = foundry.Repo.create("/data/notes/db.foundry", .None)?
@@ -27,6 +27,9 @@ let data = r.read(r.tip("")?, "b.md")?
 | `changes` | what a commit changed, by file and line |
 | `merge` | three-way merge |
 | `index` | makes the index tables again from the artifacts |
+| `large`, `store`, `claims` | large files in a store that repositories share, each block once |
+| `chunks`, `cipher`, `filecard` | the formats of the store |
+| `staging` | writes that wait beside the repository, to land in one commit |
 | `manifest`, `signature`, `delta`, `pack`, `hash`, `stamp`, `names` | the formats |
 | `schema`, `db` | the tables, and the few calls on SQLite |
 

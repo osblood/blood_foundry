@@ -48,7 +48,7 @@ priv fn index_files(mut r: Repo, rid: i64, entries: Vec<Entry>) needs { std.sys.
     for e in entries {
         match number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(e.hash)])? {
             .Some(content) => {
-                let path = path_id(mut r, e.path)?
+                let path = path_id(mut r, stored_path(e))?
                 let _ = run(mut r, "INSERT INTO mlink(mid, fid, fnid) VALUES (?1, ?2, ?3)", [num(rid), num(content), num(path)])?
             }
             .None => whole = false,

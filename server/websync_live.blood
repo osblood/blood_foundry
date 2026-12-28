@@ -1,0 +1,14 @@
+/// What the domain `websync` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace foundry_server.websync
+
+pub layer WebsyncApi.Live: WebsyncApi {
+    fn websync_config_set(cfg: WebSyncConfig) -> WebSyncConfig fails { rpcbin.Fault } { rpcbin.not_made("websync_config_set")? }
+    fn websync_config_get(repo_name: str) -> WebSyncConfig fails { rpcbin.Fault } { rpcbin.not_made("websync_config_get")? }
+    fn websync_config_delete(repo_name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("websync_config_delete")? }
+    fn websync_filter_preview(req: WebSyncFilterPreviewInput) -> WebSyncFilterPreviewResult fails { rpcbin.Fault } { rpcbin.not_made("websync_filter_preview")? }
+    fn websync_expose_path(req: WebSyncExposePathInput) -> WebSyncExposePathResult fails { rpcbin.Fault } { rpcbin.not_made("websync_expose_path")? }
+    fn websync_list_repos() -> std.Vec<WebSyncRepoSummary> fails { rpcbin.Fault } { rpcbin.not_made("websync_list_repos")? }
+    fn websync_list_tree(req: WebSyncTreeInput) -> std.Vec<WebSyncTreeEntry> fails { rpcbin.Fault } { rpcbin.not_made("websync_list_tree")? }
+    fn websync_sessions_list() -> std.Vec<WebSyncSessionInfo> fails { rpcbin.Fault } { rpcbin.not_made("websync_sessions_list")? }
+    fn websync_stats() -> WebSyncStats fails { rpcbin.Fault } { rpcbin.not_made("websync_stats")? }
+}

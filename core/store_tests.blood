@@ -1,0 +1,401 @@
+namespace foundry
+
+priv const STORE: str = "/store"
+
+/// Lines that pack well, other for each seed.
+priv fn prose(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = seed
+    while out.len() < n {
+        out.push_bytes(std.bytes.of_str("${i % 7919} and ${i * i % 104729}\n"))
+        i += 1
+    }
+    out.truncate(n)
+    out
+}
+
+priv fn put_data(mut r: Repo, path: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    r.change(Change { author: "ada", message: "put $path", put: [File { path: path.clone(), data: data.clone() }] })?
+}
+
+/// A repository in its own folder, attached to the store.
+priv fn attached(folder: str) -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail io(e) }
+    let r = Repo.create("$folder/db.foundry", .None)?
+    errdefer Repo.close(move r)
+    r.attach(Store.open(STORE)?)?
+    r
+}
+
+/// One number out of the index of the store.
+priv fn ask_store(sql: str) -> i64 needs { std.sys.Fs } fails { Error } {
+    let index = open_index(Store.open(STORE)?)?
+    defer Repo.close(move index)
+    number(mut index, sql, [])? ?? 0
+}
+
+priv fn tell_store(sql: str) needs { std.sys.Fs } fails { Error } {
+    let index = open_index(Store.open(STORE)?)?
+    defer Repo.close(move index)
+    script(mut index, sql)?
+}
+
+priv fn blocks_on_disk() -> u64 needs { std.sys.Fs } fails { Error } {
+    let n: u64 = 0
+    try {
+        for a in std.sys.Fs.list("$STORE/blobs")? {
+            for b in std.sys.Fs.list("$STORE/blobs/${a.name}")? { n += std.sys.Fs.list("$STORE/blobs/${a.name}/${b.name}")?.len() }
+        }
+    } catch { e => fail io(e) }
+    n
+}
+
+/// A repository with one large file `big`, closed again.
+priv fn made_with(folder: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Error } {
+    let r = attached(folder)?
+    defer Repo.close(move r)
+    put_data(mut r, "big", data)?
+}
+
+/// Opens it again, and attaches the store as another process would.
+priv fn again(folder: str) -> Repo needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let r = Repo.open_rw("$folder/db.foundry")?
+    errdefer Repo.close(move r)
+    r.attach(Store.open(STORE)?)?
+    r
+}
+
+/// Blocks that no commit has, as a commit that failed leaves them.
+priv fn leave_behind(folder: str, data: Vec<u8>) -> LargeFile needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Error } {
+    let r = again(folder)?
+    defer Repo.close(move r)
+    let f = put_large(Store.open(STORE)?, r.source, "lost", data, [])?
+    f
+}
+
+test "a large file lies in the store and reads as any other" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let big = prose(700_000, 1)
+        let c = put_data(mut r, "dir/big", big)?
+        let edge = put_data(mut r, "edge", noise(LARGE, 3))?
+        assert r.read(c, "dir/big")? == big
+        assert r.stat(c, "dir/big")? is .Some(FileInfo { size: .Some(700000), .. })
+        assert paths_of(mut r, edge)? == "dir/big edge"
+        assert r.folder(edge, "dir")?.files[0].path == "dir/big" && r.find(edge, "*big")?.len() == 1
+        assert (try r.read_at_most(c, "dir/big", 699_999)) is .Err(.TooLarge { .. })
+        assert count(mut r, "SELECT count(*) FROM filename WHERE name = 'dir/big.hfblob'")? == 1
+        // At the limit a file is still small.
+        assert count(mut r, "SELECT count(*) FROM filename WHERE name = 'edge'")? == 1
+        assert r.missing(edge)?.len() == 0
+        check_all(mut r)?
+    }
+}
+
+test "without a store the lists show, and a commit there keeps the files" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let data = prose(300_000, 2)
+        let _ = made_with("/a", data)?
+        {
+            let r = Repo.open_rw("/a/db.foundry")?
+            defer Repo.close(move r)
+            let next = put(mut r, "small", "1")?
+            assert paths_of(mut r, next)? == "big.hfblob small"
+        }
+        let r = again("/a")?
+        defer Repo.close(move r)
+        let tip = r.tip("")?
+        assert paths_of(mut r, tip)? == "big small"
+        assert r.read(tip, "big")? == data
+    }
+}
+
+test "a file goes over the limit and back, and its history stays one" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let one = put(mut r, "f", "short")?
+        let two = put_data(mut r, "f", prose(200_000, 1))?
+        let same = put(mut r, "g", "1")?
+        let three = put(mut r, "f", "short again")?
+        assert paths_of(mut r, two)? == "f" && paths_of(mut r, three)? == "f g"
+        assert text_of(mut r, three, "f")? == "short again" && r.read(two, "f")?.len() == 200_000
+        assert [c.hash.clone() for c in r.file_log(three, "f", 10)?] == [three.clone(), two.clone(), one.clone()]
+        assert r.diff(one, two, DiffOptions {})?[0].status == .Modified && r.diff(two, same, DiffOptions {})?.len() == 1
+        let gone = r.change(Change { author: "ada", message: "", remove: ["f"] })?
+        assert paths_of(mut r, gone)? == "g"
+        let back = r.snapshot(Snapshot { author: "ada", message: "", parents: [gone.clone()], files: [File { path: "f", data: prose(200_000, 1) }] })?
+        assert r.read(back, "f")? == r.read(two, "f")?
+        check_all(mut r)?
+    }
+}
+
+test "the same content is there once, and a change costs the blocks around it" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let data = noise(2_000_000, 1)
+        let _ = made_with("/a", data)?
+        let n = blocks_on_disk()?
+        assert n >= 8
+        let _ = made_with("/b", data)?
+        assert blocks_on_disk()? == n
+        let r = again("/a")?
+        defer Repo.close(move r)
+        let edited = data.clone()
+        edited[1_000_000] = edited[1_000_000] ^ 1
+        let c = put_data(mut r, "big", edited)?
+        assert r.read(c, "big")? == edited
+        assert blocks_on_disk()? <= n + 3
+        assert ask_store("SELECT count(*) FROM claim_sources WHERE ready = 1")? == 2
+        assert ask_store("SELECT count(*) FROM claim_state WHERE deletion_ready = 1 AND rebuild_required = 0")? == 1
+    }
+}
+
+test "large files merge: by lines, by side, and by mode" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let base = prose(150_000, 1)
+        let one = put_data(mut r, "f", base)?
+        let _ = r.create_branch("side", one, "ada")?
+        let ours: Vec<u8> = std.bytes.of_str("first\n")
+        ours.push_bytes(base)
+        let theirs = base.clone()
+        theirs.push_bytes(std.bytes.of_str("\nlast"))
+        let _ = put_data(mut r, "f", ours)?
+        let _ = r.change(Change { branch: "side", author: "bob", message: "", put: [File { path: "f", data: theirs, mode: .Some("x") }, File { path: "raw", data: noise(100_000, 1) }] })?
+        let done = r.merge(Merge { from: "side", author: "ada" })?
+        let both = ours.clone()
+        both.push_bytes(std.bytes.of_str("\nlast"))
+        let tip = done.commit ?? ""
+        assert r.read(tip, "f")? == both && r.read(tip, "raw")? == noise(100_000, 1)
+        assert r.stat(tip, "f")? is .Some(FileInfo { mode: .Some("x"), .. })
+        check_all(mut r)?
+        assert r.missing(tip)?.len() == 0
+    }
+}
+
+test "only blocks that nobody needs are freed, and only after their time" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let kept = noise(400_000, 1)
+        let c = made_with("/a", kept)?
+        let n = blocks_on_disk()?
+        // It shares its first blocks with the file that is kept.
+        let more = kept.clone()
+        more.push_bytes(noise(500_000, 2))
+        let lost = leave_behind("/a", more)?
+        let all = blocks_on_disk()?
+        assert all > n
+        {
+            let r = again("/a")?
+            defer Repo.close(move r)
+            assert r.free_blocks()? == 0 && blocks_on_disk()? == all
+        }
+        tell_store("UPDATE producer_fence SET delete_after = 0")?
+        let r = again("/a")?
+        defer Repo.close(move r)
+        assert r.free_blocks()? == all - n && blocks_on_disk()? == n
+        assert r.read(c, "big")? == kept
+        assert (try Store.open(STORE)?.read(lost, MAX_ARTIFACT)) is .Err(.NotFound(_))
+        assert r.free_blocks()? == 0
+    }
+}
+
+test "a block that another repository needs stays" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let data = noise(400_000, 1)
+        let c = made_with("/b", data)?
+        let _ = made_with("/a", prose(100_000, 1))?
+        let _ = leave_behind("/a", data)?
+        let n = blocks_on_disk()?
+        tell_store("UPDATE producer_fence SET delete_after = 0")?
+        {
+            let a = again("/a")?
+            defer Repo.close(move a)
+            assert a.free_blocks()? == 0
+        }
+        assert blocks_on_disk()? == n
+        let b = again("/b")?
+        defer Repo.close(move b)
+        assert b.read(c, "big")? == data
+    }
+}
+
+test "a commit that lands while blocks are freed keeps its blocks" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let _ = made_with("/a", noise(300_000, 1))?
+        let r = again("/a")?
+        defer Repo.close(move r)
+        let store = Store.open(STORE)?
+        let index = open_index(store)?
+        defer Repo.close(move index)
+        // What `free_blocks` does, with a commit between its looking and its writing.
+        let epoch = epoch_of(mut index)?
+        let keep = needed(mut r, store)?
+        let c = put_data(mut r, "new", noise(300_000, 2))?
+        assert !replace_claims(mut index, r.source, keep, epoch)?
+        tell_store("UPDATE producer_fence SET delete_after = 0")?
+        assert r.free_blocks()? == 0
+        assert r.read(c, "new")? == noise(300_000, 2) && r.missing(c)?.len() == 0
+    }
+}
+
+test "a lost index is made again, and frees nothing while a repository is away" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let a = made_with("/a", noise(300_000, 1))?
+        let _ = made_with("/b", noise(300_000, 2))?
+        let _ = leave_behind("/a", noise(300_000, 3))?
+        let n = blocks_on_disk()?
+        std.sys.Fs.rename("/b", "/away")?
+        for name in ["index.db", "index.db-wal", "index.db-shm"] { if std.sys.Fs.exists("$STORE/meta/$name")? { std.sys.Fs.remove("$STORE/meta/$name")? } }
+        {
+            let r = again("/a")?
+            defer Repo.close(move r)
+            assert r.free_blocks()? == 0 && r.read(a, "big")?.len() == 300_000
+        }
+        assert ask_store("SELECT rebuild_required FROM claim_state")? == 1 && blocks_on_disk()? == n
+        std.sys.Fs.rename("/away", "/b")?
+        let r = again("/a")?
+        defer Repo.close(move r)
+        assert ask_store("SELECT deletion_ready FROM claim_state WHERE rebuild_required = 0")? == 1
+        // The new index knows nothing of what was left behind, so that stays: better than a guess.
+        assert r.free_blocks()? == 0 && blocks_on_disk()? == n
+    }
+}
+
+test "a copied folder gets its own id, a moved one keeps it" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let c = made_with("/a", noise(300_000, 1))?
+        let id = note("/a/$SOURCE_FILE")?
+        std.sys.Fs.make_dir_all("/copy")?
+        for name in ["db.foundry", SOURCE_FILE] { std.sys.Fs.write("/copy/$name", std.sys.Fs.read("/a/$name")?)? }
+        {
+            let r = again("/copy")?
+            defer Repo.close(move r)
+            assert r.read(c, "big")?.len() == 300_000
+        }
+        assert note("/copy/$SOURCE_FILE")? != id && note("/a/$SOURCE_FILE")? == id
+        assert ask_store("SELECT count(*) FROM claim_sources WHERE ready = 1")? == 2
+        assert ask_store("SELECT deletion_ready FROM claim_state")? == 1
+        std.sys.Fs.rename("/a", "/moved")?
+        {
+            let r = again("/moved")?
+            defer Repo.close(move r)
+            assert r.source == std.text.trim(id ?? "")
+        }
+        assert ask_store("SELECT count(*) FROM claim_sources")? == 2
+    }
+}
+
+test "damage in a block is told, and never given as content" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let c = made_with("/a", noise(300_000, 1))?
+        let first = std.sys.Fs.list("$STORE/blobs")?[0].name.clone()
+        let second = std.sys.Fs.list("$STORE/blobs/$first")?[0].name.clone()
+        let name = std.sys.Fs.list("$STORE/blobs/$first/$second")?[0].name.clone()
+        let path = "$STORE/blobs/$first/$second/$name"
+        let good = std.sys.Fs.read(path)?
+        let bad = good.clone()
+        bad[bad.len() / 2] = bad[bad.len() / 2] ^ 4
+        std.sys.Fs.write(path, bad)?
+        let r = again("/a")?
+        defer Repo.close(move r)
+        assert (try r.read(c, "big")) is .Err(.Damaged(_))
+        std.sys.Fs.remove(path)?
+        assert (try r.read(c, "big")) is .Err(.NotFound(_))
+        assert r.missing(c)? == ["big"]
+        // To put the same content again brings the block back.
+        let _ = put_data(mut r, "other", noise(300_000, 1))?
+        assert r.read(c, "big")? == noise(300_000, 1) && std.sys.Fs.read(path)? == good
+    }
+}
+
+test "a store of another kind is refused" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        assert Store.open(STORE)?.root() == STORE
+        assert note("$STORE/meta/payload-backend")? == .Some("the filesystem\n")
+        for (name, text) in [("payload-migration", "copying HeroDB\n"), ("payload-migration", "nonsense"), ("payload-backend", "HeroDB\n")] {
+            let before = note("$STORE/meta/$name")?
+            write_note("$STORE/meta/$name", text)?
+            assert (try Store.open(STORE)) is .Err(.Invalid(_))
+            if before is .Some(t) { write_note("$STORE/meta/$name", t)? } else { std.sys.Fs.remove("$STORE/meta/$name")? }
+        }
+        write_note("$STORE/meta/payload-migration", "copying the filesystem\n")?
+        let _ = Store.open(STORE)?
+    }
+}
+
+test "a list that is itself large goes in the store too" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let store = Store.open(STORE)?
+        let index = open_index(store)?
+        defer Repo.close(move index)
+        let data = noise(900_000, 1)
+        let f = put_blocks(mut index, store, r.source, "f", data, .File, [])?
+        // As a file of some 300 MB would: a list of lists, twice.
+        let two = put_blocks(mut index, store, r.source, "f", f.bytes(), .List, [])?
+        let three = put_blocks(mut index, store, r.source, "f", two.bytes(), .List, [])?
+        assert store.read(three, 900_000)? == data
+        assert (try store.read(three, 899_999)) is .Err(.TooLarge { .. })
+        assert store.blocks_of(three)?.len() == f.blocks.len() + 2
+    }
+}
+
+test "whatever is done to large files, every version reads back and nothing extra stays" (seed: u64) {
+    let t = std.rand.seeded(seed)
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = attached("/a")?
+        defer Repo.close(move r)
+        let now = noise(100_000 + t.below(200_000), seed)
+        let said: Vec<(str, Vec<u8>)> = []
+        for step in 0..2 + t.below(8) {
+            let at = t.below(now.len() + 1)
+            let after = now[at..now.len()].to_vec()
+            match t.below(5) {
+                // In, out, over, and to about the size where a file is large.
+                0 => { now.truncate(at); now.push_bytes(prose(t.below(100_000), step)); now.push_bytes(after) }
+                1 => { now.truncate(at); let n = t.below(after.len() + 1); now.push_bytes(after[n..after.len()]) }
+                2 => { if at < now.len() { now[at] = now[at] ^ 1 } }
+                3 => { now.truncate(std.num.min(now.len(), LARGE - 1 + t.below(3))) }
+                _ => {
+                    let more = now.clone()
+                    more.push_bytes(noise(t.below(200_000), step))
+                    let _ = put_large(Store.open(STORE)?, r.source, "lost", more, [])?
+                    tell_store("UPDATE producer_fence SET delete_after = 0")?
+                }
+            }
+            let c = put_data(mut r, "f", now)?
+            said.push((c, now.clone()))
+        }
+        tell_store("UPDATE producer_fence SET delete_after = 0")?
+        let _ = r.free_blocks()?
+        for (c, data) in said {
+            assert r.read(c, "f")? == data
+            assert r.stat(c, "f")? is .Some(info) && info.size == .Some(data.len())
+        }
+        assert blocks_on_disk()? == needed(mut r, Store.open(STORE)?)?.len()
+        check_all(mut r)?
+    }
+}
+
+test "a repository that the store knows is attached without a change to the store" {
+    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let data = prose(200_000, 3)
+        let _ = made_with("/a", data)?
+        let epoch = ask_store("SELECT epoch FROM claim_state")?
+        for _ in 0..3u64 {
+            let r = Repo.open_rw("/a/db.foundry")?
+            defer Repo.close(move r)
+            r.attach(Store.open(STORE)?)?
+            assert r.read(r.tip("")?, "big")? == data
+        }
+        assert ask_store("SELECT epoch FROM claim_state")? == epoch
+        // Another project of the same store, with a large file that both have.
+        let b = attached("/b")?
+        defer Repo.close(move b)
+        let _ = put_data(mut b, "same", data)?
+        assert b.free_blocks()? == 0
+    }
+}

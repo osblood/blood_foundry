@@ -1,0 +1,65 @@
+namespace foundry
+
+/// Bytes that do not pack, the same for every run.
+priv fn noise(n: u64, seed: u64) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 8)
+    let x = seed.wrapping_add(0x9e3779b97f4a7c15)
+    while out.len() < n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        out.push_u64_le(x)
+    }
+    out.truncate(n)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "one block of AES is the one of FIPS 197" {
+    let key: [u8; 16] = [0; 16]
+    let plain: [u8; 16] = [0; 16]
+    for i in 0..16u64 { key[i] = i.to_u8(); plain[i] = (i * 17).to_u8() }
+    assert std.enc.hex_str(aes_block(key, plain)) == "69c4e0d86a7b0430d8cdb78070b4c55a"
+}
+
+test "a block opens again, and not when a byte is wrong" {
+    provide { zstd.Zstd } {
+        for n in [0u64, 1, 15, 16, 17, 31, 32, 33, 48, 1000, 70000] {
+            for plain in [noise(n, 1), Vec.filled(n, 7u8)] {
+                let (block, sealed) = seal_block(plain)?
+                assert open_block(block, sealed)? == plain
+                assert crypt(block.key, crypt(block.key, plain)?)? == plain
+                sealed[sealed.len() - 1] = sealed[sealed.len() - 1] ^ 1
+                assert (try open_block(block, sealed)) is .Err(.Damaged(_))
+            }
+        }
+    }
+}
+
+test "cuts follow the content" {
+    let data = noise(3_000_000, 5)
+    let lens = chunk_lengths(data)
+    let total: u64 = 0
+    for n in lens { total += n }
+    assert total == data.len()
+    for i in 0..lens.len() - 1 { assert lens[i] >= MIN_BLOCK && lens[i] <= MAX_BLOCK }
+    // A few bytes more at the start leave all but the first cuts where they were.
+    let more = noise(100, 6)
+    more.push_bytes(data)
+    let moved = chunk_lengths(more)
+    assert moved[moved.len() - 1] == lens[lens.len() - 1] && moved[moved.len() - 5] == lens[lens.len() - 5]
+    assert chunk_lengths([]).len() == 0
+    // Nothing to cut at: the longest blocks.
+    assert chunk_lengths(Vec.filled(600_000, 0u8)) == [262144u64, 262144, 75712]
+}
+
+test "a list of blocks reads back, and no part of one does" {
+    provide { zstd.Zstd } {
+        let (block, _) = seal_block("abc")?
+        let f = LargeFile { kind: .List, path: "dé/x", size: 12, hash: blake3_24("x"), blocks: [block, block] }
+        let data = f.bytes()
+        assert LargeFile.parse(data)? == f
+        for n in 0..data.len() { assert (try LargeFile.parse(data[0..n])) is .Err(_) }
+        data.push(0)
+        assert (try LargeFile.parse(data)) is .Err(_)
+    }
+}

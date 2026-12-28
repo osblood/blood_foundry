@@ -1,0 +1,78 @@
+/// What the domain `repo` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace foundry_server.repo
+
+pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } {
+    fn repo_list_files(req: ListFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_files(req.repo_name, req.branch, req.directory)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_recent_files(req: RecentFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { recent_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_read_file(req: ReadFileInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_file(req.repo_name, req.branch, req.path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_read_file_b64(req: ReadFileB64Input) -> FileContentB64 fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_b64(req.repo_name, req.revision ?? "", req.path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_list_commits(req: ListCommitsInput) -> std.Vec<CommitSummary> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_commits(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_commit(req: GetCommitInput) -> Commit fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_commit_diff(req: GetCommitDiffInput) -> CommitDiff fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_commit_diff(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_list_files_at_commit(req: ListFilesAtCommitInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_at(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_read_file_at_commit(req: ReadFileAtCommitInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_at(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_read_file_at_commit_b64(req: ReadFileAtCommitInput) -> FileContentB64 fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_at_b64(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_list_branches(repo_name: str) -> std.Vec<str> fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { list_branches(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_branch(req: RepoBranchRefInput) -> Branch fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_branch(req.repo_name, req.name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_branch(req: CreateBranchInput) -> Branch fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { create_branch(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_branch(req: RepoBranchRefInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { delete_branch(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_list_tags(repo_name: str) -> std.Vec<str> fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { list_tags(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_tag(req: RepoTagRefInput) -> Tag fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_tag(req.repo_name, req.name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_tag(req: CreateTagInput) -> Tag fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { create_tag(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_tag(req: RepoTagRefInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { delete_tag(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_write_file(req: WriteFileInput) -> WriteResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { write_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_file(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { delete_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_directory(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { create_directory(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_directory(req: RepoDeleteDirInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { delete_directory(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_move_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; try { move_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_copy_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; try { copy_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_find_files(req: FindFilesInput) -> FindFilesResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { find_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_stat_file(req: StatFileInput) -> StatResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { stat_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [k.clone() for (k, _) in req.files.entries()])?; try { create_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_merge_branches(req: MergeBranchesInput) -> MergeReport fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { merge_branches(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_stage(req: StageInput) -> StageResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, stage_paths(req))?; try { stage(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_flush(req: FlushInput) -> FlushResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { flush(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_staging_info(req: StagingInfoInput) -> StagingInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { staging_info(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_staged_paths(req: StagingInfoInput) -> StagedPaths fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { staged_paths(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_users(repo_name: str) -> RepoUsersInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_users(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_users(req: SetUsersInput) -> RepoUsersInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_users(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_access_set(req: SetAccessInput) -> RepoUsersInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_access(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_settings(repo_name: str) -> RepoSettingsInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_settings(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_settings(req: SetSettingsInput) -> RepoSettingsInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_settings(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_list_signatures(req: SignaturesInput) -> std.Vec<SignatureInfo> fails { rpcbin.Fault } { rpcbin.not_made("repo_list_signatures")? }
+    fn repo_get_signing_policy(repo_name: str) -> SigningPolicy fails { rpcbin.Fault } { rpcbin.not_made("repo_get_signing_policy")? }
+    fn repo_set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy fails { rpcbin.Fault } { rpcbin.not_made("repo_set_signing_policy")? }
+    fn repo_get_signing_health(repo_name: str) -> SigningHealth fails { rpcbin.Fault } { rpcbin.not_made("repo_get_signing_health")? }
+    fn repo_verify_commit(req: CommitRefInput) -> CommitVerification fails { rpcbin.Fault } { rpcbin.not_made("repo_verify_commit")? }
+    fn repo_get_commit_manifest(req: CommitRefInput) -> CommitManifest fails { rpcbin.Fault } { rpcbin.not_made("repo_get_commit_manifest")? }
+    fn repo_sync_push(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_push")? }
+    fn repo_sync_pull(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_pull")? }
+    fn repo_get_sync_keys(repo_name: str) -> SyncKeysInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_sync_keys")? }
+    fn repo_set_sync_keys(req: SetSyncKeysInput) -> SyncKeysInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_sync_keys")? }
+    fn repo_get_sync_peers(repo_name: str) -> SyncPeersInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_sync_peers")? }
+    fn repo_set_sync_peers(req: SetSyncPeersInput) -> SyncPeersInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_sync_peers")? }
+    fn repo_get_replication_targets(repo_name: str) -> ReplicationTargetsInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_replication_targets")? }
+    fn repo_set_replication_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_replication_targets")? }
+    fn repo_share_grant(req: ShareGrantInput) -> RepoShareInvite fails { rpcbin.Fault } { rpcbin.not_made("repo_share_grant")? }
+    fn repo_share_join(req: ShareJoinInput) -> RepoShareJoined fails { rpcbin.Fault } { rpcbin.not_made("repo_share_join")? }
+    fn repo_share_revoke(req: ShareRevokeInput) -> bool fails { rpcbin.Fault } { rpcbin.not_made("repo_share_revoke")? }
+    fn repo_share_set_edit(req: ShareEditInput) -> ShareGrant fails { rpcbin.Fault } { rpcbin.not_made("repo_share_set_edit")? }
+    fn repo_share_list(repo_name: str) -> std.Vec<ShareGrant> fails { rpcbin.Fault } { rpcbin.not_made("repo_share_list")? }
+    fn repo_sync_with_hero(req: SyncWithHeroInput) -> SyncWithHero fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_with_hero")? }
+    fn repo_stop_sync_with_hero(req: StopSyncWithHeroInput) -> bool fails { rpcbin.Fault } { rpcbin.not_made("repo_stop_sync_with_hero")? }
+    fn repo_trash_file(req: TrashInput) -> TrashResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { trash_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_trash_restore(req: RestoreInput) -> RestoreResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { trash_restore(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_trash_list(repo_name: str) -> TrashListing fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { trash_list(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_trash_empty(req: TrashEmptyInput) -> TrashEmptyResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { trash_empty(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_get_info(repo_name: str) -> RepoInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { info(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_rebuild_metadata(repo_name: str) -> RepoInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { rebuild(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_health(repo_name: str) -> RepoHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoHealth { state: .Unobserved } }
+    fn repo_get_sync_completeness(repo_name: str) -> RepoSyncCompleteness fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoSyncCompleteness { state: .Unobserved } }
+    fn repo_get_sync_health(repo_name: str) -> RepoSyncHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoSyncHealth { state: .Unobserved } }
+    fn repo_list_write_locks(repo_name: str) -> RepoWriteLocks fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoWriteLocks { repo_name: repo_name.clone() } }
+    fn repo_export(repo_name: str) -> ExportResult fails { rpcbin.Fault } { rpcbin.not_made("repo_export")? }
+    fn repo_import(req: ImportInput) -> ImportResult fails { rpcbin.Fault } { rpcbin.not_made("repo_import")? }
+    fn repo_init(path: str) -> RepoOpenResult fails { rpcbin.Fault } { foundry_server.admin_only("repo_init")?; try { init(path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_open(req: OpenRepoInput) -> RepoOpenResult fails { rpcbin.Fault } { foundry_server.admin_only("repo_open")?; try { open(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_reset(req: ResetRepoInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { reset(req)? } catch { e => fail foundry_server.fault_of(e) } }
+}

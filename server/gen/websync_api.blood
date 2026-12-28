@@ -1,0 +1,247 @@
+/// oschema 2
+/// Written by `oschema` from the schema of `websync`. Do not edit: it is written again.
+// 9f77fdd8964cfcf1 websync_config_set
+// 3611a6b0922a1876 websync_config_get
+// 76681b8d3b441d26 websync_config_delete
+// b18005eab2ccebd3 websync_filter_preview
+// 34652bc00b669197 websync_expose_path
+// 1dd664910db94633 websync_list_repos
+// bba16830527ad8f4 websync_list_tree
+// e71d8102b536e442 websync_sessions_list
+// db357957d32492c6 websync_stats
+namespace foundry_server.websync
+
+/// hero_foundry.websync — selective rsync-style sync policy, listing, and stats
+@derive(rpcbin.Wire, std.Json, std.Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum WebSyncMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncConfig {
+    pub repo_name: str,
+    pub enabled: bool = false,
+    pub mode: WebSyncMode = .ReadOnly,
+    /// []=default branch only; ["*"]=all
+    pub allowed_branches: std.Vec<str> = [],
+    /// PCRE; []=all (except excludes/.foundry)
+    pub includes: std.Vec<str> = [],
+    /// PCRE; overrides includes
+    pub excludes: std.Vec<str> = [],
+    pub require_commit: bool = true,
+    pub allow_delete: bool = false,
+    pub public_read: bool = false,
+    /// 64-hex router pubkeys
+    pub read_pubkeys: std.Vec<str> = [],
+    /// uppercase master fingerprints
+    pub read_persons: std.Vec<str> = [],
+    /// 64-hex router pubkeys (needs read_write)
+    pub write_pubkeys: std.Vec<str> = [],
+    /// uppercase master fingerprints (needs read_write)
+    pub write_persons: std.Vec<str> = [],
+    /// bytes; 0=server default (64 MiB)
+    pub max_file_bytes: u64 = 0,
+    /// bytes; 0=server default (512 MiB)
+    pub max_session_bytes: u64 = 0,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncBranchInfo {
+    pub name: str = "",
+    /// commit hash; ""=empty
+    pub head_commit: str = "",
+    pub last_commit_at: std.Option<rpcbin.Time> = .None,
+    /// ""=none
+    pub last_commit_author: str = "",
+    /// ""=none
+    pub last_commit_summary: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncRepoSummary {
+    pub repo_name: str = "",
+    pub description: str = "",
+    pub mode: WebSyncMode,
+    pub default_branch: str = "",
+    pub branches: std.Vec<WebSyncBranchInfo> = [],
+    pub last_commit_at: std.Option<rpcbin.Time> = .None,
+    pub includes: std.Vec<str> = [],
+    pub excludes: std.Vec<str> = [],
+    pub allow_delete: bool = false,
+    pub require_commit: bool = false,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncTreeEntry {
+    /// rel: repo root
+    pub rel_path: str,
+    pub is_dir: bool = false,
+    /// bytes; 0 for dirs
+    pub size: u64 = 0,
+    /// 64-hex; "" for dirs
+    pub blake3: str = "",
+    /// POSIX file mode (0o644, 0o755)
+    pub mode: u32 = 0,
+    pub mtime_at: std.Option<rpcbin.Time> = .None,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncFilterPreviewInput {
+    pub repo_name: str,
+    /// ?=default branch
+    pub branch: std.Option<str> = .None,
+    /// ""=repo root
+    pub rel_path: str = "",
+    /// PCRE
+    pub includes: std.Vec<str> = [],
+    /// PCRE
+    pub excludes: std.Vec<str> = [],
+    pub limit: u32 = 200,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncFilterPreviewResult {
+    pub matched_count: u64 = 0,
+    pub excluded_count: u64 = 0,
+    pub total_bytes: u64 = 0,
+    pub sample_paths: std.Vec<str> = [],
+    pub truncated: bool = false,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncTreeInput {
+    pub repo_name: str,
+    /// ?=default branch
+    pub branch: std.Option<str> = .None,
+    /// ""=repo root
+    pub rel_path: str = "",
+    pub recursive: bool = false,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncSessionInfo {
+    pub session_id: str,
+    /// 64-hex
+    pub peer_pubkey: str = "",
+    pub peer_person: std.Option<str> = .None,
+    pub repo_name: str = "",
+    pub branch: str = "",
+    pub rel_path: str,
+    /// "pull" | "push" | "two_way"
+    pub direction: str = "",
+    pub bytes_raw: u64 = 0,
+    pub bytes_wire: u64 = 0,
+    pub started_at: rpcbin.Time,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncStats {
+    pub enabled_repos: u32 = 0,
+    pub active_sessions: u32 = 0,
+    pub total_sessions: u64 = 0,
+    pub total_raw_bytes: u64 = 0,
+    pub total_wire_bytes: u64 = 0,
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncExposePathInput {
+    pub repo_name: str,
+    /// ?=default branch
+    pub branch: std.Option<str> = .None,
+    /// ""=repo root
+    pub rel_path: str = "",
+    pub public_read: bool = true,
+    /// uppercase 40-hex master fingerprints
+    pub read_persons: std.Vec<str> = [],
+    /// 64-hex router pubkeys
+    pub read_pubkeys: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct WebSyncExposePathResult {
+    pub repo_name: str = "",
+    pub branch: str = "",
+    pub rel_path: str,
+    /// ""=empty branch
+    pub commit_hash: str = "",
+    pub include_pattern: str = "",
+    pub matched_count: u64 = 0,
+    pub config: WebSyncConfig,
+}
+
+/// hero_foundry.websync — RPC errors: Refused (-32000), Forbidden (-32001), NotFound (-32002)
+@derive(rpcbin.Wire, std.Json)
+pub struct Refused {
+    pub message: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct Forbidden {
+    pub message: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct NotFound {
+    pub message: str = "",
+}
+
+/// Selective PCRE-filtered rsync-style file sync over Mycelium messages.
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "websync")
+pub service WebsyncApi {
+    /// ── admin configuration ───────────────────────────────────────────────────
+    /// admin; compiles & validates PCRE patterns before persisting
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn websync_config_set(cfg: WebSyncConfig) -> WebSyncConfig fails { rpcbin.Fault }
+    /// admin; returns current config (enabled=false if unconfigured)
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_config_get(repo_name: str) -> WebSyncConfig fails { rpcbin.Fault }
+    /// admin; disables websync and clears policy for repo
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn websync_config_delete(repo_name: str) -> bool fails { rpcbin.Fault }
+    /// admin; dry-run PCRE includes/excludes against a repo tree
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_filter_preview(req: WebSyncFilterPreviewInput) -> WebSyncFilterPreviewResult fails { rpcbin.Fault }
+    /// admin; safely exposes one directory read-only via WebSync and returns pinned commit
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn websync_expose_path(req: WebSyncExposePathInput) -> WebSyncExposePathResult fails { rpcbin.Fault }
+    /// ── discovery & browsing (enabled repos only) ─────────────────────────────
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_list_repos() -> std.Vec<WebSyncRepoSummary> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_list_tree(req: WebSyncTreeInput) -> std.Vec<WebSyncTreeEntry> fails { rpcbin.Fault }
+    /// ── observability ─────────────────────────────────────────────────────────
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_sessions_list() -> std.Vec<WebSyncSessionInfo> fails { rpcbin.Fault }
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn websync_stats() -> WebSyncStats fails { rpcbin.Fault }
+}

@@ -44,7 +44,8 @@ priv fn list(mut r: Repo, commit: str) needs { std.sys.Fs } fails { Error } {
     let rid = rid_of(mut r, commit)?
     let full = hash_of(mut r, rid)?
     if r.listed == full { return }
-    let entries = entries_of(mut r, rid)?
+    let stored = entries_of(mut r, rid)?
+    let entries = name_large(mut r, stored)?
     r.entries = move entries
     r.listed = move full
 }
@@ -66,6 +67,7 @@ priv fn entry_of(entries: Vec<Entry>, path: str) -> Option<Entry> {
 }
 
 priv fn info_of(mut r: Repo, e: Entry) -> FileInfo needs { std.sys.Fs } fails { Error } {
+    if e.large { return FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: e.mode.clone(), size: large_size(mut r, e.hash)? } }
     let size = number(mut r, "SELECT size FROM blob WHERE uuid = ?1", [txt(e.hash)])?
     FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: e.mode.clone(), size: match size { .Some(n) => .Some(std.num.max(n, 0).to_u64()), .None => .None } }
 }
@@ -135,12 +137,19 @@ pub fn Repo.read(mut r: Repo, commit: str, path: str) -> Vec<u8> needs { std.sys
 pub fn Repo.read_at_most(mut r: Repo, commit: str, path: str, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     let .Some(info) = r.stat(commit, path)? else { fail .NotFound("file $path") }
     if (info.size ?? 0) > max { fail .TooLarge { max } }
-    let content = r.artifact(info.hash)?
-    if content.len() > max { fail .TooLarge { max } }
-    content
+    let .Some(e) = entry_of(r.entries, path) else { fail .NotFound("file $path") }
+    content_at(mut r, e, max)?
 }
 
-/// The files of a commit whose content is not in this copy.
+/// The files of a commit whose content is not in this copy, or of a large one not in the store.
 pub fn Repo.missing(mut r: Repo, commit: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
-    [f.path.clone() for f in r.files(commit)? if f.size is .None]
+    let out: Vec<str> = []
+    for e in r.tree(commit)? {
+        let there = if e.large && r.store is .Some(store) {
+            let list = LargeFile.parse(r.artifact(e.hash)?)?
+            match (try store.blocks_of(list)) { .Ok(blocks) => all_there(store, blocks)?, .Err(_) => false }
+        } else { r.has(e.hash)? }
+        if !there { out.push(e.path.clone()) }
+    }
+    out
 }

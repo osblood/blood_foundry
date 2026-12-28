@@ -85,8 +85,9 @@ pub fn Repo.plan_merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs 
 }
 
 /// Merges, in one commit with both tips as parents.
-pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    atomic(mut r) { mut r =>
+pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    let blocks: Vec<str> = []
+    let done = atomic(mut r) { mut r =>
         let Plan { report, chosen } = plan(mut r, m)?
         if report.base == .Some(report.theirs.clone()) { return report }
         let open = report.conflicts()
@@ -96,6 +97,10 @@ pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.
             if c.kept is .Some(e) { tree.kept.push(e.clone()) }
             if c.fresh is .Some(data) { tree.fresh.push(File { path: c.path.clone(), data: data.clone(), mode: c.mode.clone() }) }
         }
+        let ready = store_large(mut r, tree.fresh, [])?
+        tree.fresh = ready.files.clone()
+        tree.large = ready.large.clone()
+        blocks = ready.blocks.clone()
         let into = or_trunk(m.into)
         let about = About {
             author: m.author.clone(),
@@ -107,6 +112,8 @@ pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.
         report.commit = .Some(add_commit(mut r, tree, about)?)
         report
     }?
+    landed(mut r, blocks)?
+    done
 }
 
 priv fn plan(mut r: Repo, m: Merge) -> Plan needs { std.sys.Fs } fails { Error } {
@@ -157,12 +164,12 @@ priv fn choose(mut r: Repo, path: str, old: Option<Entry>, a: Option<Entry>, b: 
     let mode = if x.mode == was_mode { y.mode.clone() } else { x.mode.clone() }
     let was_hash = match old { .Some(o) => o.hash.clone(), .None => "" }
     // One side changed the content and the other only the mode.
-    if x.hash == y.hash || was_hash == y.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { path: path.clone(), hash: x.hash.clone(), mode }) })) }
-    if was_hash == x.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { path: path.clone(), hash: y.hash.clone(), mode }) })) }
+    if x.hash == y.hash || was_hash == y.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { mode, ..x.clone() }) })) }
+    if was_hash == x.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { mode, ..y.clone() }) })) }
     let conflict = if old is .None { Outcome.AddConflict } else { Outcome.TextConflict }
-    let xs = r.artifact(x.hash)?
-    let ys = r.artifact(y.hash)?
-    let base: Vec<u8> = if was_hash.len() > 0 { r.artifact(was_hash)? } else { [] }
+    let xs = content_at(mut r, x, MAX_ARTIFACT)?
+    let ys = content_at(mut r, y, MAX_ARTIFACT)?
+    let base: Vec<u8> = if old is .Some(o) { content_at(mut r, o, MAX_ARTIFACT)? } else { [] }
     if is_binary(xs) || is_binary(ys) || is_binary(base) {
         return (if old is .None { .AddConflict } else { .BinaryConflict }, if how == .Theirs { keep(b) } else { keep(a) })
     }

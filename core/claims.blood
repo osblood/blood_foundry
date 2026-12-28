@@ -1,0 +1,233 @@
+/// Who needs which block. Each attached repository, called a source, claims the blocks of all its
+/// history. A block goes when no source claims it, and never on a guess: while one source could not
+/// be read, or the index was lost and not made again, nothing goes.
+namespace foundry
+
+priv const INDEX: str = "
+CREATE TABLE IF NOT EXISTS repos (id INTEGER NOT NULL, url TEXT PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS repos_by_id ON repos(id);
+CREATE TABLE IF NOT EXISTS ownership (locator BLOB NOT NULL, repo_id INTEGER NOT NULL, PRIMARY KEY (locator, repo_id));
+CREATE INDEX IF NOT EXISTS ownership_by_repo ON ownership(repo_id);
+CREATE TABLE IF NOT EXISTS claim_sources (source_id TEXT PRIMARY KEY, repo_id INTEGER NOT NULL, checkout_path TEXT NOT NULL UNIQUE, ready INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS claim_sources_by_repo ON claim_sources(repo_id);
+CREATE TABLE IF NOT EXISTS reachability_claims (locator BLOB NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY (locator, source_id));
+CREATE INDEX IF NOT EXISTS claims_by_source ON reachability_claims(source_id);
+CREATE TABLE IF NOT EXISTS pending_delete (locator BLOB PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS producer_fence (locator BLOB NOT NULL, source_id TEXT NOT NULL, delete_after INTEGER NOT NULL, PRIMARY KEY (locator, source_id));
+CREATE INDEX IF NOT EXISTS producer_fence_by_locator ON producer_fence(locator);
+CREATE TABLE IF NOT EXISTS claim_state (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), deletion_ready INTEGER NOT NULL, rebuild_required INTEGER NOT NULL, epoch INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS catalog_update (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), token TEXT NOT NULL);
+INSERT OR IGNORE INTO catalog_update(singleton, token) VALUES(1, '');
+"
+
+/// Seconds that a new block is safe before the commit that needs it has landed.
+priv const GRACE: i64 = 600
+
+/// The index of a store. It is no repository: `Repo` is only what holds an open SQLite file here.
+priv fn open_index(s: Store) -> Repo needs { std.sys.Fs } fails { Error } {
+    let index = connected("${s.root}/meta/index.db", true)?
+    errdefer Repo.close(move index)
+    tune(mut index)?
+    index
+}
+
+priv fn make_index(s: Store, fresh: bool) needs { std.sys.Fs } fails { Error } {
+    let index = open_index(s)?
+    defer Repo.close(move index)
+    atomic(mut index) { mut index =>
+        script(mut index, INDEX)?
+        // Blocks without an index: until it is made again, nobody knows who needs them.
+        let ready: i64 = if fresh { 1 } else { 0 }
+        let _ = run(mut index, "INSERT OR IGNORE INTO claim_state(singleton, deletion_ready, rebuild_required, epoch) VALUES (1, ?1, ?2, 0)", [num(ready), num(1 - ready)])?
+    }?
+}
+
+priv fn blob(address: str) -> bsqlite.OwnedVal fails { Error } {
+    try { bsqlite.OwnedVal.Blob(std.enc.hex_decode_vec(address)?) } catch { _ => fail .Invalid("not an address: $address") }
+}
+
+priv fn addresses(mut index: Repo, sql: str, args: [bsqlite.OwnedVal]) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut index, sql, args)?
+    [std.enc.hex_str(bytes_at(set, i, 0)) for i in 0..set.len()]
+}
+
+priv fn seconds() -> i64 needs { std.sys.Clock } { std.i64.div_floor(now_ms(), 1000) }
+
+priv fn next_epoch(mut index: Repo) needs { std.sys.Fs } fails { Error } { script(mut index, "UPDATE claim_state SET epoch = epoch + 1")? }
+
+/// No block goes from now on. `lost`: until the claims of every source were made again.
+priv fn stop_freeing(mut index: Repo, lost: bool) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut index, "UPDATE claim_state SET deletion_ready = 0, rebuild_required = max(rebuild_required, ?1), epoch = epoch + 1", [bsqlite.OwnedVal.bool(lost)])?
+}
+
+priv fn add_claim(mut index: Repo, address: str, source: str) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut index, "INSERT OR IGNORE INTO reachability_claims(locator, source_id) VALUES (?1, ?2)", [blob(address)?, txt(source)])?
+    let _ = run(mut index, "DELETE FROM pending_delete WHERE locator = ?1", [blob(address)?])?
+}
+
+priv fn add_fence(mut index: Repo, address: str, source: str, until: i64) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut index, "INSERT INTO producer_fence(locator, source_id, delete_after) VALUES (?1, ?2, ?3) ON CONFLICT(locator, source_id) DO UPDATE SET delete_after = max(delete_after, excluded.delete_after)", [blob(address)?, txt(source), num(until)])?
+}
+
+/// Writes a block and claims it. The index is locked meanwhile, so it cannot go in between.
+priv fn put_block(mut index: Repo, s: Store, source: str, address: str, sealed: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let until = seconds() + GRACE
+    atomic(mut index) { mut index =>
+        write_block(s, address, sealed)?
+        add_claim(mut index, address, source)?
+        add_fence(mut index, address, source, until)?
+        next_epoch(mut index)?
+    }?
+}
+
+/// Claims blocks that should be there. False, and nothing was claimed, when one is not.
+priv fn claim_all(mut index: Repo, s: Store, source: str, blocks: Vec<Block>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let until = seconds() + GRACE
+    atomic(mut index) { mut index =>
+        let whole = all_there(s, blocks)?
+        if whole {
+            for b in blocks {
+                let address = std.enc.hex_str(b.address)
+                add_claim(mut index, address, source)?
+                add_fence(mut index, address, source, until)?
+            }
+            next_epoch(mut index)?
+        }
+        whole
+    }?
+}
+
+/// The commit that needs these blocks has landed. A cleanup that looked just before can have
+/// dropped the claims, so they are put again; their fence stays, for one that is still at it.
+priv fn settle(s: Store, source: str, blocks: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    if blocks.len() == 0 { return }
+    let index = open_index(s)?
+    defer Repo.close(move index)
+    atomic(mut index) { mut index =>
+        for address in blocks { add_claim(mut index, address, source)? }
+        next_epoch(mut index)?
+    }?
+}
+
+priv fn is_claimed(mut index: Repo, address: str) -> bool needs { std.sys.Fs } fails { Error } {
+    // `ownership` is what the first stores had in place of claims. It only ever keeps a block.
+    number(mut index, "SELECT 1 WHERE EXISTS(SELECT 1 FROM reachability_claims WHERE locator = ?1) OR EXISTS(SELECT 1 FROM ownership WHERE locator = ?1)", [blob(address)?])? is .Some(_)
+}
+
+priv fn may_free(mut index: Repo) -> bool needs { std.sys.Fs } fails { Error } { number(mut index, "SELECT deletion_ready FROM claim_state", [])? == .Some(1) }
+
+priv fn epoch_of(mut index: Repo) -> i64 needs { std.sys.Fs } fails { Error } { number(mut index, "SELECT epoch FROM claim_state", [])? ?? 0 }
+
+/// From now on `source` needs the blocks in `keep` and no other. False, and nothing changed, when
+/// anybody claimed anything since `epoch`: it may be a block that `keep` came too early for.
+priv fn replace_claims(mut index: Repo, source: str, keep: Set<str>, epoch: i64) -> bool needs { std.sys.Fs } fails { Error } {
+    atomic(mut index) { mut index =>
+        if epoch_of(mut index)? != epoch { return false }
+        let before: Set<str> = Set.new()
+        for a in addresses(mut index, "SELECT locator FROM reachability_claims WHERE source_id = ?1", [txt(source)])? { let _ = before.insert(a.clone()) }
+        let changed = false
+        for a in keep.items_view() { if !before.contains(a) { add_claim(mut index, a, source)?; changed = true } }
+        for a in addresses(mut index, "SELECT locator FROM producer_fence WHERE source_id = ?1", [txt(source)])? {
+            if keep.contains(a) { let _ = run(mut index, "DELETE FROM producer_fence WHERE locator = ?1 AND source_id = ?2", [blob(a)?, txt(source)])?; changed = true }
+        }
+        for a in addresses(mut index, "SELECT locator FROM pending_delete", [])? {
+            if keep.contains(a) { let _ = run(mut index, "DELETE FROM pending_delete WHERE locator = ?1", [blob(a)?])?; changed = true }
+        }
+        let ready = may_free(mut index)?
+        for a in before.items_view() {
+            if keep.contains(a) { continue }
+            changed = true
+            let _ = run(mut index, "DELETE FROM reachability_claims WHERE locator = ?1 AND source_id = ?2", [blob(a)?, txt(source)])?
+            if !ready { continue }
+            if is_claimed(mut index, a)? {
+                let _ = run(mut index, "DELETE FROM producer_fence WHERE locator = ?1 AND source_id = ?2", [blob(a)?, txt(source)])?
+            } else {
+                let _ = run(mut index, "INSERT OR IGNORE INTO pending_delete(locator) VALUES (?1)", [blob(a)?])?
+            }
+        }
+        if changed { next_epoch(mut index)? }
+        true
+    }?
+}
+
+/// Takes away the blocks that nobody claims, and gives how many. Each is looked at again in its own
+/// transaction: a writer can claim it until the moment that it goes.
+priv fn sweep(mut index: Repo, s: Store) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let gone: u64 = 0
+    let now = seconds()
+    for a in addresses(mut index, "SELECT locator FROM pending_delete ORDER BY locator", [])? {
+        atomic(mut index) { mut index =>
+            let waits = number(mut index, "SELECT 1 FROM pending_delete WHERE locator = ?1", [blob(a)?])? is .Some(_)
+            let fenced = number(mut index, "SELECT 1 FROM producer_fence WHERE locator = ?1 AND delete_after > ?2", [blob(a)?, num(now)])? is .Some(_)
+            if waits && !fenced && may_free(mut index)? && !is_claimed(mut index, a)? {
+                if has_block(s, a)? {
+                    let path = block_path(s, a)
+                    try { std.sys.Fs.remove(path)? } catch { e => fail io(e) }
+                    gone += 1
+                }
+                let _ = run(mut index, "DELETE FROM pending_delete WHERE locator = ?1", [blob(a)?])?
+                let _ = run(mut index, "DELETE FROM producer_fence WHERE locator = ?1", [blob(a)?])?
+            }
+        }?
+    }
+    gone
+}
+
+/// All claims of a source are in. When that was the last one to wait for, blocks may go again.
+priv fn source_is_whole(mut index: Repo, source: str) needs { std.sys.Fs } fails { Error } {
+    atomic(mut index) { mut index =>
+        let _ = run(mut index, "UPDATE claim_sources SET ready = 1 WHERE source_id = ?1", [txt(source)])?
+        script(mut index, "UPDATE claim_state SET deletion_ready = 1 WHERE rebuild_required = 0 AND NOT EXISTS(SELECT 1 FROM claim_sources WHERE ready = 0)")?
+    }?
+}
+
+priv fn source_is_unknown(mut index: Repo, source: str) needs { std.sys.Fs } fails { Error } {
+    atomic(mut index) { mut index =>
+        let _ = run(mut index, "UPDATE claim_sources SET ready = 0 WHERE source_id = ?1", [txt(source)])?
+        stop_freeing(mut index, false)?
+    }?
+}
+
+@derive(Copy, Eq, Show)
+priv enum Registered {
+    Whole
+    /// Its claims are not in yet.
+    New
+    /// Another repository has this id, or this repository has another id.
+    Taken
+}
+
+priv fn register(mut index: Repo, source: str, project: i64, path: str) -> Registered needs { std.sys.Fs } fails { Error } {
+    atomic(mut index) { mut index =>
+        let set = rows(mut index, "SELECT checkout_path, ready FROM claim_sources WHERE source_id = ?1", [txt(source)])?
+        if set.len() > 0 {
+            let was = text_at(set, 0, 0)?
+            let state = if int_at(set, 0, 1)? != 0 { Registered.Whole } else { Registered.New }
+            if was != path {
+                let still = try { std.sys.Fs.exists(was)? } catch { e => fail io(e) }
+                if still {
+                    stop_freeing(mut index, true)?
+                    return .Taken
+                }
+                // The repository was moved.
+                let _ = run(mut index, "UPDATE claim_sources SET checkout_path = ?1, repo_id = ?2 WHERE source_id = ?3", [txt(path), num(project), txt(source)])?
+            }
+            return state
+        }
+        stop_freeing(mut index, true)?
+        if number(mut index, "SELECT 1 FROM claim_sources WHERE checkout_path = ?1", [txt(path)])? is .Some(_) { return .Taken }
+        let _ = run(mut index, "INSERT INTO claim_sources(source_id, repo_id, checkout_path, ready) VALUES (?1, ?2, ?3, 0)", [txt(source), num(project), txt(path)])?
+        .New
+    }?
+}
+
+/// The number of a project in this store. All of its addresses have the same one.
+priv fn project_number(mut index: Repo, urls: Vec<str>) -> i64 needs { std.sys.Fs } fails { Error } {
+    atomic(mut index) { mut index =>
+        let id: Option<i64> = .None
+        for url in urls { if id is .None { id = number(mut index, "SELECT id FROM repos WHERE url = ?1", [txt(url)])? } }
+        let n = match id { .Some(n) => n, .None => number(mut index, "SELECT coalesce(max(id), 0) + 1 FROM repos", [])? ?? 1 }
+        for url in urls { let _ = run(mut index, "INSERT INTO repos(id, url) VALUES (?1, ?2) ON CONFLICT(url) DO UPDATE SET id = excluded.id", [num(n), txt(url)])? }
+        n
+    }?
+}

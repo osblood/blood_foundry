@@ -1,0 +1,39 @@
+/// What the domain `issues` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace foundry_server.issues
+
+pub layer IssuesApi.Live: IssuesApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, std.sys.Stdio } {
+    fn project_list() -> std.Vec<Project> fails { rpcbin.Fault } { 
+        let names: Vec<str> = try { foundry_server.names()? } catch { e => fail foundry_server.fault_of(e) }
+        foundry_server.issues.project_list([n.clone() for n in names if foundry_server.may_read(n)])
+    }
+    fn project_get(req: ProjectRef) -> Project fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.project_get(req.project)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn project_create(req: ProjectNew) -> Project fails { rpcbin.Fault } { 
+        // Without a foundry named, the project gets one of its own with its name.
+        let name: str = if req.foundry.trim().len() > 0 { req.foundry.trim().clone() } else { foundry_server.known_only("project_create")?; try { foundry_server.server.make_if_missing(req.name)? } catch { e => fail foundry_server.fault_of(e) } }
+        foundry_server.allow(name, .Write)?
+        try { foundry_server.issues.project_create(name, req)? } catch { e => fail foundry_server.fault_of(e) }
+    }
+    fn project_update(req: ProjectChange) -> Project fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.project_update(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn issue_list(req: IssueFilter) -> std.Vec<Issue> fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.issue_list(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn issue_get(req: ItemRef) -> Issue fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.issue_get(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn issue_create(req: IssueNew) -> Issue fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.issue_create(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn issue_update(req: IssueChange) -> Issue fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.issue_update(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn issue_delete(req: ItemRef) -> bool fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.issue_delete(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn comment_list(req: ItemRef) -> std.Vec<IssueComment> fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.comment_list(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn comment_create(req: CommentNew) -> IssueComment fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.comment_create(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn comment_delete(req: ItemRef) -> bool fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.comment_delete(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn milestone_list(req: ProjectRef) -> std.Vec<Milestone> fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.milestone_list(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn milestone_set(req: MilestoneSpec) -> Milestone fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.milestone_set(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn milestone_delete(req: ItemRef) -> bool fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.milestone_delete(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn board_list(req: ProjectRef) -> std.Vec<Board> fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.board_list(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn board_set(req: BoardSpec) -> Board fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.board_set(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn board_delete(req: ItemRef) -> bool fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.board_delete(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn label_list(req: ProjectRef) -> std.Vec<Label> fails { rpcbin.Fault } { guard(req.project, .Read)?; try { foundry_server.issues.label_list(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn label_set(req: LabelSpec) -> Label fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.label_set(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn label_delete(req: ItemRef) -> bool fails { rpcbin.Fault } { guard(req.project, .Write)?; try { foundry_server.issues.label_delete(req)? } catch { e => fail foundry_server.fault_of(e) } }
+}
+
+priv fn guard(project: str, right: foundry_server.Right) needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    let (name, _) = try { project_parts(project)? } catch { e => fail foundry_server.fault_of(e) }
+    foundry_server.allow(name, right)?
+}

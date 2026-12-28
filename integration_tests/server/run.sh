@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# The Blood server and the Blood client, with nothing of Rust in between but the real hero_router,
+# which says who is calling. The server runs as `test_blood_foundry` at its standard socket, with
+# its own data, and all of it is removed afterwards.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+name=test_blood_foundry
+dir=$HOME/hero/var/$name
+socket=${PATH_SOCKETS:-$HOME/hero/var/sockets}/local/$name/rpc_bin.sock
+cd "$root"
+blood build foundry_server.main -o target/foundry_server
+blood build foundry_client.main -o target/foundry_client
+blood build foundry_live_test.main -o target/foundry_live_test
+
+rm -rf "$dir"; mkdir -p "$dir/elsewhere"
+export FOUNDRY_STAGE_IDLE_MS=1000
+server=
+stop() { [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; server=; }; }
+trap 'stop; rm -rf "$dir" "$(dirname "$socket")"' EXIT
+start() {
+    target/foundry_server "$name" "$dir/repositories" "$dir/dedupestor" & server=$!
+    # A server that was killed leaves its socket, so the file says nothing: ask.
+    for _ in $(seq 100); do target/foundry_client "$name" list > /dev/null 2>&1 && return; sleep 0.05; done
+    echo "the server did not start" >&2; exit 1
+}
+start
+target/foundry_live_test "$name" "$dir" all
+stop
+[ ! -e "$socket" ] || { echo "a stopped server left its socket" >&2; exit 1; }
+start
+target/foundry_live_test "$name" "$dir" remains
+
+# By hand, and through a server that was killed.
+c() { target/foundry_client "$name" "$@"; }
+c create notes > /dev/null
+c put notes a.md hello > /dev/null
+kill -9 "$server"; wait "$server" 2>/dev/null || true
+start
+[ "$(c cat notes a.md)" = hello ] && [ "$(c ls notes | tail -1)" = "a.md  5" ] || { echo "the client reads something else" >&2; exit 1; }
+c delete notes > /dev/null
+echo "ok: the client by hand, and a server that was killed"
+echo "all good"

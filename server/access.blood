@@ -1,0 +1,135 @@
+/// Who may do what with a repository. The list is a file in the repository itself, so each change
+/// of it is a commit. This Hero and its admins may do everything; anyone else only what the list
+/// says, and a repository without a list is for this Hero alone.
+namespace foundry_server
+
+pub const USERS: str = ".foundry/users.toml"
+
+@derive(Copy, Eq, Show)
+pub enum Right { Read, Write, Admin }
+
+priv fn word(r: Right) -> str { match r { .Read => "Read", .Write => "Write", .Admin => "Admin" } }
+priv fn rank(r: Right) -> u64 { match r { .Read => 1, .Write => 2, .Admin => 3 } }
+
+@derive(std.Json, Eq, Show)
+pub struct User {
+    pub pubkey: str
+    pub name: Option<str> = .None
+    pub fingerprint: Option<str> = .None
+    pub certificate: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Users {
+    pub version: u64
+    pub listable: bool = false
+    pub public_read: bool = false
+    pub write_groups: Vec<str> = []
+    pub admin_groups: Vec<str> = []
+    pub admins: Vec<User> = []
+    pub writers: Vec<User> = []
+    pub readers: Vec<User> = []
+}
+
+/// `.None` when it cannot be read. Then nobody is let in by it.
+pub fn Users.parse(data: [u8]) -> Option<Users> {
+    let doc = match (try toml.parse_bytes(data)) { .Ok(d) => d, .Err(_) => return .None }
+    match (try std.json.decode<Users>(toml.encode_json(doc, false))) { .Ok(u) => if u.version == 1 { .Some(u) } else { .None }, .Err(_) => .None }
+}
+
+/// The file. All that is no table comes first: after a table it would belong to that.
+pub fn Users.text(u: Users) -> str {
+    let out: str = "version = 1\n"
+    if u.listable { out.push("listable = true\n") }
+    if u.public_read { out.push("public_read = true\n") }
+    if u.write_groups.len() > 0 { out.push("write_groups = ${word_list(u.write_groups)}\n") }
+    if u.admin_groups.len() > 0 { out.push("admin_groups = ${word_list(u.admin_groups)}\n") }
+    if u.admins.len() == 0 { out.push("admins = []\n") }
+    if u.writers.len() == 0 { out.push("writers = []\n") }
+    if u.readers.len() == 0 { out.push("readers = []\n") }
+    push_users(mut out, "admins", u.admins)
+    push_users(mut out, "writers", u.writers)
+    push_users(mut out, "readers", u.readers)
+    out
+}
+
+priv fn push_users(mut out: str, title: str, users: Vec<User>) {
+    for u in users {
+        out.push("\n[[$title]]\npubkey = ${toml.format_toml_string(u.pubkey)}\n")
+        if u.name is .Some(x) { out.push("name = ${toml.format_toml_string(x)}\n") }
+        if u.fingerprint is .Some(x) { out.push("fingerprint = ${toml.format_toml_string(x)}\n") }
+        if u.certificate is .Some(x) { out.push("certificate = ${toml.format_toml_string(x)}\n") }
+    }
+}
+
+pub fn word_list(words: Vec<str>) -> str { "[${std.text.join([toml.format_toml_string(w) for w in words], ", ")}]" }
+
+/// The strongest right that the list gives to one of these keys.
+pub fn Users.right_of(u: Users, keys: Vec<str>) -> Option<Right> {
+    let lists: Vec<(Right, Vec<User>)> = [(Right.Admin, u.admins.clone()), (Right.Write, u.writers.clone()), (Right.Read, u.readers.clone())]
+    for (right, users) in lists {
+        for x in users { if keys.contains(x.pubkey.lower()) { return .Some(right) } }
+    }
+    if u.public_read { .Some(.Read) } else { .None }
+}
+
+/// What the file of a repository says. `configured` is false when there is no file.
+pub struct Listed { pub configured: bool, pub users: Users }
+
+/// Fails `.Damaged` when there is a file that cannot be read.
+pub fn users_of(name: str) -> Listed needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = reading(name)?
+    defer foundry.Repo.close(move r)
+    let tip: str = match (try r.tip("")) { .Ok(t) => t.clone(), .Err(.NotFound(_)) => return Listed { configured: false, users: Users { version: 1 } }, .Err(e) => fail e }
+    match (try r.read_at_most(tip, USERS, 1_048_576)) {
+        .Ok(data) => match Users.parse(data) { .Some(users) => Listed { configured: true, users }, .None => fail .Damaged("$USERS cannot be read, so nobody but this Hero is let in") },
+        .Err(.NotFound(_)) => Listed { configured: false, users: Users { version: 1 } },
+        .Err(e) => fail e,
+    }
+}
+
+/// This Hero itself, or one of its admins.
+pub fn is_admin() -> bool needs { rpcbin.Caller } { let who = rpcbin.Caller.who(); who.box || who.admin }
+
+pub fn admin_only(what: str) needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    if !is_admin() { fail forbidden("$what is for this Hero and its admins") }
+}
+
+/// Anyone the router knows may make a repository.
+pub fn known_only(what: str) needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if !is_admin() && (who.anonymous || caller_keys(who).len() == 0) { fail forbidden("$what needs a caller that is known") }
+}
+
+priv fn caller_keys(who: rpcbin.SessionInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    if who.anonymous { return out }
+    if who.router_key is .Some(k) && k.trim().len() > 0 { out.push(k.trim().lower()) }
+    if who.user_key is .Some(k) && k.trim().len() > 0 { out.push(k.trim().lower()) }
+    out
+}
+
+/// Lets the call go on, or fails. Who may not even read is told that there is no such repository.
+pub fn allow(name: str, right: Right) needs { House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    if is_admin() { return }
+    let hidden = "Repository '$name' not found"
+    let given: Option<Right> = match (try users_of(name)) {
+        .Ok(l) => if l.configured { l.users.right_of(caller_keys(rpcbin.Caller.who())) } else { .None },
+        .Err(.NotFound(_)) => fail not_found(hidden),
+        .Err(e) => fail fault_of(e),
+    }
+    match given {
+        .None => fail not_found(hidden),
+        .Some(g) => if rank(g) < rank(right) { fail forbidden("caller is not authorized for ${word(right)} operations on repository '$name'") },
+    }
+}
+
+/// To write. What is in `.foundry` says who may do what, so only an admin of the repository
+/// changes that.
+pub fn allow_paths(name: str, paths: Vec<str>) needs { House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    let inside = false
+    for p in paths { let path = std.text.trim_matches(p, "/"); if path == ".foundry" || path.starts_with(".foundry/") { inside = true } }
+    allow(name, if inside { .Admin } else { .Write })?
+}
+
+pub fn may_read(name: str) -> bool needs { House, rpcbin.Caller, std.sys.Fs, std.sys.Random } { (try allow(name, .Read)).is_ok() }

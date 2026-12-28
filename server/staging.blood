@@ -1,0 +1,131 @@
+/// Staged writes: `repo_stage`, `repo_flush`, and how the reads of trunk see what is staged.
+namespace foundry_server.repo
+
+fn stage_paths(req: StageInput) -> Vec<str> {
+    let out: Vec<str> = []
+    for (path, _) in req.writes.entries() { out.push(path.clone()) }
+    for (path, _) in req.writes_b64.entries() { out.push(path.clone()) }
+    for path in req.deletes { out.push(path.clone()) }
+    for path in req.absent { out.push(path.clone()) }
+    out
+}
+
+priv fn trunk_only(branch: str) fails { foundry.Error } {
+    if branch.trim().len() > 0 && branch != foundry.TRUNK { fail .Invalid("staged writes go to 'trunk' only; use repo_create_commit for branch '$branch'") }
+}
+
+fn stage(req: StageInput) -> StageResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+{
+    trunk_only(req.branch)?
+    for path in stage_paths(req) { check_client_path(path)? }
+    let put: Vec<foundry.File> = []
+    let large = false
+    for (path, text) in req.writes.entries() { put.push(foundry.File.text(path, text)) }
+    for (path, text) in req.writes_b64.entries() {
+        if req.writes.contains(path) { fail .Invalid("path '$path' is in both writes and writes_b64") }
+        put.push(foundry.File { path: path.clone(), data: try { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? } catch { _ => fail .Invalid("invalid base64 for '$path'") } })
+    }
+    for f in put { if f.data.len() > foundry.LARGE { large = true } }
+    let n = (put.len() + req.deletes.len()).to_u32()
+    let r = foundry_server.writing_only(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let s = foundry_server.staging_made(req.repo_name)?
+    defer foundry.Staging.close(move s)
+    let present = s.add(mut r, foundry.Batch { author: foundry_server.author(), put: move put, remove: req.deletes.clone(), absent: req.absent.clone() })?
+    let p = s.pending()?
+    // The content of a large file belongs in the store, and only a commit puts it there.
+    if large || p.files >= foundry_server.MAX_FILES || p.bytes >= foundry_server.MAX_BYTES {
+        let _ = s.flush(mut r, foundry_server.FLUSHED)?
+        p = s.pending()?
+    }
+    StageResult { staged: if present.len() > 0 { 0 } else { n }, pending_files: p.files.to_u32(), pending_bytes: p.bytes, present: present.clone() }
+}
+
+fn flush(req: FlushInput) -> FlushResult needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+    trunk_only(req.branch)?
+    let r = foundry_server.writing_only(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let message = req.message.trim().clone()
+    let (commit, n) = foundry_server.flushed(req.repo_name, mut r, if message.len() == 0 { foundry_server.FLUSHED } else { message })?
+    FlushResult { commit, files_changed: n.to_u32() }
+}
+
+priv fn pending(name: str) -> foundry.Pending needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let .Some(s) = foundry_server.staging_of(name)? else { return foundry.Pending {} }
+    defer foundry.Staging.close(move s)
+    s.pending()?
+}
+
+fn staged_seq(name: str) -> u64 needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } { pending(name)?.seq }
+
+fn staging_info(req: StagingInfoInput) -> StagingInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    trunk_only(req.branch)?
+    let p = pending(req.repo_name)?
+    StagingInfo {
+        pending_files: p.files.to_u32(), pending_bytes: p.bytes, oldest_ms: p.oldest.to_u64(), newest_ms: p.newest.to_u64(),
+        policy: StagePolicy { idle_ms: foundry_server.House.idle_ms().to_u64(), max_ms: foundry_server.MAX_AGE_MS.to_u64(), max_files: foundry_server.MAX_FILES.to_u32(), max_bytes: foundry_server.MAX_BYTES },
+    }
+}
+
+fn staged_paths(req: StagingInfoInput) -> StagedPaths needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    trunk_only(req.branch)?
+    let all = waiting(req.repo_name)?
+    let seq = staged_seq(req.repo_name)?
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry.Repo.close(move r)
+    let out = StagedPaths { staged_seq: seq, total: all.len(), truncated: all.len() > 1000, trunk_tip: tip_or_empty(mut r, "")? }
+    for w in all { if out.paths.len() < 1000 { out.paths.push(StagedPath { path: w.path.clone(), deleted: w.data is .None }) } }
+    out
+}
+
+priv fn waiting(name: str) -> Vec<foundry.Staged> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let .Some(s) = foundry_server.staging_of(name)? else { return [] }
+    defer foundry.Staging.close(move s)
+    s.files()?
+}
+
+priv fn is_trunk(branch: str) -> bool { branch.trim().len() == 0 || branch == foundry.TRUNK }
+
+/// The files that wait for a commit, when `branch` is the one they wait for.
+fn waiting_on(name: str, branch: str) -> Vec<foundry.Staged> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    if is_trunk(branch) { waiting(name)? } else { [] }
+}
+
+/// The content of one file as it is staged; `.None` when nothing is staged for it.
+fn staged_content(name: str, branch: str, path: str, max: u64) -> Option<Vec<u8>> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    if !is_trunk(branch) { return .None }
+    let .Some(s) = foundry_server.staging_of(name)? else { return .None }
+    defer foundry.Staging.close(move s)
+    let .Some(w) = s.file(path)? else { return .None }
+    let .Some(data) = w.data else { fail .NotFound("file $path") }
+    if data.len() > max { fail .TooLarge { max } }
+    .Some(data.clone())
+}
+
+/// The files of a commit with what is staged over them, by path.
+fn with_staged(files: Vec<foundry.FileInfo>, waiting: Vec<foundry.Staged>) -> Vec<foundry.FileInfo> {
+    let over: Set<str> = Set.new()
+    for w in waiting { let _ = over.insert(w.path.clone()) }
+    let out: Vec<foundry.FileInfo> = [f.clone() for f in files if !over.contains(f.path)]
+    for w in waiting {
+        if w.data is .Some(data) { out.push(foundry.FileInfo { path: w.path.clone(), hash: foundry.sha3_hex(data), mode: .None, size: .Some(data.len()) }) }
+    }
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// One folder out of a list of files that is sorted by path.
+fn folder_of(files: Vec<foundry.FileInfo>, start: str) -> foundry.Folder {
+    let out = foundry.Folder {}
+    let seen: Set<str> = Set.new()
+    for f in files {
+        if !f.path.starts_with(start) { continue }
+        let slash = std.bytes.find_byte(f.path, start.len(), f.path.len(), '/')
+        if slash == f.path.len() { out.files.push(f.clone()); continue }
+        let name = f.path[start.len()..slash].clone()
+        if seen.insert(name.clone()) { out.folders.push(move name) }
+    }
+    out.folders.sort()
+    out
+}

@@ -1,0 +1,15 @@
+/// hero_foundry's contract, answered by the `foundry` library. Also its client: the layers
+/// `RepoApi.Remote` and `ServerApi.Remote`.
+Package {
+    name: "foundry_server"
+    entry: "foundry_server.main"
+    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler]
+    // Its layers lead to libzstd, which is C. It names no C function itself.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "zstd", source: .Path { path: "../zstd" }, allow_ffi: true }
+        Dep { name: "foundry", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }
+        Dep { name: "rpcbin", source: .Path { path: "../vendor/rpcbin" } }
+        Dep { name: "toml", source: .Blood }
+    ]
+}

@@ -18,9 +18,17 @@ pub linear struct Repo {
     /// never stale: another commit has another hash.
     priv listed: str = ""
     priv entries: Vec<Entry> = []
+    /// Where the content of large files lies, and the id of this copy there: see `Repo.attach`.
+    priv store: Option<Store> = .None
+    priv source: str = ""
+    /// What was read of large files already: sizes by the hash of their list, and the blocks of
+    /// the commits that were looked at.
+    priv sizes: Map<str, Option<u64>> = Map.new()
+    priv scanned: Set<i64> = Set.new()
+    priv held: Set<str> = Set.new()
 }
 
-priv const BUSY: i64 = 5_000
+priv const BUSY: i64 = 30_000
 
 pub fn Repo.path(r: Repo) -> str { r.file.clone() }
 pub fn Repo.is_writable(r: Repo) -> bool { r.writable }
@@ -53,14 +61,20 @@ priv fn opened(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails { E
 }
 
 priv fn connected(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails { Error } {
-    let db = try {
-        if writable { bsqlite.Database.open_rw(path)? } else { bsqlite.Database.open(path)? }
-    } catch {
-        bsqlite.Error.InvalidHeader | bsqlite.Error.Truncated => fail .NotARepository(path.clone()),
-        e => fail .Db(e),
+    let p = patience()
+    loop {
+        match (try open_file(path, writable)) {
+            .Ok(db) => return Repo { db: move db, file: path.clone(), writable },
+            .Err(bsqlite.Error.InvalidHeader | bsqlite.Error.Truncated) => fail .NotARepository(path.clone()),
+            .Err(e) => if !waited(mut p, e) { fail .Db(e) },
+        }
     }
+}
+
+priv fn open_file(path: str, writable: bool) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = if writable { bsqlite.Database.open_rw(path)? } else { bsqlite.Database.open(path)? }
     db.set_busy_timeout(std.time.millis(BUSY))
-    Repo { db: move db, file: path.clone(), writable }
+    db
 }
 
 /// A commit that was told is on the disk: `FULL` waits for it.

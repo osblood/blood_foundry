@@ -1,0 +1,18 @@
+/// A session with a foundry server on this machine.
+namespace foundry_client
+
+/// Opens a session at the router for calls to `service`. The peer goes into the layers:
+/// `provide { foundry_server.repo.RepoApi.Remote(peer) } { ... }`.
+pub fn connect(service: str) -> rpcbin.Peer needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } { connect_as(service, false)? }
+
+/// With `anonymous`, as somebody the router does not know.
+pub fn connect_as(service: str, anonymous: bool) -> rpcbin.Peer needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let opened = provide { rpcbin.Sessions.Remote(rpcbin.router()) } {
+        rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: service.clone(), anonymous })?
+    }
+    rpcbin.Peer { service: service.clone(), path: rpcbin.socket_of(service), session: opened.rpc_session.bytes }
+}
+
+pub fn disconnect(peer: rpcbin.Peer) needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let _ = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() })? }
+}
