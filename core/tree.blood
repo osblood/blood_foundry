@@ -72,6 +72,25 @@ priv fn info_of(mut r: Repo, e: Entry) -> FileInfo needs { std.sys.Fs } fails { 
     FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: e.mode.clone(), size: match size { .Some(n) => .Some(std.num.max(n, 0).to_u64()), .None => .None } }
 }
 
+/// The same for many files of commit `commit`. Their sizes come with one question, and only what is
+/// not in its answer is asked for apart: a question for each file took most of the time.
+priv fn infos_of(mut r: Repo, commit: str, entries: Vec<Entry>) -> Vec<FileInfo> needs { std.sys.Fs } fails { Error } {
+    let sizes: Map<str, u64> = Map.new()
+    if entries.len() * 20 > r.entries.len() {
+        let rid = rid_of(mut r, commit)?
+        let set = rows(mut r, "SELECT b.uuid, b.size FROM mlink m JOIN blob b ON b.rid = m.fid WHERE m.mid = ?1", [num(rid)])?
+        for i in 0..set.len() { sizes.insert(text_at(set, i, 0)?, std.num.max(int_at(set, i, 1)?, 0).to_u64()) }
+    }
+    let out: Vec<FileInfo> = []
+    for e in entries {
+        match if e.large { Option<u64>.None } else { sizes.get_cloned(e.hash) } {
+            .Some(n) => out.push(FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: e.mode.clone(), size: .Some(n) }),
+            .None => out.push(info_of(mut r, e)?),
+        }
+    }
+    out
+}
+
 /// Path, hash and mode of every file of a commit, by path: no sizes, so one read.
 pub fn Repo.tree(mut r: Repo, commit: str) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
     list(mut r, commit)?
@@ -80,16 +99,14 @@ pub fn Repo.tree(mut r: Repo, commit: str) -> Vec<Entry> needs { std.sys.Fs } fa
 
 /// Every file of a commit, by path.
 pub fn Repo.files(mut r: Repo, commit: str) -> Vec<FileInfo> needs { std.sys.Fs } fails { Error } {
-    let out: Vec<FileInfo> = []
-    for e in r.tree(commit)? { out.push(info_of(mut r, e)?) }
-    out
+    let all = r.tree(commit)?
+    infos_of(mut r, commit, all)?
 }
 
 /// The files whose path fits `pattern`: see `matches`.
 pub fn Repo.find(mut r: Repo, commit: str, pattern: str) -> Vec<FileInfo> needs { std.sys.Fs } fails { Error } {
-    let out: Vec<FileInfo> = []
-    for e in r.tree(commit)? { if matches(pattern, e.path) { out.push(info_of(mut r, e)?) } }
-    out
+    let fit = [e.clone() for e in r.tree(commit)? if matches(pattern, e.path)]
+    infos_of(mut r, commit, fit)?
 }
 
 /// What is right inside a folder.
@@ -117,7 +134,7 @@ pub fn Repo.folder(mut r: Repo, commit: str, path: str) -> Folder needs { std.sy
         let name = at[start.len()..slash].clone()
         if out.folders.len() == 0 || out.folders[out.folders.len() - 1] != name { out.folders.push(move name) }
     }
-    for e in inside { out.files.push(info_of(mut r, e)?) }
+    out.files = infos_of(mut r, commit, inside)?
     out.folders.sort_by() { a, b => std.text.cmp(a, b) }
     out
 }

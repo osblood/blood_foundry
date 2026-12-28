@@ -20,3 +20,40 @@ test "many files, and many commits on them" {
         std.sys.Stdio.eprintln("first commit ${(t1 - t0) / 1_000_000} ms, each next ${(t2 - t1) / 20_000_000} ms, 1000 stats ${(t3 - t2) / 1_000_000} ms")
     }
 }
+
+test "with several writers at once the log beside the file does not keep growing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd } {
+        let dir = "${std.sys.Env.var("HOME") ?? ""}/hero/var/test_foundry_log"
+        let _ = try std.sys.Fs.remove_tree(dir)
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let path = "$dir/db.foundry"
+        let r = Repo.create(path, .None)?
+        // This one stays open: closing the last one would empty the log in any case.
+        defer Repo.close(move r)
+        let longest: u64 = scope {
+            let all = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+            for i in 0..4u64 { all.push_linear(fork { log_after_writes(path, i) }) }
+            let out: u64 = 0
+            for t in move all { out = std.num.max(out, std.tasks.Task.join_ok(move t)) }
+            out
+        }
+        assert longest > 0 && longest < 40_000_000
+        assert r.log(.None, 1000)?.len() == 60
+    }
+}
+
+/// Fifteen commits of 2 MB that do not pack: 120 MB for all four. The longest log that a writer
+/// saw; `std.u64.MAX` when a commit failed.
+priv fn log_after_writes(path: str, who: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } {
+    let longest: u64 = 0
+    try {
+        for n in 0..15u64 {
+            let r = Repo.open_rw(path)?
+            defer Repo.close(move r)
+            let _ = r.change(Change { author: "w$who", message: "$n", put: [File { path: "w/$who", data: noise(2_000_000, who * 100 + n) }] })?
+            if (try std.sys.Fs.stat("$path-wal")) is .Ok(s) { longest = std.num.max(longest, s.len) }
+        }
+        longest
+    } catch { e => { dbg("$e"); std.u64.MAX } }
+}

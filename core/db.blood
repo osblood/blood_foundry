@@ -85,6 +85,14 @@ priv fn bytes_at(set: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
 @inline
 priv fn atomic<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
     if !r.writable { fail .ReadOnly }
+    // Writers in Blood stand in line here. SQLite's own lock has no line: who asks again at the
+    // right moment gets it, and one that waits can wait for ever. It also keeps the log beside
+    // the file short: SQLite starts that again only when no other commit is under way. Without
+    // the line it grew to its limit of 1 GiB, and then no commit was taken any more. Rust does not
+    // know this line, and does not need to: SQLite's lock still decides.
+    let turn = try { std.sys.Fs.open("${r.file}.turn", .ReadWriteCreate)? } catch { e => fail io(e) }
+    defer { std.sys.Fs.close(move turn) ?? () }
+    try { std.sys.Fs.lock(turn, .Exclusive)? } catch { e => fail io(e) }
     script(mut r, "BEGIN IMMEDIATE")?
     let landed = false
     defer {

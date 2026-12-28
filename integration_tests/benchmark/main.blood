@@ -1,0 +1,76 @@
+namespace foundry_bench
+
+priv const REPO: str = "test_bench"
+priv const AT_ONCE: u64 = 4
+
+/// Text that packs about as well as prose or code, and is another one for each seed.
+priv fn text(len: u64, seed: u64) -> str {
+    let words = ["the", "repository", "holds", "every", "version", "of", "a", "file", "return", "let", "match", "branch", "=", "{", "}", "commit"]
+    let out: Vec<u8> = []
+    let x = (seed * 2_654_435_761 + 12_345) % 2_147_483_648
+    while out.len() < len {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        out.push_bytes(std.bytes.of_str(words[(x / 65_536) % 16]))
+        out.push(if x % 11 == 0 { '\n' } else { ' ' })
+        if x % 5 == 0 { out.push_bytes(std.bytes.of_str("$x")) }
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// What one of several clients does. "" when all went well.
+priv fn work(peer: rpcbin.Peer, what: str, who: u64, times: u64) -> str needs { std.sys.Net } {
+    provide { foundry_server.repo.RepoApi.Remote(peer) } {
+        try {
+            for n in 0..times {
+                match what {
+                    "commits" => { let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: REPO, path: "w$who/${n % 20}.md", content: text(4_000, who * 1000 + n), encoding: .Utf8 })? },
+                    "reads" => { let f = foundry_server.repo.RepoApi.repo_read_file(foundry_server.repo.ReadFileInput { repo_name: REPO, path: "bulk/${(n * 7 + who) % 40}/${n % 50}.md" })?; if (f.content ?? "").len() < 4_000 { return "short" } },
+                    "lists" => { let l = foundry_server.repo.RepoApi.repo_list_files(foundry_server.repo.ListFilesInput { repo_name: REPO, directory: "bulk/${n % 40}" })?; if l.len() != 50 { return "listed ${l.len()}" } },
+                    "history" => { let l = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 50 })?; if l.len() < 50 { return "log ${l.len()}" } },
+                    "large" => { let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: REPO, path: "large/$who", content: text(4_000_000, who * 100 + n), encoding: .Utf8 })? },
+                    _ => { let f = foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: "large/$who" })?; if f.size < 4_000_000 { return "short" } },
+                }
+            }
+            ""
+        } catch { f => "$what: ${f.code} ${f.text}" }
+    }
+}
+
+priv fn bulk(peer: rpcbin.Peer) needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { foundry_server.repo.RepoApi.Remote(peer) } {
+        for part in 0..4u64 {
+            let files: Map<str, str> = Map.new()
+            for d in 0..10u64 { for f in 0..50u64 { let _ = files.insert("bulk/${part * 10 + d}/$f.md", text(4_000, part * 1000 + d * 50 + f)) } }
+            let _ = foundry_server.repo.RepoApi.repo_create_commit(foundry_server.repo.CommitInput { repo_name: REPO, message: "bulk $part", files: move files })?
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 4 { std.sys.Stdio.eprintln("foundry_bench SERVICE SOCKET-SUFFIX PHASE TIMES: see run.sh"); return 2 }
+        try {
+            let near = foundry_client.connect(args[0])?
+            defer { foundry_client.disconnect(near) ?? () }
+            let peer = rpcbin.Peer { path: "${near.path}${args[1]}", ..near.clone() }
+            let times = std.num.parse_u64(args[3]) ?? 0
+            let what = args[2].clone()
+            let start = std.sys.Clock.now()
+            let bad = match what {
+                "create" => { provide { foundry_server.server.ServerApi.Remote(peer) } { let _ = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: REPO })? }; "" },
+                "bulk" => { bulk(peer)?; "" },
+                _ => scope {
+                    let all = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+                    for i in 0..AT_ONCE { all.push_linear(fork { work(peer, what, i, times) }) }
+                    let said: str = ""
+                    for t in move all { said.push(std.tasks.Task.join_ok(move t)) }
+                    said
+                },
+            }
+            if bad.len() > 0 { std.sys.Stdio.eprintln(bad); return 1 }
+            std.sys.Stdio.write_out("${(std.sys.Clock.now() - start) / 1_000_000}\n") ?? ()
+            0
+        } catch { f => { std.sys.Stdio.eprintln("${f.code} ${f.text}"); 1 } }
+    }
+}

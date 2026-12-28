@@ -69,6 +69,12 @@ priv fn files() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wron
     holds(back.content == std.enc.base64_str(raw, .Standard) && back.size == raw.len(), "the bytes of a large file")?
     holds(back.sha256 == std.enc.hex_str(std.crypto.sha256(raw)), "its sum")?
     let c = foundry_server.repo.RepoApi.repo_read_file(foundry_server.repo.ReadFileInput { repo_name: REPO, path: "big.bin" })?
+    // On this machine a call may be 64 MB, not the 2 MB of a call over the network.
+    let long = std.text.repeat("0123456789abcde\n", 200_000)
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("long.txt", long))?
+    let whole = foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: "long.txt" })?
+    holds(whole.size == long.len() && whole.sha256 == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(long))), "a file of 3 MB in one call")?
+    let _ = foundry_server.repo.RepoApi.repo_delete_file(foundry_server.repo.RepoPathOpInput { repo_name: REPO, path: "long.txt" })?
     holds(c.content is .None && c.encoding is .Binary, "a large file is no text")?
     // Move, copy, folders.
     let pair = foundry_server.repo.RepoPathPairOpInput { repo_name: REPO, source: "docs/a.md", destination: "docs/b.md", if_absent: .Some(true) }

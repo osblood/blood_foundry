@@ -23,6 +23,7 @@ priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys
 }
 
 pub fn main() -> u8 {
+    provide { Allocator } { few_pools() }
     provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd } {
         let args = std.os.args()
         if args.contains("ids") {

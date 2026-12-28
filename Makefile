@@ -9,7 +9,7 @@ SOCKET  := $(or $(PATH_SOCKETS),$(HOME)/hero/var/sockets)/local/$(NAME)/rpc_bin.
 LINES   ?= 100
 
 .DEFAULT_GOAL := help
-.PHONY: help build install check lint test test-integration test-compat test-compat-big test-all run start stop restart status logs push
+.PHONY: help build install check lint test test-integration test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
@@ -46,6 +46,10 @@ test-compat-big: ## The same with very large files (slow)
 
 test-all: check lint test test-integration test-compat ## All but the slow one
 
+bench: build ## Time, CPU and memory of this server; RUST=<hero_foundry> measures that beside it
+	blood build foundry_bench.main -o target/foundry_bench
+	integration_tests/benchmark/run.sh blood=blood:target/foundry_server $(if $(RUST),rust=rust:$(RUST))
+
 ##@ Run
 run: install ## Build, install and restart it
 	@hero_proc -q service stop $(NAME) 2>/dev/null || true
@@ -70,6 +74,9 @@ logs: ## The last LINES lines
 	@hero_proc service logs $(NAME) -n $(LINES)
 
 ##@ Repo
+clean: ## Remove what was built in target/. Repositories and the running server stay
+	rm -rf target
+
 push: ## Commit all and push this branch: make push M='why'
 	@[ -n "$(M)" ] || { echo "say why: make push M='...'"; exit 1; }
 	lab repo push -m "$(M)"

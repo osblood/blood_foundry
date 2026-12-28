@@ -4,8 +4,6 @@ namespace foundry_server.repo
 /// A text is read up to here, and any file as base64 up to the other: as in the Rust server.
 priv const MAX_TEXT: u64 = 1_048_576
 priv const MAX_FILE: u64 = 26_214_400
-/// How far back is looked for when a file last changed. Older than that, it has no time.
-priv const MAX_BACK: u64 = 200
 
 /// The names of the files, for the calls that make them.
 priv fn entry_of(f: foundry.FileInfo, times: Map<str, u64>) -> FileEntry {
@@ -28,23 +26,6 @@ priv fn mode_of(mode: Option<str>) -> u32 {
         let c = text.byte(i)
         if c < '0' || c > '7' || i > 9 { return 0 }
         out = out * 8 + (c - '0').to_u32()
-    }
-    out
-}
-
-/// When each of `paths` last changed, back from `tip` along first parents.
-priv fn change_times(mut r: foundry.Repo, tip: str, paths: Set<str>) -> Map<str, u64> needs { std.sys.Fs } fails { foundry.Error } {
-    let out: Map<str, u64> = Map.new()
-    let left = paths.clone()
-    let at = tip.clone()
-    for _ in 0..MAX_BACK {
-        if left.len() == 0 { break }
-        let (paths_changed, commit) = changed_in(mut r, at)?
-        for path in paths_changed {
-            if left.remove(path) && foundry_server.seconds_of(commit) is .Some(t) { let _ = out.insert(path.clone(), t) }
-        }
-        if commit.parents.len() == 0 { break }
-        at = commit.parents[0].clone()
     }
     out
 }
@@ -73,9 +54,7 @@ priv fn told(mut r: foundry.Repo, commit: str, folder: foundry.Folder, start: st
     }
     let times: Map<str, u64> = Map.new()
     if dated && commit.len() > 0 {
-        let paths: Set<str> = Set.new()
-        for f in folder.files { let _ = paths.insert(f.path.clone()) }
-        times = change_times(mut r, commit, paths)?
+        times = r.changed_at(commit, [f.path.clone() for f in folder.files])?
     }
     for f in folder.files { out.push(entry_of(f, times)) }
     out

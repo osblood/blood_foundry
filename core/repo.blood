@@ -72,7 +72,7 @@ priv fn connected(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails 
 }
 
 priv fn open_file(path: str, writable: bool) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = if writable { bsqlite.Database.open_rw(path)? } else { bsqlite.Database.open(path)? }
+    let db = if writable { bsqlite.Database.open_rw_trusted(path)? } else { bsqlite.Database.open(path)? }
     db.set_busy_timeout(std.time.millis(BUSY))
     db
 }

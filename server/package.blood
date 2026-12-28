@@ -4,8 +4,8 @@ Package {
     name: "foundry_server"
     entry: "foundry_server.main"
     caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler]
-    // Its layers lead to libzstd, which is C. It names no C function itself.
-    ffi: Ffi { symbols: [] }
+    // Its layers lead to libzstd, which is C. Itself it names one C function: see memory.blood.
+    ffi: Ffi { symbols: ["mallopt"] }
     deps: [
         Dep { name: "zstd", source: .Path { path: "../zstd" }, allow_ffi: true }
         Dep { name: "foundry", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }

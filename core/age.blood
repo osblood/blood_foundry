@@ -1,0 +1,48 @@
+/// When a file last changed. It comes from the index of files, and no old commit is read for it.
+/// The same rules as in Rust: a date is never guessed, so a file has none when the search went
+/// too far back or took too long, or when the index of a commit on the way is not whole.
+namespace foundry
+
+/// How many commits are looked back through, and for how long.
+priv const AGE_COMMITS: u64 = 1000
+priv const AGE_TIME: u64 = 250_000_000
+
+/// Seconds since 1970 of the last change of each of `paths` in `commit`, back along first parents.
+/// Another mode is no change.
+pub fn Repo.changed_at(mut r: Repo, commit: str, paths: Vec<str>) -> Map<str, u64> needs { std.sys.Fs } fails { Error } {
+    let out: Map<str, u64> = Map.new()
+    if paths.len() == 0 { return out }
+    let until = std.perf.now_ns() + AGE_TIME
+    let chain: Vec<i64> = [rid_of(mut r, commit)?]
+    let cut = false
+    while number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1 LIMIT 1", [num(chain[chain.len() - 1])])? is .Some(p) {
+        if chain.len() == AGE_COMMITS { cut = true; break }
+        chain.push(p)
+    }
+    let place: Map<i64, u64> = Map.new()
+    for i in 0..chain.len() { place.insert(chain[i], i) }
+    let doubtful = chain.len()
+    let marked = rows(mut r, "SELECT mid FROM mlink_incomplete", [])?
+    for i in 0..marked.len() { if place.get_cloned(int_at(marked, i, 0)?) is .Some(at) { doubtful = std.num.min(doubtful, at) } }
+
+    for path in paths {
+        if std.perf.now_ns() >= until { break }
+        // A large file is there under the name of its list. A file that grew has had both names.
+        let set = rows(mut r, "SELECT m.mid, m.fnid, m.fid FROM filename f JOIN mlink m ON m.fnid = f.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt("$path$LARGE_SUFFIX")])?
+        let had: Map<u64, (i64, i64)> = Map.new()
+        for i in 0..set.len() {
+            if place.get_cloned(int_at(set, i, 0)?) is .Some(at) { had.insert(at, (int_at(set, i, 1)?, int_at(set, i, 2)?)) }
+        }
+        let .Some(now) = had.get_cloned(0) else { continue }
+        let same: u64 = 1
+        while same < chain.len() && had.get_cloned(same) == .Some(now) { same += 1 }
+        // The commit in which it was different is part of the proof.
+        if doubtful <= std.num.min(same, chain.len() - 1) || (same == chain.len() && cut) { continue }
+        let when = rows(mut r, "SELECT mtime FROM event WHERE objid = ?1", [num(chain[same - 1])])?
+        if when.len() > 0 {
+            let seconds = julian_seconds(real_at(when, 0, 0)?)
+            if seconds > 0 { out.insert(path.clone(), seconds.to_u64()) }
+        }
+    }
+    out
+}
