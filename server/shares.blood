@@ -1,0 +1,306 @@
+/// Sharing a repository with a person. A grant names the person; each Hero that the router knows as
+/// theirs may then join. Joining lets it read; whether it may also write is in the list of users.
+namespace foundry_server.repo
+
+priv const PERSON_MS: i64 = 8000
+priv const NOT_BOUND: str = "this Hero is not bound to a person yet"
+priv const NOT_SHARED: str = "no repository with this project code is shared with you"
+/// What stands beside a door in the router's list.
+priv const DOOR_NOTE: str = "blood_foundry: a Hero a folder is shared with"
+
+priv fn failed(text: str) -> rpcbin.Fault { foundry_server.refused(text) }
+
+priv fn key_of(raw: str, what: str) -> str fails { rpcbin.Fault } {
+    let k = key_in(raw)
+    if k.len() == 0 { fail foundry_server.bad_input("$what must be 64 hex characters") }
+    k
+}
+
+/// The key of a person in upper case, or "" when it is none.
+fn person_in(raw: str) -> str { let k = raw.trim().lower(); if k.len() == 40 && foundry_server.is_hex(k) { k.upper() } else { "" } }
+
+/// The topic on which a foundry hears others. Each has its own, so this one never takes a message
+/// that is for another foundry on the same Hero.
+pub fn topic_of(fingerprint: str) -> str { "foundry.sync.${fingerprint[0..std.num.min(16, fingerprint.len())]}" }
+
+// What a share changes in what this Hero decided. Nothing here asks anyone.
+
+priv fn is_live(g: foundry_server.Grant) -> bool { g.revoked_at is .None }
+
+/// The place of the live grant of a person.
+fn live_grant(p: foundry_server.Policy, person: str) -> Option<u64> {
+    for i in 0..p.grants.len() { if is_live(p.grants[i]) && p.grants[i].person == person { return .Some(i) } }
+    .None
+}
+
+/// One that was ended starts again without its Heroes: they left when it ended.
+fn give_grant(mut p: foundry_server.Policy, person: str, hero: str, now: str) {
+    for i in 0..p.grants.len() {
+        if p.grants[i].person != person { continue }
+        if !is_live(p.grants[i]) { p.grants[i].revoked_at = .None; p.grants[i].heroes = []; p.grants[i].granted_at = now.clone() }
+        p.grants[i].invited = hero.clone()
+        return
+    }
+    p.grants.push(foundry_server.Grant { person: person.clone(), invited: hero.clone(), granted_at: now.clone() })
+}
+
+/// Takes these out of who may sync, but not one that another live grant lets in.
+fn shut_out(mut p: foundry_server.Policy, gone: Vec<str>) {
+    let kept: Vec<str> = []
+    for g in p.grants { if is_live(g) { for h in g.heroes { kept.push(h.fingerprint.clone()) } } }
+    let .Some(keys) = p.sync_keys.clone() else { return }
+    keys.allow.retain() { k => !gone.contains(k) || kept.contains(k) }
+    if keys.write is .Some(w) { let write = w.clone(); write.retain() { k => !gone.contains(k) || kept.contains(k) }; keys.write = .Some(write) }
+    p.sync_keys = .Some(keys)
+}
+
+fn end_grant(mut p: foundry_server.Policy, person: str, now: str) -> bool {
+    let .Some(i) = live_grant(p, person) else { return false }
+    p.grants[i].revoked_at = .Some(now.clone())
+    shut_out(mut p, [h.fingerprint.clone() for h in p.grants[i].heroes if h.added])
+    true
+}
+
+@derive(Copy, Eq, Show)
+enum Joining { NoGrant, Taken, Joined }
+
+/// Lets a Hero of the person in, to read. Its fingerprint must be its own: whoever could name that of
+/// a Hero that writes would have the rights of that one. `targets`: where the repository goes.
+fn join_grant(mut p: foundry_server.Policy, person: str, hero: str, mark: str, targets: Vec<str>, now: str) -> Joining {
+    let .Some(at) = live_grant(p, person) else { return .NoGrant }
+    let before: Option<foundry_server.GrantHero> = .None
+    for h in p.grants[at].heroes { if h.router_key == hero { before = .Some(h.clone()) } }
+    let again = match before { .Some(b) => b.fingerprint == mark, .None => false }
+    let keys = p.sync_keys.clone() ?? foundry_server.SyncKeys { write: .Some([]) }
+    let listed = keys.allow.contains(mark)
+    let writes = match keys.write { .Some(w) => w.contains(mark), .None => false }
+    if ((listed || writes) && !again) || targets.contains(mark) || p.sync_peers.any({ x => x.fingerprint == mark }) { return .Taken }
+    for i in 0..p.grants.len() { for h in p.grants[i].heroes { if h.fingerprint == mark && !(i == at && h.router_key == hero) { return .Taken } } }
+    let added = true
+    if listed { added = match before { .Some(b) => b.added, .None => false } } else {
+        // A list without its own part for writing lets all of them write. The new one must not be one of them.
+        if keys.write is .None { keys.write = .Some(keys.allow.clone()) }
+        keys.allow.push(mark.clone())
+    }
+    p.sync_keys = .Some(keys)
+    p.grants[at].heroes.retain() { h => h.router_key != hero }
+    p.grants[at].heroes.push(foundry_server.GrantHero { router_key: hero.clone(), fingerprint: mark.clone(), joined_at: now.clone(), added })
+    if before is .Some(b) && !again && b.added { shut_out(mut p, [b.fingerprint.clone()]) }
+    .Joined
+}
+
+/// Forgets the other Hero of the same person. Both copies stay.
+fn stop_with(mut p: foundry_server.Policy, hero: str) -> bool {
+    let gone = [r.fingerprint.clone() for r in p.sync_peers if r.mycelium_pubkey == hero]
+    if gone.len() == 0 { return false }
+    p.sync_peers.retain() { r => r.mycelium_pubkey != hero }
+    shut_out(mut p, gone)
+    true
+}
+
+/// What to keep at the router so that `hero` may use these, or `.None` when it may already.
+fn door(all: Vec<foundry_server.others.AccessGrant>, hero: str, rules: Vec<foundry_server.others.AccessRule>) -> Option<foundry_server.others.AccessGrant> {
+    let found: Option<foundry_server.others.AccessGrant> = .None
+    for g in all { if g.subject.lower() == hero { found = .Some(g.clone()); break } }
+    if found is .Some(g) && g.admin { return .None }
+    let grant = found.clone() ?? foundry_server.others.AccessGrant { subject: hero.clone(), note: .Some(DOOR_NOTE) }
+    let more = false
+    for r in rules {
+        if grant.access.any({ h => h.r#service.lower() == r.r#service && h.domain.lower() == r.domain && h.method == r.method }) { continue }
+        grant.access.push(r.clone())
+        more = true
+    }
+    if more { .Some(grant) } else { .None }
+}
+
+/// A Hero it is shared with may join, and send to the topic of this foundry. Nothing else.
+fn join_rules(own: str) -> Vec<foundry_server.others.AccessRule> {
+    [foundry_server.others.AccessRule { r#service: foundry_server.NAME, domain: "repo", method: "repo_share_join" }, reply_rule(own)]
+}
+
+fn reply_rule(own: str) -> foundry_server.others.AccessRule { foundry_server.others.AccessRule { r#service: "hero_router", domain: "messages", method: topic_of(own) } }
+
+// What the router is asked.
+
+priv fn late() -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32000, text: "hero_router did not answer within ${PERSON_MS / 1000}s" } }
+
+/// Whom a Hero acts for, or "" when the router does not know.
+priv fn person_of(hero: str) -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(PERSON_MS)) { asked_person(router, hero)? } } catch { std.tasks.Timeout => fail late(), _ => ? }
+}
+
+priv fn asked_person(router: rpcbin.Peer, hero: str) -> str needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.UsersApi.Remote(peer) } { person_in(foundry_server.others.UsersApi.user_of(hero)?.user_key ?? "") }
+}
+
+/// The people this Hero belongs to.
+priv fn owners() -> Vec<str> needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(PERSON_MS)) { asked_owners(router)? } } catch { std.tasks.Timeout => fail late(), _ => ? }
+}
+
+priv fn asked_owners(router: rpcbin.Peer) -> Vec<str> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.UsersApi.Remote(peer) } {
+        [person_in(v.user.user_key) for v in foundry_server.others.UsersApi.user_view_list()? if v.user.admin && person_in(v.user.user_key).len() > 0]
+    }
+}
+
+priv fn open_door(hero: str, rules: Vec<foundry_server.others.AccessRule>) needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(PERSON_MS)) { opened(router, hero, rules)? } } catch { std.tasks.Timeout => fail late(), _ => ? }
+}
+
+priv fn opened(router: rpcbin.Peer, hero: str, rules: Vec<foundry_server.others.AccessRule>) needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer) } {
+        if door(foundry_server.others.RemotingApi.access_grant_list_full()?, hero, rules) is .Some(g) { let _ = foundry_server.others.RemotingApi.access_grant_set(g)? }
+    }
+}
+
+// The methods.
+
+priv fn now_text() -> str needs { std.sys.Clock } { "${foundry.time_text(foundry_server.now_ms())[0..19]}Z" }
+
+priv fn told_grant(g: foundry_server.Grant, l: foundry_server.Listed) -> ShareGrant {
+    ShareGrant {
+        person: g.person.clone(), invited_router_key: g.invited.clone(), granted_at: g.granted_at.clone(), revoked_at: g.revoked_at.clone() ?? "",
+        heroes: [ShareGrantHero { router_key: h.router_key.clone(), foundry_fingerprint: h.fingerprint.clone(), joined_at: h.joined_at.clone() } for h in g.heroes],
+        can_edit: l.configured && match l.users.right_of([g.person.lower()]) { .Some(.Write) | .Some(.Admin) => true, _ => false },
+    }
+}
+
+fn share_grant(req: ShareGrantInput) -> RepoShareInvite
+    needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error, rpcbin.Fault }
+{
+    let file = foundry_server.file_of(req.repo_name)?
+    let hero = key_of(req.to_router_key, "to_router_key")?
+    let asked = req.to_person.clone() ?? ""
+    let named = person_in(asked)
+    if named.len() == 0 && asked.trim().len() > 0 { fail foundry_server.bad_input("to_person must be 40 hex characters (a person's key)") }
+    let routed = person_of(hero) catch { f => fail failed("cannot tell who $hero is: ${f.text}") }
+    if routed.len() > 0 && named.len() > 0 && routed != named { fail foundry_server.forbidden("that Hero acts for someone else than the person named, so the folder was not shared") }
+    let person = if routed.len() > 0 { routed } else { named }
+    if person.len() == 0 { fail failed(NOT_BOUND) }
+    let own = foundry.sync_fingerprint(foundry_server.House.root())?
+    let here = foundry_server.server.own_key() ?? ""
+    if here.len() != 64 { fail failed("this Hero's router key is not known (is hero_router up?), so the invite could not say where to join") }
+    let code = code_of(req.repo_name)?
+    let description = match (try get_settings(req.repo_name)) { .Ok(s) => s.description.clone(), .Err(_) => "" }
+    // Last, and before anything is kept: without it that Hero is turned away at the router.
+    open_door(hero, join_rules(own)) catch { f => fail failed("their Hero could not be let through this Hero's router, so the folder was not shared: ${f.text}") }
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    give_grant(mut p, person, hero, now_text())
+    foundry_server.set_policy_at(file, p)?
+    RepoShareInvite { repo_name: req.repo_name.clone(), project_code: code, owner_foundry_fingerprint: own, owner_router_key: here, to_person: person, description }
+}
+
+priv fn code_of(name: str) -> str needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    r.project_code()?
+}
+
+/// The repository of a project. One that cannot be read is not it.
+pub fn name_of_project(code: str) -> Option<str> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    for name in foundry_server.names()? { if (try code_of(name)) is .Ok(c) && c == code { return .Some(name.clone()) } }
+    .None
+}
+
+/// Asked by the Hero that joins, through the router, which says who that is. A project that is not
+/// here and one that is not shared get the same answer, so that nobody learns what is here.
+fn share_join(req: ShareJoinInput) -> RepoShareJoined
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error, rpcbin.Fault }
+{
+    let who = rpcbin.Caller.who()
+    if who.box || who.anonymous || who.router_key is .None { fail foundry_server.forbidden("repo_share_join is called by another Hero, through the router") }
+    let hero = key_of(who.router_key.clone() ?? "", "the calling Hero's router key")?
+    let person = person_in(who.user_key.clone() ?? "")
+    if person.len() == 0 { fail foundry_server.forbidden(NOT_BOUND) }
+    let mark = key_of(req.foundry_fingerprint, "foundry_fingerprint")?
+    let .Some(name) = name_of_project(req.project_code)? else { fail foundry_server.not_found(NOT_SHARED) }
+    let file = foundry_server.file_of(name)?
+    if live_grant(foundry_server.policy_at(file)?, person) is .None { fail foundry_server.not_found(NOT_SHARED) }
+    let targets = [t.foundry_fingerprint.clone() for t in all_targets(name)?]
+    targets.push(foundry.sync_fingerprint(foundry_server.House.root())?)
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    match join_grant(mut p, person, hero, mark, targets, now_text()) {
+        .NoGrant => fail foundry_server.not_found(NOT_SHARED),
+        .Taken => fail foundry_server.forbidden("this foundry fingerprint is already admitted to the repository another way, so it cannot join through a share"),
+        .Joined => foundry_server.set_policy_at(file, p)?,
+    }
+    RepoShareJoined { repo_name: name, project_code: req.project_code.clone(), person: .Some(person) }
+}
+
+fn share_revoke(req: ShareRevokeInput) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let file = foundry_server.file_of(req.repo_name)?
+    if req.person.trim().len() == 0 { fail .Invalid("person is required") }
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    if !end_grant(mut p, req.person.trim().upper(), now_text()) { return false }
+    foundry_server.set_policy_at(file, p)?
+    true
+}
+
+fn share_list(name: str) -> Vec<ShareGrant> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let l = match (try foundry_server.users_of(name)) {
+        .Ok(l) => foundry_server.Listed { configured: l.configured, users: l.users.clone() },
+        .Err(.Damaged(_)) => foundry_server.Listed { configured: false, users: foundry_server.Users { version: 1 } }, .Err(e) => fail e,
+    }
+    [told_grant(g, l) for g in foundry_server.policy_at(foundry_server.file_of(name)?)?.grants]
+}
+
+/// Who owns this Hero is always kept as an admin of the list: a list without them would shut their
+/// other Heroes out.
+fn share_set_edit(req: ShareEditInput) -> ShareGrant
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error, rpcbin.Fault }
+{
+    let file = foundry_server.file_of(req.repo_name)?
+    let person = person_in(req.person)
+    if person.len() == 0 { fail foundry_server.bad_input("person must be 40 hex characters (a person's key)") }
+    let owners: Vec<str> = owners() ?? []
+    if owners.len() == 0 { fail failed("this Hero cannot tell whose it is (no admin user known), so it gives no one edit rights: its owner could be locked out") }
+    if owners.contains(person) { fail foundry_server.bad_input("that person is this folder's owner, who can always edit it") }
+    let p = foundry_server.policy_at(file)?
+    let .Some(at) = live_grant(p, person) else { fail foundry_server.not_found("this folder is not shared with that person") }
+    let l = foundry_server.users_of(req.repo_name)?
+    let (users, other) = edited(l.users, owners, person, req.can_edit)
+    if other { let _ = commit_users(req.repo_name, users)? }
+    told_grant(p.grants[at], foundry_server.users_of(req.repo_name)?)
+}
+
+/// The list with the person in or out of the writers, and whether that is another list.
+fn edited(before: foundry_server.Users, owners: Vec<str>, person: str, edit: bool) -> (foundry_server.Users, bool) {
+    let users = before.clone()
+    let other = false
+    for o in owners {
+        if users.admins.any({ u => u.pubkey.upper() == o }) { continue }
+        users.admins.push(foundry_server.User { pubkey: o.clone() })
+        other = true
+    }
+    let listed = users.writers.any({ u => u.pubkey.upper() == person })
+    if edit && !listed { users.writers.push(foundry_server.User { pubkey: person.clone() }) }
+    if !edit && listed { users.writers.retain() { u => u.pubkey.upper() != person } }
+    (users, other || edit != listed)
+}
+
+fn stop_sync_with_hero(req: StopSyncWithHeroInput) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, rpcbin.Fault } {
+    let file = foundry_server.file_of(req.repo_name)?
+    let hero = key_of(req.router_key, "router_key")?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    if !stop_with(mut p, hero) { return false }
+    foundry_server.set_policy_at(file, p)?
+    true
+}

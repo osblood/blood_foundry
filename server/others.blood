@@ -132,6 +132,34 @@ pub shareable service RemotingApi {
     fn info_get() -> RouterInfo fails { rpcbin.Fault }
     fn remote_view_get(pubkey: str) -> RemoteView fails { rpcbin.Fault }
     fn remote_router_set(data: RemoteRouter) -> str fails { rpcbin.Fault }
+    fn access_grant_list_full() -> Vec<AccessGrant> fails { rpcbin.Fault }
+    fn access_grant_set(data: AccessGrant) -> str fails { rpcbin.Fault }
+}
+
+/// hero_router: the people it knows, and which Hero acts for whom.
+@derive(rpcbin.Wire)
+pub struct UserMine { pub router_key: Option<str> = .None, pub user_key: Option<str> = .None, pub connected: bool = false }
+
+@derive(rpcbin.Wire)
+pub struct UserDevice {
+    pub router_key: str, pub working_key: str, pub until: Option<rpcbin.Time> = .None, pub certificate: Option<str> = .None, pub guest: bool = false,
+}
+
+@derive(rpcbin.Wire)
+pub struct RouterUser {
+    pub user_key: str, pub name: Option<str> = .None, pub admin: bool = false, pub access: Vec<AccessRule> = [], pub expires_at: Option<rpcbin.Time> = .None,
+    pub note: Option<str> = .None, pub devices: Vec<UserDevice> = [], pub guests: bool = false,
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct UserView { pub user: RouterUser }
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "users")
+pub shareable service UsersApi {
+    fn user_of(router_key: str) -> UserMine fails { rpcbin.Fault }
+    fn user_view_list() -> Vec<UserView> fails { rpcbin.Fault }
 }
 
 /// The folder of all sockets, from the place of the router's.

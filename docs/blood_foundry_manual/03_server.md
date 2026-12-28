@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 102 of the 121 methods work. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 108 of the 121 methods work. The others answer that they are not written yet.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -30,6 +30,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
 | Other Heroes | who may sync a repository, where it goes, the foundries that are known by name |
+| Sharing | share a repository with a person, let their Heroes join, give edit rights, end it |
 | Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
 | Projects | projects, issues, comments, milestones, boards, labels |
 
@@ -37,12 +38,23 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 | Part | Methods |
 |---|---|
-| Sync with another Hero, sharing | 10 |
+| Sync with another Hero, joining what another Hero shares | 4 |
 | Web sync | 9 |
 
 **Groups are asked for.** `local:GROUP` is a group of contacts in hero_communicator, `HERO:CIRCLE` a circle in hero_aggregator on that Hero. An answer holds for a minute. A group that cannot be asked about lets nobody in. This was tested with made-up answers only: neither service runs on this Hero.
 
+**A share is with a person, not with a Hero.** Each Hero that hero_router knows as theirs may join, to read. Edit rights are in `.foundry/users.toml`, as for anyone else. To share, `blood_foundry` adds a rule at hero_router for the invited Hero: it may call `repo_share_join` here, and send to the message topic of this foundry alone, `foundry.sync.` and the start of its fingerprint. That rule stays when the share ends, but opens nothing then.
+
+| Not tried yet | Why |
+|---|---|
+| A real join | it has to come from another Hero |
+| Edit rights of a share | hero_router knows no admin user of this Hero, so it is refused |
+| What a Hero that joined does next | sync is not written yet |
+
 Other than in Rust:
+
+- **A share is for the `blood_foundry` of the other Hero.** A Rust foundry asks `hero_foundry` to let it in, and does not find this one.
+- **No notice** is given to the owner when a Hero joins.
 
 - **Staged files over 64 KiB** are committed at once.
 

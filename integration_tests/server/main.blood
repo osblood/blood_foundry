@@ -376,7 +376,10 @@ priv fn transfer(service: str) needs { foundry_server.repo.RepoApi, foundry_serv
 /// hero_router's row for a Hero, which a test takes away again.
 @derive(rpcbin.Api)
 @rpcbin.Api(domain: "remoting")
-pub shareable service RouterRows { fn remote_router_delete(sid: str) -> bool fails { rpcbin.Fault } }
+pub shareable service RouterRows {
+    fn remote_router_delete(sid: str) -> bool fails { rpcbin.Fault }
+    fn access_grant_delete(sid: str) -> bool fails { rpcbin.Fault }
+}
 
 /// Who may sync, where a repository goes, and the foundries on other Heroes.
 priv fn routes() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
@@ -419,6 +422,65 @@ priv fn forget_row(key: str) needs { std.sys.Net, std.sys.Env } fails { rpcbin.F
     defer foundry_server.others.leave(router, peer)
     provide { foundry_server.others.RemotingApi.Remote(peer), RouterRows.Remote(peer) } {
         if foundry_server.others.RemotingApi.remote_view_get(key)?.remote.sid is .Some(sid) { let _ = RouterRows.remote_router_delete(sid)? }
+    }
+}
+
+/// Sharing with a person, up to where their Hero would join: that has to come from another Hero.
+priv fn shares() needs { std.sys.Stdio, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
+    let hero = "e5".repeat(32)
+    let person = "AB".repeat(20)
+    let ask = foundry_server.repo.ShareGrantInput { repo_name: REPO, to_router_key: hero.clone(), to_person: .Some(person.lower()) }
+    refused(try foundry_server.repo.RepoApi.repo_share_grant(foundry_server.repo.ShareGrantInput { to_router_key: "x", ..ask.clone() }), -32602, "to_router_key must be 64 hex characters")?
+    refused(try foundry_server.repo.RepoApi.repo_share_grant(foundry_server.repo.ShareGrantInput { to_person: .Some("x"), ..ask.clone() }), -32602, "to_person must be 40 hex characters")?
+    refused(try foundry_server.repo.RepoApi.repo_share_grant(foundry_server.repo.ShareGrantInput { to_person: .None, ..ask.clone() }), -32000, "this Hero is not bound to a person yet")?
+    holds(foundry_server.repo.RepoApi.repo_share_list(REPO)?.len() == 0 && doors(hero, false)? == 0, "a share that was refused leaves nothing")?
+    defer { let _ = try doors(hero, true) }
+    let invite = foundry_server.repo.RepoApi.repo_share_grant(ask)?
+    let me = foundry_server.server.ServerApi.server_get_sync_identity()?
+    holds(invite.to_person == person && invite.owner_foundry_fingerprint == me.fingerprint && invite.owner_router_key == me.mycelium_pubkey, "an invite")?
+    holds(invite.project_code == foundry_server.repo.RepoApi.repo_get_info(REPO)?.code && invite.description == "für alle", "what is shared")?
+    holds(doors(hero, false)? == 2, "their Hero may join and sync, and nothing else")?
+    let _ = foundry_server.repo.RepoApi.repo_share_grant(ask)?
+    let list = foundry_server.repo.RepoApi.repo_share_list(REPO)?
+    holds(list.len() == 1 && list[0].person == person && list[0].revoked_at == "" && !list[0].can_edit && list[0].heroes.len() == 0 && doors(hero, false)? == 2, "sharing twice is one share")?
+    refused(try foundry_server.repo.RepoApi.repo_share_join(foundry_server.repo.ShareJoinInput { project_code: invite.project_code.clone(), foundry_fingerprint: hero.clone() }), -32001, "repo_share_join is called by another Hero")?
+    let edit = foundry_server.repo.ShareEditInput { repo_name: REPO, person: person.lower(), can_edit: true }
+    match (try foundry_server.repo.RepoApi.repo_share_set_edit(edit)) {
+        .Ok(g) => { holds(g.can_edit, "they may write")?; may_edit(edit)? },
+        // Without an owner that the router knows nobody is given rights.
+        .Err(f) => {
+            holds(f.text.starts_with("this Hero cannot tell whose it is") && !foundry_server.repo.RepoApi.repo_get_users(REPO)?.configured, "nobody may edit: ${f.text}")?
+            say("  not tried: edit rights of a share, the router knows no admin user of this Hero")
+        },
+    }
+    let end = foundry_server.repo.ShareRevokeInput { repo_name: REPO, person: person.lower() }
+    holds(foundry_server.repo.RepoApi.repo_share_revoke(end)? && !foundry_server.repo.RepoApi.repo_share_revoke(end)?, "the share ends once")?
+    holds(foundry_server.repo.RepoApi.repo_share_list(REPO)?[0].revoked_at.ends_with("Z"), "when it ended")?
+    let b = "b2".repeat(32)
+    holds(foundry_server.repo.RepoApi.repo_stop_sync_with_hero(foundry_server.repo.StopSyncWithHeroInput { repo_name: REPO, router_key: b.clone() })? && foundry_server.repo.RepoApi.repo_get_sync_peers(REPO)?.peers.len() == 0, "another Hero is forgotten")?
+}
+
+priv fn may_edit(edit: foundry_server.repo.ShareEditInput) needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    let person = edit.person.upper()
+    let users = foundry_server.repo.RepoApi.repo_get_users(REPO)?
+    holds(users.admins.len() > 0 && users.writers.any({ u => u.pubkey.upper() == person }), "the owner stays in the list")?
+    refused(try foundry_server.repo.RepoApi.repo_share_set_edit(foundry_server.repo.ShareEditInput { person: users.admins[0].pubkey.clone(), ..edit.clone() }), -32602, "that person is this folder's owner")?
+    refused(try foundry_server.repo.RepoApi.repo_share_set_edit(foundry_server.repo.ShareEditInput { person: "CD".repeat(20), ..edit.clone() }), -32002, "this folder is not shared with that person")?
+    holds(!foundry_server.repo.RepoApi.repo_share_set_edit(foundry_server.repo.ShareEditInput { can_edit: false, ..edit.clone() })?.can_edit, "they may only read again")?
+}
+
+/// How many rules the router has for a Hero. With `away` they are deleted.
+priv fn doors(hero: str, away: bool) -> u64 needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let router = rpcbin.router()
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer), RouterRows.Remote(peer) } {
+        for g in foundry_server.others.RemotingApi.access_grant_list_full()? {
+            if g.subject.lower() != hero { continue }
+            if away && g.sid is .Some(sid) { let _ = RouterRows.access_grant_delete(sid)? }
+            return g.access.len()
+        }
+        0
     }
 }
 
@@ -481,6 +543,7 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     transfer(service)?
     say("ok: a repository in one file")
     routes()?
+    shares()?
     say("ok: who syncs, and where to")
     strangers(service, peer)?
     say("ok: strangers")

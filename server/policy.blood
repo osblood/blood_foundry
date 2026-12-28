@@ -11,7 +11,19 @@ pub struct Policy {
     pub sync_keys: Option<SyncKeys> = .None
     /// Where this Hero sends it, when the repository does not say so itself.
     pub sync_peers: Vec<SyncRoute> = []
+    /// The people it is shared with, also those of before.
+    pub grants: Vec<Grant> = []
+    /// The foundry this copy was joined from, when somebody shared it with this Hero.
+    pub joined_from: Option<str> = .None
 }
+
+/// A repository is shared with a person, and each Hero of that person may join.
+@derive(std.Json)
+pub struct Grant { pub person: str, pub invited: str, pub granted_at: str, pub revoked_at: Option<str> = .None, pub heroes: Vec<GrantHero> = [] }
+
+/// `added` is true when the join let it in, so that the end of the share takes only that away.
+@derive(std.Json)
+pub struct GrantHero { pub router_key: str, pub fingerprint: str, pub joined_at: str, pub added: bool }
 
 @derive(std.Json)
 pub struct SyncKeys { pub allow: Vec<str> = [], pub write: Option<Vec<str>> = .None }

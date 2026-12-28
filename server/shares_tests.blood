@@ -1,0 +1,75 @@
+/// Who gets in through a share, and who goes out again.
+namespace foundry_server.repo
+
+priv const ADA: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+priv const BOB: str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+
+priv fn mark(c: str) -> str { c.repeat(64) }
+
+test "the router is asked what its schemas say" {
+    let users = foundry_server.others.UsersApi.Rpc.methods("hero_router")
+    assert id_in(users, "user_of") == "06ba8978d74b2602" && id_in(users, "user_view_list") == "91692fc3311d3638"
+    let doors = foundry_server.others.RemotingApi.Rpc.methods("hero_router")
+    assert id_in(doors, "access_grant_list_full") == "5f7a18b7708f055a" && id_in(doors, "access_grant_set") == "44f21041dd060564"
+}
+
+test "a Hero joins, joins again and leaves" {
+    let p = foundry_server.Policy {}
+    assert join_grant(mut p, ADA, mark("1"), mark("a"), [], "t1") == .NoGrant && p.sync_keys is .None
+    give_grant(mut p, ADA, mark("1"), "t1")
+    assert join_grant(mut p, BOB, mark("1"), mark("a"), [], "t1") == .NoGrant
+    assert join_grant(mut p, ADA, mark("1"), mark("a"), [], "t2") == .Joined
+    let k = p.sync_keys.clone() ?? foundry_server.SyncKeys {}
+    assert k.allow == [mark("a")] && k.write == .Some([])
+    // The same once more changes nothing but the time, and another fingerprint takes the place of the first.
+    assert join_grant(mut p, ADA, mark("1"), mark("a"), [], "t3") == .Joined && p.grants[0].heroes.len() == 1 && p.grants[0].heroes[0].added
+    assert join_grant(mut p, ADA, mark("1"), mark("b"), [], "t4") == .Joined && p.grants[0].heroes.len() == 1
+    assert (p.sync_keys.clone() ?? foundry_server.SyncKeys {}).allow == [mark("b")]
+    // A second Hero of the same person.
+    assert join_grant(mut p, ADA, mark("2"), mark("c"), [], "t5") == .Joined && p.grants[0].heroes.len() == 2
+    assert !end_grant(mut p, BOB, "t6") && end_grant(mut p, ADA, "t6") && !end_grant(mut p, ADA, "t7")
+    let k = p.sync_keys.clone() ?? foundry_server.SyncKeys {}
+    assert k.allow.len() == 0 && p.grants[0].revoked_at == .Some("t6") && p.grants[0].heroes.len() == 2
+    assert join_grant(mut p, ADA, mark("1"), mark("b"), [], "t8") == .NoGrant
+    give_grant(mut p, ADA, mark("3"), "t9")
+    assert p.grants.len() == 1 && p.grants[0].heroes.len() == 0 && p.grants[0].invited == mark("3") && p.grants[0].granted_at == "t9" && p.grants[0].revoked_at is .None
+}
+
+test "nobody joins with the fingerprint of another" {
+    let p = foundry_server.Policy { sync_keys: .Some(foundry_server.SyncKeys { allow: [mark("a")], write: .None }), sync_peers: [foundry_server.SyncRoute { fingerprint: mark("b"), mycelium_pubkey: mark("9") }] }
+    give_grant(mut p, ADA, mark("1"), "t")
+    give_grant(mut p, BOB, mark("2"), "t")
+    for taken in ["a", "b", "c"] { assert join_grant(mut p, ADA, mark("1"), mark(taken), [mark("c")], "t") == .Taken }
+    assert join_grant(mut p, ADA, mark("1"), mark("d"), [], "t") == .Joined
+    assert join_grant(mut p, BOB, mark("2"), mark("d"), [], "t") == .Taken && join_grant(mut p, ADA, mark("3"), mark("d"), [], "t") == .Taken
+    // Before, all in the list could write. That stays so for them, and is not so for the new one.
+    let k = p.sync_keys.clone() ?? foundry_server.SyncKeys {}
+    assert k.allow == [mark("a"), mark("d")] && k.write == .Some([mark("a")])
+    // The end of a share does not take away what was there before it.
+    assert end_grant(mut p, ADA, "t") && (p.sync_keys.clone() ?? foundry_server.SyncKeys {}).allow == [mark("a")]
+    // A fingerprint of a share that ended is still not free for someone else.
+    assert join_grant(mut p, BOB, mark("2"), mark("d"), [], "t") == .Taken
+    assert !stop_with(mut p, mark("8")) && stop_with(mut p, mark("9")) && p.sync_peers.len() == 0
+}
+
+test "what a door lets through" {
+    let own = mark("f")
+    let rules = join_rules(own)
+    let new = door([], mark("1"), rules) ?? foundry_server.others.AccessGrant {}
+    assert new.subject == mark("1") && !new.admin && ["${r.r#service}/${r.domain}/${r.method}" for r in new.access] == ["blood_foundry/repo/repo_share_join", "hero_router/messages/foundry.sync.ffffffffffffffff"]
+    let kept = foundry_server.others.AccessGrant { subject: mark("A").upper(), sid: .Some("7"), note: .Some("mine"), access: [reply_rule(own), foundry_server.others.AccessRule { r#service: "x", domain: "y", method: "z" }] }
+    let more = door([kept.clone()], mark("a"), rules) ?? foundry_server.others.AccessGrant {}
+    assert more.sid == .Some("7") && more.note == .Some("mine") && more.access.len() == 3
+    assert door([more], mark("a"), rules) is .None && door([foundry_server.others.AccessGrant { admin: true, ..kept }], mark("a"), rules) is .None
+}
+
+test "who may edit" {
+    let none = foundry_server.Users { version: 1 }
+    let (one, other) = edited(none, [ADA], BOB, true)
+    assert other && [u.pubkey.clone() for u in one.admins] == [ADA] && [u.pubkey.clone() for u in one.writers] == [BOB]
+    assert !edited(one, [ADA], BOB, true).1
+    let low = foundry_server.Users { admins: [foundry_server.User { pubkey: ADA.lower() }], writers: [foundry_server.User { pubkey: BOB.lower() }], ..none }
+    assert !edited(low, [ADA], BOB, true).1
+    let (gone, other) = edited(low, [ADA], BOB, false)
+    assert other && gone.writers.len() == 0 && gone.admins.len() == 1
+}

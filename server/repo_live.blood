@@ -53,13 +53,13 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std
     fn repo_set_sync_peers(req: SetSyncPeersInput) -> SyncPeersInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_sync_peers(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_get_replication_targets(repo_name: str) -> ReplicationTargetsInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_targets(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_set_replication_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_targets(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_share_grant(req: ShareGrantInput) -> RepoShareInvite fails { rpcbin.Fault } { rpcbin.not_made("repo_share_grant")? }
-    fn repo_share_join(req: ShareJoinInput) -> RepoShareJoined fails { rpcbin.Fault } { rpcbin.not_made("repo_share_join")? }
-    fn repo_share_revoke(req: ShareRevokeInput) -> bool fails { rpcbin.Fault } { rpcbin.not_made("repo_share_revoke")? }
-    fn repo_share_set_edit(req: ShareEditInput) -> ShareGrant fails { rpcbin.Fault } { rpcbin.not_made("repo_share_set_edit")? }
-    fn repo_share_list(repo_name: str) -> std.Vec<ShareGrant> fails { rpcbin.Fault } { rpcbin.not_made("repo_share_list")? }
+    fn repo_share_grant(req: ShareGrantInput) -> RepoShareInvite fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { share_grant(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
+    fn repo_share_join(req: ShareJoinInput) -> RepoShareJoined fails { rpcbin.Fault } { try { share_join(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
+    fn repo_share_revoke(req: ShareRevokeInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { share_revoke(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_share_set_edit(req: ShareEditInput) -> ShareGrant fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { share_set_edit(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
+    fn repo_share_list(repo_name: str) -> std.Vec<ShareGrant> fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { share_list(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_sync_with_hero(req: SyncWithHeroInput) -> SyncWithHero fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_with_hero")? }
-    fn repo_stop_sync_with_hero(req: StopSyncWithHeroInput) -> bool fails { rpcbin.Fault } { rpcbin.not_made("repo_stop_sync_with_hero")? }
+    fn repo_stop_sync_with_hero(req: StopSyncWithHeroInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { stop_sync_with_hero(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
     fn repo_trash_file(req: TrashInput) -> TrashResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { trash_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
     fn repo_trash_restore(req: RestoreInput) -> RestoreResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { trash_restore(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
     fn repo_trash_list(repo_name: str) -> TrashListing fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { trash_list(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }

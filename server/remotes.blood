@@ -136,7 +136,7 @@ priv fn hello(router: rpcbin.Peer, key: str) -> (PingResult, str, str) needs { s
 }
 
 /// The key of this Hero on the network of Heroes, or "" when the router does not say it soon.
-priv fn own_key() -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+pub fn own_key() -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
     let router = foundry_server.House.router()
     try { with_timeout(std.time.millis(OWN_KEY_MS)) { asked_key(router)? } } catch { std.tasks.Timeout => fail silent(OWN_KEY_MS), _ => ? }
 }

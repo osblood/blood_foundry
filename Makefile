@@ -42,8 +42,8 @@ gen-check: pack ## Fail when server/gen is not what services/ says (after `make 
 
 build: libs ## The server and the command line client, in target/
 	@mkdir -p target
-	blood build foundry_server.main -o target/foundry_server
-	blood build foundry_client.main -o target/foundry_client
+	$(BLOOD) build foundry_server.main -o target/foundry_server
+	$(BLOOD) build foundry_client.main -o target/foundry_client
 
 install: build ## Build and put both in ~/hero/bin
 	install -D target/foundry_server $(BIN)/$(NAME)
@@ -51,13 +51,13 @@ install: build ## Build and put both in ~/hero/bin
 
 ##@ Check and test
 check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
-	blood --all-errors check
+	$(BLOOD) --all-errors check
 
 lint: libs ## What the linter says of our own code
 	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "^(lib/|.*/gen/)" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
 
 test: libs ## Unit tests: they need no running service
-	blood test
+	$(BLOOD) test
 
 test-integration: libs ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
@@ -71,7 +71,7 @@ test-compat-big: libs ## The same with very large files (slow)
 test-all: check lint test test-integration test-compat ## All but the slow one
 
 bench: build ## Time, CPU and memory of this server; RUST=<hero_foundry> measures that beside it
-	blood build foundry_bench.main -o target/foundry_bench
+	$(BLOOD) build foundry_bench.main -o target/foundry_bench
 	integration_tests/benchmark/run.sh blood=blood:target/foundry_server $(if $(RUST),rust=rust:$(RUST))
 
 ##@ Run

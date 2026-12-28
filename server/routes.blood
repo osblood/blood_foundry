@@ -123,15 +123,23 @@ priv fn others_in(targets: Vec<ReplicationTarget>) -> Vec<ReplicationTarget> nee
     [t.clone() for t in targets if t.foundry_fingerprint != own]
 }
 
-/// The file decides when there is one, and what this Hero noted for itself only without it.
-fn get_targets(name: str) -> ReplicationTargetsInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+priv fn targets_data(name: str) -> Option<Vec<u8>> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(name)?
     defer foundry_server.done(move r)
-    let data: Option<Vec<u8>> = match (try r.tip("")) {
+    match (try r.tip("")) {
         .Ok(tip) => match (try r.read_at_most(tip, TARGETS, 1_048_576)) { .Ok(d) => .Some(d.clone()), .Err(.NotFound(_)) => .None, .Err(e) => fail e },
         .Err(.NotFound(_)) => .None, .Err(e) => fail e,
     }
-    if data is .Some(d) { return ReplicationTargetsInfo { repo_name: name.clone(), source: .RepoFile, targets: others_in(targets_read(d)?)? } }
+}
+
+/// What the file says, this Hero included.
+priv fn all_targets(name: str) -> Vec<ReplicationTarget> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    match targets_data(name)? { .Some(d) => targets_read(d)?, .None => [] }
+}
+
+/// The file decides when there is one, and what this Hero noted for itself only without it.
+fn get_targets(name: str) -> ReplicationTargetsInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    if targets_data(name)? is .Some(d) { return ReplicationTargetsInfo { repo_name: name.clone(), source: .RepoFile, targets: others_in(targets_read(d)?)? } }
     let noted = foundry_server.policy_at(foundry_server.file_of(name)?)?.sync_peers.len() > 0
     ReplicationTargetsInfo { repo_name: name.clone(), source: if noted { .PolicyRecord } else { .None } }
 }
