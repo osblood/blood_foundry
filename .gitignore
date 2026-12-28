@@ -1,5 +1,7 @@
 # What Blood builds, and its store when it is kept in the checkout
 target/
+# The shared libraries, filled by `make libs` from blood_lib; lib.rev says which commit
+/lib/
 .blood/
 .blood-db/
 *.o

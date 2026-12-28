@@ -7,9 +7,9 @@ Package {
     // Its layers lead to libzstd, which is C. Itself it names one C function: see memory.blood.
     ffi: Ffi { symbols: ["mallopt"] }
     deps: [
-        Dep { name: "zstd", source: .Path { path: "../zstd" }, allow_ffi: true }
+        Dep { name: "zstd", source: .Path { path: "../lib/zstd" }, allow_ffi: true }
         Dep { name: "foundry", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }
-        Dep { name: "rpcbin", source: .Path { path: "../vendor/rpcbin" } }
+        Dep { name: "rpcbin", source: .Path { path: "../lib/rpcbin" } }
         Dep { name: "toml", source: .Blood }
     ]
 }

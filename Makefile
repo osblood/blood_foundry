@@ -9,13 +9,14 @@ SOCKET  := $(or $(PATH_SOCKETS),$(HOME)/hero/var/sockets)/local/$(NAME)/rpc_bin.
 LINES   ?= 100
 
 .DEFAULT_GOAL := help
+include lib.mk
 .PHONY: help build install check lint test test-integration test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
 
 ##@ Build
-build: ## The server and the command line client, in target/
+build: libs ## The server and the command line client, in target/
 	@mkdir -p target
 	blood build foundry_server.main -o target/foundry_server
 	blood build foundry_client.main -o target/foundry_client
@@ -25,23 +26,22 @@ install: build ## Build and put both in ~/hero/bin
 	install -D target/foundry_client $(BIN)/$(NAME)_client
 
 ##@ Check and test
-check: ## Types, and whether vendor/ is what it was copied from
+check: libs libs-check ## Types, and whether lib/ is what blood_lib has committed
 	blood --all-errors check
-	vendor/update.sh check
 
-lint: ## What the linter says of our own code
-	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "^(vendor/|.*/gen/)" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
+lint: libs ## What the linter says of our own code
+	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "^(lib/|.*/gen/)" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
 
-test: ## Unit tests: they need no running service
+test: libs ## Unit tests: they need no running service
 	blood test
 
-test-integration: ## Server and client, both Blood, with the real hero_router
+test-integration: libs ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
 
-test-compat: ## Blood and Rust on the same files (builds Rust the first time)
+test-compat: libs ## Blood and Rust on the same files (builds Rust the first time)
 	integration_tests/compatibility/run.sh
 
-test-compat-big: ## The same with very large files (slow)
+test-compat-big: libs ## The same with very large files (slow)
 	integration_tests/compatibility/run.sh big
 
 test-all: check lint test test-integration test-compat ## All but the slow one
@@ -77,6 +77,6 @@ logs: ## The last LINES lines
 clean: ## Remove what was built in target/. Repositories and the running server stay
 	rm -rf target
 
-push: ## Commit all and push this branch: make push M='why'
+push: libs-pin ## Commit all and push this branch: make push M='why'
 	@[ -n "$(M)" ] || { echo "say why: make push M='...'"; exit 1; }
 	lab repo push -m "$(M)"

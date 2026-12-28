@@ -16,8 +16,7 @@ make                                    # everything else
 | `client/` | the typed client, and a small command line |
 | `services/` | the contracts, copied from `hero_foundry` |
 | `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files |
-| `vendor/rpcbin` | the binary RPC, copied from `blood_oschema` by `vendor/update.sh` |
-| `zstd/` | libzstd's compressor |
+| `lib/` | the shared libraries rpcbin and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, and `lib.rev` says with which commit it was pushed |
 
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its
 repositories in `~/hero/var/blood_foundry`. It speaks binary RPC, and hero_router turns
@@ -76,7 +75,7 @@ to provide it: `provide { zstd.Zstd, ... }` in `main`, with `allow_ffi: true` on
 - A block goes only when every repository of the store was read and none needs it. In doubt it stays.
 - Without a store, a large file shows as `NAME.hfblob`, the list of its blocks.
 
-`zstd/` holds libzstd's compressor. Blood's own has no levels, and another level gives other bytes,
+`lib/zstd` holds libzstd's compressor. Blood's own has no levels, and another level gives other bytes,
 so other addresses: Rust and Blood would each keep their own copy of everything.
 
 Not in Blood yet: sync between machines, bundles, and stores with their blocks in HeroDB.
