@@ -17,10 +17,11 @@ if [ ! -e "$rust" ] || [ -n "$(find "$core" "$here/rust/src" "$here/rust/Cargo.t
     # In a copy: this writes the lock for the local checkout, and the one in git names the Forge.
     mkdir -p "$root/target/interop_rust"; cp -rp "$here/rust/." "$root/target/interop_rust"
     (cd "$root/target/interop_rust" && nice -n 10 cargo build --release --offline --quiet -j 5 \
-        --config "patch.'https://forge.ourworld.tf/lhumina_code/hero_foundry.git'.hero_foundry_core.path='$core/..'") &
+        --config "patch.'https://forge.ourworld.tf/lhumina_code/hero_foundry.git'.hero_foundry_core.path='$core/..'") & cargo=$!
 fi
 (cd "$root" && blood build foundry_interop.main -o target/interop)
-wait
+# A build that failed must not leave the test to an old program.
+[ -z "${cargo:-}" ] || wait "$cargo" || { echo "Rust does not build" >&2; exit 1; }
 
 rm -rf "$dir"; mkdir -p "$dir"
 trap 'rm -rf "$dir"' EXIT
