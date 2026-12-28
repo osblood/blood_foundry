@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 112 of the 121 methods are written. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. All 121 methods are written.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -37,9 +37,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 ## What does not work yet
 
-| Part | Methods |
-|---|---|
-| Web sync | 9 |
+**Web sync has its settings, but nobody can fetch or send files with it yet.** The nine methods say what is shown, to whom, and list it. The part that answers other Heroes is not written, so the lists of sessions and the counts stay empty.
 
 **Groups are asked for.** `local:GROUP` is a group of contacts in hero_communicator, `HERO:CIRCLE` a circle in hero_aggregator on that Hero. An answer holds for a minute. A group that cannot be asked about lets nobody in. This was tested with made-up answers only: neither service runs on this Hero.
 
@@ -62,6 +60,7 @@ A Hero that does not answer is left alone for 1, 5, 15 and then 60 minutes. A ch
 
 Other than in Rust:
 
+- **Patterns of web sync** cannot look ahead or back (`(?!…)`, `(?<=…)`), nor refer to what matched before (`\1`). Such a pattern is refused when it is set.
 - **Sync needs to know the foundry of the other Hero.** Rust can also call one by its router key alone, on a topic that all foundries there hear. Here `peer_fingerprint` is given, or it is among the sync peers.
 - **What comes in a round is kept in memory** until it is taken. Rust writes it to a file.
 

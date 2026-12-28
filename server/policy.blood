@@ -18,6 +18,8 @@ pub struct Policy {
     /// Who this Hero is for that owner, and the name of who shared it.
     pub joined_person: Option<str> = .None
     pub joined_by: Option<str> = .None
+    /// What web sync shows of it; `.None` when nobody said it.
+    pub web: Option<foundry_server.websync.Web> = .None
 }
 
 /// A repository is shared with a person, and each Hero of that person may join.
