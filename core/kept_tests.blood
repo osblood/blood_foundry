@@ -22,7 +22,7 @@ fn same(mut old: foundry.Repo, branches: Vec<str>) needs { std.sys.Fs } fails { 
 }
 
 test "an open repository and a new one tell the same after every change" (seed: u64) {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, zstd.Zstd } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, zstd.Zstd, foundry.Signer.Nobody } {
         let a = foundry.Repo.create("/a", .None)?
         defer foundry.Repo.close(move a)
         // The other writer: `a` does not see what it does until it looks.
@@ -49,5 +49,23 @@ test "an open repository and a new one tell the same after every change" (seed: 
         }
         same(mut a, names)?
         same(mut b, names)?
+    }
+}
+
+test "a change that is there already makes no commit when only new ones are wanted" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = foundry.Repo.create("/r.foundry", .None)?
+        defer foundry.Repo.close(move r)
+        let one = foundry.Change { author: "a", message: "m", only_new: true, put: [foundry.File { path: "p", data: [1], mode: .Some("x") }, foundry.File.text("q", "q")] }
+        let first = r.change(one)?
+        assert first.len() == 64 && r.change(one)? == "" && r.tip("")? == first
+        // One that says no mode keeps the one that is there.
+        assert r.change(foundry.Change { author: "a", message: "m", only_new: true, put: [foundry.File { path: "p", data: [1] }] })? == ""
+        // Another mode, other content or a file taken away is a change.
+        assert r.change(foundry.Change { author: "a", message: "m", only_new: true, put: [foundry.File { path: "p", data: [1], mode: .Some("l") }] })?.len() == 64
+        assert r.change(foundry.Change { author: "a", message: "m", only_new: true, put: [foundry.File.text("q", "q"), foundry.File.text("p", "2")] })?.len() == 64
+        assert r.change(foundry.Change { author: "a", message: "m", only_new: true, remove: ["q"] })?.len() == 64
+        // Without the question it is a commit.
+        assert r.change(foundry.Change { author: "a", message: "m", put: [foundry.File.text("p", "2")] })?.len() == 64
     }
 }

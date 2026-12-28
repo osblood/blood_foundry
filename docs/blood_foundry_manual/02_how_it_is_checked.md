@@ -18,21 +18,23 @@
 
 | | Rust memory | Blood memory | Rust processor | Blood processor | Rust time | Blood time |
 |---|---|---|---|---|---|---|
-| Just started | 23 MB | 11 MB | | | | |
-| 60 commits by four at once | 68 MB | 51 MB | 1365 ms | 985 ms | 2.7 s | 1.8 s |
-| 60 commits by one | 69 MB | 62 MB | 2290 ms | 1585 ms | 3.7 s | 2.6 s |
-| 400 staged writes | 62 MB | 92 MB | 685 ms | 1345 ms | 0.8 s | 1.7 s |
-| 4000 reads of a small file | 62 MB | 92 MB | 575 ms | 1150 ms | 0.16 s | 0.30 s |
-| 400 lists of a folder | 71 MB | 97 MB | 4040 ms | 2180 ms | 1.1 s | 0.6 s |
-| 200 times the last 50 commits | 75 MB | 97 MB | 400 ms | 325 ms | 0.11 s | 0.08 s |
-| 8 files of 4 MB written | 237 MB | 290 MB | 7140 ms | 7065 ms | 14.7 s | 8.4 s |
-| 12 small changes in files of 4 MB | 198 MB | 284 MB | 1895 ms | 4215 ms | 4.2 s | 2.8 s |
-| 20 commits with 10 000 files there | 217 MB | 199 MB | 910 ms | 2785 ms | 1.1 s | 3.6 s |
-| At rest after all of it | 77 MB | 84 MB | | | | |
+| Just started | 22 MB | 12 MB | | | | |
+| 60 commits by four at once | 69 MB | 52 MB | 1420 ms | 1010 ms | 2.6 s | 1.7 s |
+| 60 commits by one | 70 MB | 63 MB | 3620 ms | 1960 ms | 6.0 s | 2.9 s |
+| 400 staged writes | 63 MB | 91 MB | 840 ms | 1335 ms | 1.1 s | 1.7 s |
+| 4000 reads of a small file | 64 MB | 92 MB | 705 ms | 1210 ms | 0.50 s | 0.32 s |
+| 400 lists of a folder | 84 MB | 96 MB | 4500 ms | 1235 ms | 1.4 s | 0.32 s |
+| 200 times the last 50 commits | 263 MB | 98 MB | 85 ms | 90 ms | 0.02 s | 0.03 s |
+| 200 differences of a commit | 265 MB | 98 MB | 4005 ms | 1400 ms | 1.4 s | 0.41 s |
+| 8 files of 4 MB written | 352 MB | 295 MB | 10090 ms | 9170 ms | 17.3 s | 9.6 s |
+| 12 small changes in files of 4 MB | 208 MB | 293 MB | 2515 ms | 5695 ms | 4.3 s | 3.4 s |
+| 100 lists with 10 000 files there | 165 MB | 163 MB | 1570 ms | 1010 ms | 0.44 s | 0.27 s |
+| 20 commits with 10 000 files there | 190 MB | 200 MB | 4935 ms | 2890 ms | 6.2 s | 3.4 s |
+| At rest after all of it | 124 MB | 79 MB | | | | |
 
 Memory is the most that was in use in that step; at rest it is what the program holds for itself.
 
-**The last commits cost Blood three times the processor time of Rust**, and it is not known yet why. Both make one commit for each write, also when writes come at the same moment (counted: 60 writes by four clients are 60 commits in each), and both add a row to the index for each of the 10 000 files.
+Both make one commit for each write, also when writes come at the same moment. The Rust server here is the one of commit a23506b7.
 
 ## What Keeps It Quick
 

@@ -2,7 +2,7 @@
 namespace foundry_interop
 
 pub fn main() -> u8 {
-    provide { zstd.Zstd, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live } {
         let args = std.os.args()
         // What is not given is empty.
         let path = if args.len() > 1 { args[1].clone() } else { "" }
@@ -68,7 +68,7 @@ priv fn new_with_store(path: str, store: str) -> foundry.Repo needs { std.sys.Fs
     r
 }
 
-priv fn large(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+priv fn large(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = new_with_store(path, store)?
     defer foundry.Repo.close(move r)
     let _ = r.change(foundry.Change { author: "ada", message: "large", put: [
@@ -81,7 +81,7 @@ priv fn large(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.
     ] })?
 }
 
-priv fn edit(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+priv fn edit(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = with_store(path, store)?
     defer foundry.Repo.close(move r)
     let tip = r.tip("")?
@@ -97,7 +97,7 @@ priv fn edit(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.R
 }
 
 /// So many blocks that their list is large as well.
-priv fn huge(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+priv fn huge(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = new_with_store(path, store)?
     defer foundry.Repo.close(move r)
     let data: Vec<u8> = Vec.filled(420_000_000, 0u8)
@@ -105,7 +105,7 @@ priv fn huge(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.R
     let _ = r.change(foundry.Change { author: "ada", message: "huge", put: [foundry.File { path: "huge", data: move data }] })?
 }
 
-priv fn branch_off(path: str, name: str, from: str) needs { std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+priv fn branch_off(path: str, name: str, from: str) needs { std.sys.Fs, std.sys.Clock, foundry.Signer } fails { foundry.Error } {
     let r = foundry.Repo.open_rw(path)?
     defer foundry.Repo.close(move r)
     let _ = r.create_branch(name, from, "ada")?
@@ -117,7 +117,7 @@ priv fn free(path: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.R
     say("${r.free_blocks()?}")?
 }
 
-priv fn many(path: str, store: str, branch: str, n: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd } fails { foundry.Error } {
+priv fn many(path: str, store: str, branch: str, n: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = with_store(path, store)?
     defer foundry.Repo.close(move r)
     for i in 0..n {
@@ -156,7 +156,7 @@ priv fn check(path: str, store: str) needs { std.sys.Fs, std.sys.Random, std.sys
     say("$n commits")?
 }
 
-priv fn make(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+priv fn make(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = foundry.Repo.create(path, .Some("interop"))?
     defer foundry.Repo.close(move r)
     let raw: Vec<u8> = [(i % 256).to_u8() for i in 0u64..5000u64]
@@ -171,7 +171,7 @@ priv fn make(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.
     let _ = r.merge(foundry.Merge { from: "side", author: "ada" })?
 }
 
-priv fn more(path: str) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { foundry.Error } {
+priv fn more(path: str) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = foundry.Repo.open_rw(path)?
     defer foundry.Repo.close(move r)
     let _ = r.change(foundry.Change { author: "blood", message: "more", put: [foundry.File.text("more/blood", "b")] })?

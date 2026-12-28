@@ -36,6 +36,16 @@ priv fn parent_of(mut r: Repo, rid: i64) -> Option<i64> needs { std.sys.Fs } fai
     number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1 LIMIT 1", [num(rid)])?
 }
 
+/// Each commit that has a file of this name: its row, the row of the name, and that of the content.
+/// The name first, and then its rows: asked for in one question, every name in the file is read.
+priv fn commits_with(mut r: Repo, name: str) -> Vec<(i64, i64, i64)> needs { std.sys.Fs } fails { Error } {
+    let .Some(id) = number(mut r, "SELECT fnid FROM filename WHERE name = ?1", [txt(name)])? else { return [] }
+    let set = rows(mut r, "SELECT mid, fid FROM mlink WHERE fnid = ?1", [num(id)])?
+    let out: Vec<(i64, i64, i64)> = []
+    for i in 0..set.len() { out.push((int_at(set, i, 0)?, id, int_at(set, i, 1)?)) }
+    out
+}
+
 /// Seconds since 1970 of the last change of each of `paths` in `commit`, back along first parents.
 /// Another mode is no change.
 pub fn Repo.changed_at(mut r: Repo, commit: str, paths: Vec<str>) -> Map<str, u64> needs { std.sys.Fs } fails { Error } {
@@ -55,10 +65,9 @@ pub fn Repo.changed_at(mut r: Repo, commit: str, paths: Vec<str>) -> Map<str, u6
         if out.contains(path) { continue }
         if std.perf.now_ns() >= until { break }
         // A large file is there under the name of its list. A file that grew has had both names.
-        let set = rows(mut r, "SELECT m.mid, m.fnid, m.fid FROM filename f JOIN mlink m ON m.fnid = f.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt("$path$LARGE_SUFFIX")])?
         let had: Map<u64, (i64, i64)> = Map.new()
-        for i in 0..set.len() {
-            if r.place.get_cloned(int_at(set, i, 0)?) is .Some(at) { had.insert(at, (int_at(set, i, 1)?, int_at(set, i, 2)?)) }
+        for name in [path.clone(), "$path$LARGE_SUFFIX"] {
+            for (mid, id, fid) in commits_with(mut r, name)? { if r.place.get_cloned(mid) is .Some(at) { had.insert(at, (id, fid)) } }
         }
         let .Some(now) = had.get_cloned(0) else { continue }
         let same: u64 = 1

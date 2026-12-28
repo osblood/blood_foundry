@@ -23,6 +23,8 @@ pub struct Change {
     pub base: Option<str> = .None
     /// Milliseconds since 1970, in place of now.
     pub at: Option<i64> = .None
+    /// Makes no commit when the branch has all of it already: then `Repo.change` gives "".
+    pub only_new: bool = false
 }
 
 /// A commit told whole: its files are those in `files` and no other.
@@ -55,7 +57,7 @@ priv struct About {
 
 /// Changes a branch, and gives the hash of the commit. The first change to trunk starts the
 /// repository; any other branch is made with `create_branch`.
-pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     let branch = or_trunk(c.branch)
     let old: Vec<Entry> = if r.store is .Some(_) && tip_of(mut r, branch)? is .Some(t) { r.tree(t)? } else { [] }
     let ready = store_large(mut r, c.put, old)?
@@ -79,6 +81,7 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
             }
             fresh.push(File { path: f.path.clone(), data: f.data.clone(), mode })
         }
+        if c.only_new && tip is .Some(_) && c.remove.len() == 0 && !fresh.any({ f => !is_same(kept, f, ready.large.contains(f.path)) }) { return "" }
         for f in fresh { let _ = gone.insert(f.path.clone()) }
         kept.retain() { e => !gone.contains(e.path) }
         // A new branch says its name; a commit on a branch only follows its parent.
@@ -94,13 +97,18 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
     commit
 }
 
+/// Whether the files have `f` already, as it is.
+priv fn is_same(files: Vec<Entry>, f: File, large: bool) -> bool {
+    entry_of(files, f.path) is .Some(e) && e.large == large && e.mode == f.mode && e.hash == sha3_hex(f.data)
+}
+
 /// The commit is there now, also when this fails.
 priv fn landed(mut r: Repo, blocks: Vec<str>) needs { std.sys.Fs } fails { Error } {
     if r.store.clone() is .Some(store) { settle(store, r.source, blocks)? }
 }
 
 /// Makes a commit from all of its files.
-pub fn Repo.snapshot(mut r: Repo, s: Snapshot) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+pub fn Repo.snapshot(mut r: Repo, s: Snapshot) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     let old: Vec<Entry> = if r.store is .Some(_) && s.parents.len() > 0 { r.tree(s.parents[0])? } else { [] }
     let ready = store_large(mut r, s.files, old)?
     let commit = atomic(mut r) { mut r =>
@@ -138,7 +146,7 @@ priv fn commit_time(mut r: Repo, about: About) -> i64 needs { std.sys.Fs, std.sy
 }
 
 /// Writes the commit and everything that points at it. Only inside `atomic`.
-priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
     if about.author.trim().len() == 0 { fail .Invalid("a commit needs an author") }
     if about.branch is .Some(b) { check_name("branch", b)? }
     let parents: Vec<str> = []
@@ -203,6 +211,12 @@ priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs
         index_files(mut r, rid, [e.clone() for e in entries if entry_of(t.kept, e.path) is .None])?
     } else {
         index_files(mut r, rid, entries)?
+    }
+    // Last of all, so that only this can still stop the commit.
+    if Signer.sign(r.file, text)? is .Some(made) {
+        let sig = Signature { target: hash.clone(), fingerprint: made.fingerprint.clone(), time: "${time_text(now_ms())}+00:00", armored: made.armored.clone() }.text()
+        let row = put_artifact(mut r, sig, sha3_hex(sig), false)?
+        index_signature(mut r, row, Signature.parse(sig)?)?
     }
     // Who looks at this commit next does not have to read it.
     // A small file with the name of a list may be one after all: that is for `name_large` to say.

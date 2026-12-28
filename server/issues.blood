@@ -233,7 +233,7 @@ priv fn put_row<T: std.Json>(p: Place, kind: str, sid: str, row: T) -> foundry.C
 
 /// Takes one row away. False when it was not there.
 priv fn drop_row(id: str, kind: str, sid: str) -> bool
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let (p, _) = place_of(id)?
     let path = row_path(p, kind, good_sid(sid)?)
@@ -262,7 +262,7 @@ fn project_list(names: Vec<str>) -> Vec<Project> needs { foundry_server.House, s
 }
 
 fn project_create(name: str, req: ProjectNew) -> Project
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let title = req.name.trim().clone()
     let slug = slug_of(title)
@@ -280,7 +280,7 @@ fn project_create(name: str, req: ProjectNew) -> Project
 }
 
 fn project_update(req: ProjectChange) -> Project
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let (p, _) = place_of(req.project)?
     let now = now_word()
@@ -332,7 +332,7 @@ fn issue_get(req: ItemRef) -> Issue needs { foundry_server.House, std.sys.Fs, st
 }
 
 fn issue_create(req: IssueNew) -> Issue
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let title = need_text("title", req.title)?
     let (p, _) = place_of(req.project)?
@@ -353,7 +353,7 @@ fn issue_create(req: IssueNew) -> Issue
 }
 
 fn issue_update(req: IssueChange) -> Issue
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let (p, _) = place_of(req.project)?
     let now = now_word()
@@ -386,7 +386,7 @@ fn issue_update(req: IssueChange) -> Issue
 
 /// With its comments, in one commit.
 fn issue_delete(req: ItemRef) -> bool
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let (p, _) = place_of(req.project)?
     let sid = good_sid(req.sid)?
@@ -408,7 +408,7 @@ fn comment_list(req: ItemRef) -> Vec<IssueComment> needs { foundry_server.House,
 }
 
 fn comment_create(req: CommentNew) -> IssueComment
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let _ = need_text("body", req.body)?
     let (p, _) = place_of(req.project)?
@@ -422,7 +422,7 @@ fn comment_create(req: CommentNew) -> IssueComment
     comment_told(row.sid, row)
 }
 
-fn comment_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "issue_comment", req.sid)? }
+fn comment_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } { drop_row(req.project, "issue_comment", req.sid)? }
 
 /// The first that is due comes first, and those without a deadline last.
 fn milestone_list(req: ProjectRef) -> Vec<Milestone> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
@@ -445,7 +445,7 @@ priv fn sid_for<T: std.Json + std.Clone>(mut r: foundry.Repo, tip: str, p: Place
 }
 
 fn milestone_set(req: MilestoneSpec) -> Milestone
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let title = need_text("title", req.title)?
     let (p, _) = place_of(req.project)?
@@ -459,7 +459,7 @@ fn milestone_set(req: MilestoneSpec) -> Milestone
     milestone_told(done.sid, done)
 }
 
-fn milestone_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "milestone", req.sid)? }
+fn milestone_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } { drop_row(req.project, "milestone", req.sid)? }
 
 fn board_list(req: ProjectRef) -> Vec<Board> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let out = [board_told(sid, row) for (sid, row) in all_of<BoardRow>(req.project, "board")?]
@@ -468,7 +468,7 @@ fn board_list(req: ProjectRef) -> Vec<Board> needs { foundry_server.House, std.s
 }
 
 fn board_set(req: BoardSpec) -> Board
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let title = need_text("title", req.title)?
     let columns = clean(req.columns)
@@ -484,7 +484,7 @@ fn board_set(req: BoardSpec) -> Board
     board_told(done.sid, done)
 }
 
-fn board_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "board", req.sid)? }
+fn board_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } { drop_row(req.project, "board", req.sid)? }
 
 fn label_list(req: ProjectRef) -> Vec<Label> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let out = [label_told(sid, row) for (sid, row) in all_of<LabelRow>(req.project, "label")?]
@@ -493,7 +493,7 @@ fn label_list(req: ProjectRef) -> Vec<Label> needs { foundry_server.House, std.s
 }
 
 fn label_set(req: LabelSpec) -> Label
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let name = need_text("name", req.name)?
     let (p, _) = place_of(req.project)?
@@ -508,4 +508,4 @@ fn label_set(req: LabelSpec) -> Label
     label_told(done.sid, done)
 }
 
-fn label_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } { drop_row(req.project, "label", req.sid)? }
+fn label_delete(req: ItemRef) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } { drop_row(req.project, "label", req.sid)? }

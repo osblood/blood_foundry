@@ -1,7 +1,7 @@
 namespace foundry
 
 /// Trunk with `base`, then `ours` on trunk and `theirs` on `side`. An empty text is no file.
-priv fn split(mut r: Repo, base: [(str, str)], ours: [(str, str)], theirs: [(str, str)]) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn split(mut r: Repo, base: [(str, str)], ours: [(str, str)], theirs: [(str, str)]) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     let one = r.snapshot(Snapshot { author: "ada", message: "base", files: [File.text(f.0, f.1) for f in base] })?
     let side = r.create_branch("side", one, "ada")?
     let _ = r.snapshot(Snapshot { author: "bob", message: "theirs", files: [File.text(f.0, f.1) for f in theirs], parents: [side] })?
@@ -16,7 +16,7 @@ priv fn all_text(mut r: Repo) -> str needs { std.sys.Fs } fails { Error } {
 }
 
 test "a merge takes what one side changed" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         split(mut r,
@@ -45,7 +45,7 @@ test "a merge takes what one side changed" {
 }
 
 test "changes in other lines fit" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         split(mut r, [("a", "1\n2\n3\n4\n5\n")], [("a", "one\n2\n3\n4\n5\n")], [("a", "1\n2\n3\n4\nfive\n")])?
@@ -62,7 +62,7 @@ test "changes in the same lines" {
         (OnConflict.Theirs, "a=1\ntheirs\n3\n"),
         (OnConflict.Marks, "a=1\n<<<<<<< ours\nours\n||||||| original\n2\n=======\ntheirs\n>>>>>>> theirs\n3\n"),
     ] {
-        provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
             let r = fresh()?
             defer Repo.close(move r)
             split(mut r, [("a", "1\n2\n3\n")], [("a", "1\nours\n3\n")], [("a", "1\ntheirs\n3\n")])?
@@ -79,7 +79,7 @@ test "changes in the same lines" {
 
 test "one changes a file and the other takes it away" {
     for (how, want) in [(OnConflict.Ours, "k=0"), (OnConflict.Theirs, "a=2;k=0"), (OnConflict.Marks, "a=2;k=0")] {
-        provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
             let r = fresh()?
             defer Repo.close(move r)
             split(mut r, [("a", "1"), ("k", "0")], [("k", "0")], [("a", "2"), ("k", "0")])?
@@ -93,7 +93,7 @@ test "one changes a file and the other takes it away" {
 
 test "both add a file" {
     for (how, want) in [(OnConflict.Ours, "a=x"), (OnConflict.Theirs, "a=y")] {
-        provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
             let r = fresh()?
             defer Repo.close(move r)
             split(mut r, [], [("a", "x")], [("a", "y")])?
@@ -105,7 +105,7 @@ test "both add a file" {
 }
 
 test "bytes that are no text get no marks" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         split(mut r, [("a", "\u{0}1")], [("a", "\u{0}2")], [("a", "\u{0}3")])?
@@ -117,7 +117,7 @@ test "bytes that are no text get no marks" {
 
 test "a file on one side and a folder on the other" {
     for (how, want) in [(OnConflict.Ours, "a=file"), (OnConflict.Theirs, "a/b=in;a/c=in"), (OnConflict.Marks, "a=file")] {
-        provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
             let r = fresh()?
             defer Repo.close(move r)
             split(mut r, [], [("a", "file")], [("a/b", "in"), ("a/c", "in")])?
@@ -131,7 +131,7 @@ test "a file on one side and a folder on the other" {
 }
 
 test "a mode on one side and content on the other" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -147,7 +147,7 @@ test "a mode on one side and content on the other" {
 }
 
 test "a merge with nothing new makes no commit" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -161,7 +161,7 @@ test "a merge with nothing new makes no commit" {
 }
 
 test "a second merge starts where the first ended" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         split(mut r, [("a", "1\n2\n3\n4\n5\n")], [("a", "one\n2\n3\n4\n5\n")], [("a", "1\n2\n3\n4\nfive\n")])?
@@ -175,7 +175,7 @@ test "a second merge starts where the first ended" {
 }
 
 test "two leaves of one branch come together" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.snapshot(Snapshot { author: "ada", message: "", files: [File.text("k", "0")] })?
@@ -191,7 +191,7 @@ test "two leaves of one branch come together" {
 }
 
 test "branches that never were one can be merged" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let _ = put(mut r, "a", "1")?
@@ -203,7 +203,7 @@ test "branches that never were one can be merged" {
 }
 
 test "what a commit changed" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "", put: [File.text("edit", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"), File.text("old name", "moved"), File.text("gone", "x\ny"), File.text("same", "s")] })?
@@ -228,7 +228,7 @@ test "what a commit changed" {
 }
 
 test "changes that are not told by line" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let long: str = ""
@@ -248,7 +248,7 @@ test "changes that are not told by line" {
 /// Any run of commits, branches, merges and tags against a plain model of what each branch holds.
 test "any history holds together" (seed: u64) {
     let t = std.rand.seeded(seed)
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let r = fresh()?
         defer Repo.close(move r)
         let names = ["trunk", "b1", "b2"]

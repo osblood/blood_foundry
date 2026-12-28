@@ -44,7 +44,8 @@ priv fn work(peer: rpcbin.Peer, what: str, who: u64, times: u64) -> str needs { 
             for n in 0..times {
                 let path = "bulk/${(n * 7 + who) % 40}/${n % 50}.md"
                 match what {
-                    "commits" => put("w$who/${n % 20}.md", text(4_000, who * 1000 + n), .Utf8)?,
+                    // Another text in each step: what is there already makes no commit.
+                    "commits" => put("w$who/${n % 20}.md", text(4_000, times * 1_000_000 + who * 1000 + n), .Utf8)?,
                     // One small file at a time to the staging area, and a commit after each fifty.
                     "staged" => {
                         let files: Map<str, str> = Map.new()

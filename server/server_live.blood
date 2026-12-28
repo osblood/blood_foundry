@@ -1,7 +1,7 @@
 /// What the domain `server` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.server
 
-pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } {
+pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.tasks.Tasks } {
     fn server_list_repositories() -> std.Vec<RepositoryInfo> fails { rpcbin.Fault } { 
         let names: Vec<str> = try { foundry_server.names()? } catch { e => fail foundry_server.fault_of(e) }
         [told(n) for n in names if foundry_server.may_read(n)]
@@ -18,7 +18,7 @@ pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller,
     fn server_get_storage_stats() -> StorageStats fails { rpcbin.Fault } { try { stats()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_ping() -> PingResult fails { rpcbin.Fault } { PingResult { ok: true, r#service: "blood_foundry", version: foundry_server.VERSION } }
     fn server_get_sync_identity() -> SyncIdentityInfo fails { rpcbin.Fault } { rpcbin.not_made("server_get_sync_identity")? }
-    fn server_get_signing_identity() -> SigningIdentityInfo fails { rpcbin.Fault } { rpcbin.not_made("server_get_signing_identity")? }
+    fn server_get_signing_identity() -> SigningIdentityInfo fails { rpcbin.Fault } { foundry_server.signing_identity() }
     fn server_list_remotes() -> std.Vec<RemoteFoundry> fails { rpcbin.Fault } { rpcbin.not_made("server_list_remotes")? }
     fn server_set_remote(req: SetRemoteFoundryInput) -> RemoteFoundry fails { rpcbin.Fault } { rpcbin.not_made("server_set_remote")? }
     fn server_remove_remote(name: str) -> bool fails { rpcbin.Fault } { rpcbin.not_made("server_remove_remote")? }
@@ -43,7 +43,7 @@ priv fn last_change(name: str) -> Option<u64> needs { foundry_server.House, std.
 
 /// The first commit holds what the repository says of itself, and who made it as its admin.
 priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let name = foundry.repo_name(req.name)
     if name.len() == 0 { fail .Invalid("name must contain at least one ascii alphanumeric character") }
@@ -64,7 +64,7 @@ priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
 
 /// The name of the repository for a project of this name.
 fn make_if_missing(text: str) -> str
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let name = foundry.repo_name(text)
     match (try create(CreateRepositoryInput { name: name.clone() })) { .Ok(_) | .Err(.Exists(_)) => name, .Err(e) => fail e }

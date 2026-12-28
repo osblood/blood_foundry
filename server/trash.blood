@@ -123,7 +123,7 @@ priv fn moved(mut r: foundry.Repo, tip: str, from: str, to: str, mut c: foundry.
 }
 
 fn trash_file(req: TrashInput) -> TrashResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
 {
     let path = outside(req.path)?
     trash_on_trunk(req.branch)?
@@ -172,7 +172,7 @@ fn random_id() -> str needs { std.sys.Random } fails { foundry.Error } {
 }
 
 fn trash_restore(req: RestoreInput) -> RestoreResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
 {
     trash_on_trunk(req.branch)?
     let asked: Set<str> = Set.new()
@@ -220,7 +220,7 @@ fn trash_restore(req: RestoreInput) -> RestoreResult
 }
 
 fn trash_empty(req: TrashEmptyInput) -> TrashEmptyResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error, foundry_server.Refused }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
 {
     trash_on_trunk(req.branch)?
     if req.trash_names is .Some(names) { for name in names { if !is_trash_name(name) { fail say_no("'$name' is not a Trash item (it does not decode to a file path)") } } }

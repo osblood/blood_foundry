@@ -1,0 +1,79 @@
+/// The domain `signing` of hero_router: it holds the keys, and signs and checks for this Hero.
+/// Only what is used here, and as the router's schema has it.
+namespace foundry_server.router_signing
+
+@derive(rpcbin.Wire, std.Copy)
+pub enum SignPurpose {
+    GitCommit, GitTag, ReleaseAttestation, Document, GenericDetached, FoundryCommit, Order, Release, Connect,
+    MailClaim, NameRegister, LedgerHero, LedgerWallet, LedgerMainHero, EmailClaim,
+}
+
+@derive(rpcbin.Wire)
+pub struct SignRequestParams {
+    pub profile: str = "",
+    pub requested_fingerprint: str = "",
+    pub purpose: SignPurpose,
+    pub payload_b64: str = "",
+    pub payload_traits: str = "",
+    pub description: str = "",
+    pub reason: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct Signature {
+    pub signature_armored: str = "",
+    pub working_key_id: str,
+    pub subkey_fingerprint: str = "",
+    pub purpose: SignPurpose,
+    pub request_id: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct SignVerifyParams {
+    pub signature_armored: str = "",
+    pub payload_b64: str = "",
+    pub purpose: SignPurpose,
+    pub profile: str = "",
+    pub certificate_armored: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct VerifyResult {
+    pub cryptographically_valid: bool = false,
+    pub identity_valid: bool = false,
+    pub subkey_valid: bool = false,
+    pub not_expired: bool = false,
+    pub not_revoked: bool = false,
+    pub policy_accepted: bool = false,
+    pub detail: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct SigningStatus {
+    pub ok: bool = false,
+    pub production: bool = false,
+    pub master_count: u32 = 0,
+    pub working_count: u32 = 0,
+    pub active_count: u32 = 0,
+    pub store_root: str = "",
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "signing")
+pub shareable service SigningApi {
+    fn sign_request(req: SignRequestParams) -> Signature fails { rpcbin.Fault }
+    fn sign_verify(req: SignVerifyParams) -> VerifyResult fails { rpcbin.Fault }
+    fn signing_status() -> SigningStatus fails { rpcbin.Fault }
+}
+
+/// A session at the router for this Hero itself.
+pub fn at_router(router: rpcbin.Peer) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: "hero_router" })? }
+    rpcbin.Peer { service: router.service.clone(), path: router.path.clone(), session: opened.rpc_session.bytes }
+}
+
+pub fn leave(peer: rpcbin.Peer) needs { std.sys.Net } {
+    let at = rpcbin.Peer { service: peer.service.clone(), path: peer.path.clone(), session: rpcbin.no_session() }
+    // A session that is not closed ends by itself.
+    let _ = provide { rpcbin.Sessions.Remote(at) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: peer.session.clone() }) ?? false }
+}

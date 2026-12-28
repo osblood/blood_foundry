@@ -46,10 +46,9 @@ pub fn Repo.log(mut r: Repo, branch: Option<str>, limit: u64) -> Vec<Commit> nee
 /// first of them is when the file last changed. A merge that brought a change in counts.
 pub fn Repo.file_log(mut r: Repo, commit: str, path: str, limit: u64) -> Vec<Commit> needs { std.sys.Fs } fails { Error } {
     // A file that grew large has two names in the repository, one after the other.
-    let list = if r.store is .Some(_) { "$path$LARGE_SUFFIX" } else { path.clone() }
-    let set = rows(mut r, "SELECT m.mid, m.fid FROM filename f JOIN mlink m ON m.fnid = f.fnid WHERE f.name IN (?1, ?2)", [txt(path), txt(list)])?
     let content: Map<i64, i64> = Map.new()
-    for i in 0..set.len() { content.insert(int_at(set, i, 0)?, int_at(set, i, 1)?) }
+    for (mid, _, fid) in commits_with(mut r, path)? { content.insert(mid, fid) }
+    if r.store is .Some(_) { for (mid, _, fid) in commits_with(mut r, "$path$LARGE_SUFFIX")? { content.insert(mid, fid) } }
     let out: Vec<Commit> = []
     let at = rid_of(mut r, commit)?
     while out.len() < limit {

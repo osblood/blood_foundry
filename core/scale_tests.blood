@@ -1,7 +1,7 @@
 namespace foundry
 
 test "many files, and many commits on them" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
         let r = fresh()?
         defer Repo.close(move r)
         let files: Vec<File> = [File.text("dir${i % 50}/file$i", "content $i") for i in 0u64..5000u64]
@@ -22,7 +22,7 @@ test "many files, and many commits on them" {
 }
 
 test "with several writers at once the log beside the file does not keep growing" {
-    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd, foundry.Signer.Nobody } {
         let dir = "${std.sys.Env.var("HOME") ?? ""}/hero/var/test_foundry_log"
         let _ = try std.sys.Fs.remove_tree(dir)
         std.sys.Fs.make_dir_all(dir)?
@@ -46,7 +46,7 @@ test "with several writers at once the log beside the file does not keep growing
 
 /// Thirty commits of 2 MB that do not pack: 240 MB for all four. The longest log that a writer
 /// saw; `std.u64.MAX` when a commit failed.
-priv fn log_after_writes(path: str, who: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } {
+priv fn log_after_writes(path: str, who: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } {
     let longest: u64 = 0
     try {
         for n in 0..30u64 {

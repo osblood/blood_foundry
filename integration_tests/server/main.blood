@@ -56,6 +56,10 @@ priv fn files() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wron
     refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some("00ff"), ..put("docs/a.md", "x") }), -32000, "write_conflict: docs/a.md now ${one.hash ?? ""}")?
     refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "") }), -32000, "empty_overwrite")?
     let two = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "one\n2\n") })?
+    // What is there already makes no commit.
+    let same = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n"))?
+    holds(same.commit == "no-changes" && same.hash == two.hash && same.size == 6, "a write that changes nothing")?
+    holds(foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 1 })?[0].hash == two.commit, "no commit for it")?
     // Paths that are not for a client.
     for path in ["../x", "/x", "a//b", "a/./b", "", "x.hfblob", ".incoming/x", ".trash/.groups/x"] {
         refused(try foundry_server.repo.RepoApi.repo_write_file(put(path, "x")), -32602, "")?
@@ -309,6 +313,44 @@ priv fn places(root: str) needs { foundry_server.repo.RepoApi, foundry_server.se
     holds(foundry_server.repo.RepoApi.repo_reset(foundry_server.repo.ResetRepoInput { repo_name: "aside" })? && foundry_server.server.ServerApi.server_delete_repository("aside")? && foundry_server.server.ServerApi.server_delete_repository(new)?, "both are deleted")?
 }
 
+/// Commits with and without a signature. The router here may have a key or not: with one the commit
+/// is signed, without one it is refused when it must be signed, and counted when it should be.
+priv fn signatures() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi } fails { rpcbin.Fault, Wrong } {
+    let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
+    let ask = foundry_server.repo.CommitRefInput { repo_name: REPO, commit: tip.clone() }
+    let m = foundry_server.repo.RepoApi.repo_get_commit_manifest(ask)?
+    holds(std.enc.hex_str(std.crypto.sha3_256(std.bytes.of_str(m.manifest))) == tip && m.commit == tip, "the text of a commit has the hash of the commit")?
+    refused(try foundry_server.repo.RepoApi.repo_get_commit_manifest(foundry_server.repo.CommitRefInput { repo_name: REPO, commit: "00".repeat(32) }), -32002, "")?
+    let v = foundry_server.repo.RepoApi.repo_verify_commit(ask)?
+    holds(!v.signature_found && v.detail == "no signature is stored for this commit", "a commit without a signature")?
+    let p = foundry_server.repo.RepoApi.repo_get_signing_policy(REPO)?
+    holds(!p.configured && p.mode == .Off && p.root_keys.len() == 0, "no policy")?
+    let set = foundry_server.repo.SetSigningPolicyInput { repo_name: REPO, mode: .Advisory, root_keys: [" 00112233445566AA ", "00112233445566aa"] }
+    let p = foundry_server.repo.RepoApi.repo_set_signing_policy(set)?
+    holds(p.configured && p.mode == .Advisory && p.root_keys == ["00112233445566aa"], "a policy")?
+    refused(try foundry_server.repo.RepoApi.repo_set_signing_policy(foundry_server.repo.SetSigningPolicyInput { repo_name: REPO, mode: .Off, root_keys: ["abc"] }), -32602, "root key 'abc'")?
+    let has_key = signed_or(try foundry_server.repo.RepoApi.repo_write_file(put("signed/a", "advisory")))?
+    let h = foundry_server.repo.RepoApi.repo_get_signing_health(REPO)?
+    holds(h.mode == .Advisory && h.total_commits > 1 && h.signer_reachable, "the health of signing")?
+    holds(if has_key { h.signed_commits == 1 && h.gap_count == 0 } else { h.signed_commits == 0 && h.gap_count == 1 && h.unsigned_tips.len() > 0 }, "a commit that should be signed")?
+    let _ = foundry_server.repo.RepoApi.repo_set_signing_policy(foundry_server.repo.SetSigningPolicyInput { repo_name: REPO, mode: .Required })?
+    let must = try foundry_server.repo.RepoApi.repo_write_file(put("signed/a", "required"))
+    if has_key { holds(must is .Ok(_), "a signed commit")? } else {
+        refused(must, -32603, "Commit signing failed: ")?
+        holds(read("", "signed/a")? == "advisory", "a commit that was refused left nothing")?
+    }
+    let _ = foundry_server.repo.RepoApi.repo_set_signing_policy(foundry_server.repo.SetSigningPolicyInput { repo_name: REPO, mode: .Off })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("signed/a", "off"))?
+    holds(foundry_server.server.ServerApi.server_get_signing_identity()?.reachable, "who signs here")?
+}
+
+/// Whether the commit that was just made has a signature.
+priv fn signed_or(w: Result<foundry_server.repo.WriteResult, rpcbin.Fault>) -> bool needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
+    holds(w is .Ok(_), "a commit that should be signed lands")?
+    let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
+    foundry_server.repo.RepoApi.repo_list_signatures(foundry_server.repo.SignaturesInput { repo_name: REPO, commit: tip })?.len() == 1
+}
+
 /// Who the router does not know sees only what is open to all, and who has no session nothing.
 priv fn strangers(service: str, peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
     let other = foundry_client.connect_as(service, true)?
@@ -356,6 +398,8 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     say("ok: branches and merges")
     at_once(peer)?
     say("ok: many at once")
+    signatures()?
+    say("ok: signatures")
     strangers(service, peer)?
     say("ok: strangers")
     staging()?

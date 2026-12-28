@@ -69,7 +69,7 @@ pub fn Repo.leaves(mut r: Repo, branch: str) -> Vec<str> needs { std.sys.Fs } fa
 }
 
 /// Starts a branch at a commit, with the same files, and gives the hash of its first commit.
-pub fn Repo.create_branch(mut r: Repo, name: str, from: str, author: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn Repo.create_branch(mut r: Repo, name: str, from: str, author: str) -> str needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
     check_name("branch", name)?
     atomic(mut r) { mut r =>
         if tip_of(mut r, name)? is .Some(_) { fail .Exists("branch $name") }

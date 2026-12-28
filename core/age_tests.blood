@@ -1,11 +1,11 @@
 namespace foundry
 
-priv fn step(mut r: Repo, at: i64, move put: Vec<File>, move remove: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn step(mut r: Repo, at: i64, move put: Vec<File>, move remove: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     r.change(Change { author: "ada", message: "at $at", put: move put, remove: move remove, at: .Some(at * 1000) })?
 }
 
 test "a file has the time of the commit that last changed it" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let first = step(mut r, 1_700_000_000, [File.text("a", "A"), File.text("b", "b"), File.text("c", "c")], [])?
@@ -22,7 +22,7 @@ test "a file has the time of the commit that last changed it" {
 }
 
 test "a file has no time when the index on the way is not whole" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let first = step(mut r, 1_700_000_000, [File.text("a", "a")], [])?

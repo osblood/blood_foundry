@@ -5,7 +5,7 @@ priv const DB: str = "db.foundry"
 priv fn fresh() -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } { Repo.create(DB, .None)? }
 
 /// Makes a repository with one commit of file `a`, and closes it.
-priv fn made(text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Error } {
+priv fn made(text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Error } {
     let r = fresh()?
     defer Repo.close(move r)
     put(mut r, "a", text)?
@@ -29,11 +29,11 @@ priv fn make_other(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
 }
 
 /// Puts one file on trunk.
-priv fn put(mut r: Repo, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn put(mut r: Repo, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     r.change(Change { author: "ada", message: "put $path", put: [File.text(path, text)] })?
 }
 
-priv fn put_on(mut r: Repo, branch: str, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn put_on(mut r: Repo, branch: str, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     r.change(Change { branch: branch.clone(), author: "ada", message: "put $path", put: [File.text(path, text)] })?
 }
 
@@ -88,7 +88,7 @@ priv fn check_all(mut r: Repo) needs { std.sys.Fs } fails { Error } {
 }
 
 test "create makes a repository that opens again" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let code = new_code()?
         assert code.len() == 64 && is_hex(code)
         let again = Repo.open(DB)?
@@ -103,7 +103,7 @@ test "create makes a repository that opens again" {
 }
 
 test "create keeps the project code it is given" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = Repo.create(DB, .Some("my_project-1"))?
         defer Repo.close(move r)
         assert r.project_code()? == "my_project-1"
@@ -112,7 +112,7 @@ test "create keeps the project code it is given" {
 }
 
 test "create refuses a bad code and an old file, and leaves no file" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         for bad in ["", "a b", "a/b", "é", "a'b"] {
             match (try Repo.create(DB, .Some(bad.clone()))) {
                 .Ok(r) => { Repo.close(move r); assert false }
@@ -127,7 +127,7 @@ test "create refuses a bad code and an old file, and leaves no file" {
 }
 
 test "open refuses what is not a repository, and makes no file" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         for writable in [false, true] {
             match (try opened("no.foundry", writable)) { .Ok(r) => { Repo.close(move r); assert false }, .Err(e) => assert e is .NotFound(_) }
             assert !std.sys.Fs.exists("no.foundry")?
@@ -143,7 +143,7 @@ test "open refuses what is not a repository, and makes no file" {
 }
 
 test "a reader cannot write" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let one = made("1")?
         let r = Repo.open(DB)?
         defer Repo.close(move r)
@@ -157,7 +157,7 @@ test "a reader cannot write" {
 }
 
 test "settings are kept and replaced" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         r.set_config("site", "one")?
@@ -168,7 +168,7 @@ test "settings are kept and replaced" {
 }
 
 test "users" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         assert [u.login.clone() for u in r.users()?] == ["anonymous", "developer", "nobody"]
@@ -182,7 +182,7 @@ test "users" {
 }
 
 test "the first commit starts trunk" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a.md", "hello")?
@@ -201,7 +201,7 @@ test "the first commit starts trunk" {
 }
 
 test "a change keeps what it does not name" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "1", put: [File.text("b", "b1"), File.text("a", "a1"), File.text("d/c", "c1")] })?
@@ -220,7 +220,7 @@ test "a change keeps what it does not name" {
 }
 
 test "every file can go, and come back" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -236,7 +236,7 @@ test "every file can go, and come back" {
 }
 
 test "a change that cannot be made leaves nothing" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "1", put: [File.text("a", "1"), File.text("d/x", "1")] })?
@@ -263,7 +263,7 @@ test "a change that cannot be made leaves nothing" {
 }
 
 test "a change on a commit that is no longer the tip is refused" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         assert (try r.change(Change { author: "ada", message: "", base: .Some("abc") })) == .Err(.Moved { branch: "trunk", expected: "abc", found: "" })
@@ -275,7 +275,7 @@ test "a change on a commit that is no longer the tip is refused" {
 }
 
 test "modes are kept until they are told otherwise" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let _ = r.change(Change { author: "ada", message: "", put: [File { path: "run", data: bytes("1"), mode: .Some("x") }, File { path: "link", data: bytes("run"), mode: .Some("l") }] })?
@@ -287,7 +287,7 @@ test "modes are kept until they are told otherwise" {
 }
 
 test "any bytes and any names come back" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let raw: Vec<u8> = [for_byte.to_u8() for for_byte in 0u32..256u32]
@@ -305,7 +305,7 @@ test "any bytes and any names come back" {
 }
 
 test "content that looks like a commit or a signature stays content" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "notes", "C hi\nD 2024-01-15T10:30:00\nno more")?
@@ -317,7 +317,7 @@ test "content that looks like a commit or a signature stays content" {
 }
 
 test "a snapshot has the files it is told and no other" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.snapshot(Snapshot { author: "ada", message: "1", files: [File.text("a", "1"), File.text("b", "1")] })?
@@ -332,7 +332,7 @@ test "a snapshot has the files it is told and no other" {
 }
 
 test "a snapshot follows the branch of its parent" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -347,7 +347,7 @@ test "a snapshot follows the branch of its parent" {
 }
 
 test "a commit is newer than its parent, also when the clock is behind" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
         let r = Repo.create(DB, .Some("p"))?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "1", put: [File.text("a", "1")], at: .Some(4_000_000_000_000) })?
@@ -362,7 +362,7 @@ test "a commit is newer than its parent, also when the clock is behind" {
 }
 
 test "the same commit twice is told" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let s = Snapshot { author: "ada", message: "1", files: [File.text("a", "1")], at: .Some(1_700_000_000_000) }
@@ -372,7 +372,7 @@ test "the same commit twice is told" {
 }
 
 test "a hash can be told by its start" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -390,7 +390,7 @@ test "a hash can be told by its start" {
 }
 
 test "folders" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "", put: [File.text(p, p) for p in ["top", "a/1", "a/b/2", "a/b/3", "a.b/4", "a0", "z/y/x"]] })?
@@ -408,7 +408,7 @@ test "folders" {
 }
 
 test "finding files" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "", put: [File.text(p, p) for p in ["a.md", "docs/b.md", "docs/c.txt"]] })?
@@ -419,7 +419,7 @@ test "finding files" {
 }
 
 test "a file that is larger than asked is refused" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "12345")?
@@ -431,7 +431,7 @@ test "a file that is larger than asked is refused" {
 }
 
 test "content that is a delta of other content" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "the first text of this file, long enough for a delta")?
@@ -453,7 +453,7 @@ test "content that is a delta of other content" {
 }
 
 test "verify finds content that was changed" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let _ = put(mut r, "a", "1")?
@@ -466,7 +466,7 @@ test "verify finds content that was changed" {
 }
 
 test "a manifest with a baseline" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let base = r.change(Change { author: "ada", message: "", put: [File.text("a", "1"), File.text("b", "1"), File.text("c", "1")] })?
@@ -484,7 +484,7 @@ test "a manifest with a baseline" {
 }
 
 test "a second reader sees each commit whole" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let w = fresh()?
         defer Repo.close(move w)
         let one = put(mut w, "a", "1")?

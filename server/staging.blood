@@ -15,7 +15,7 @@ priv fn trunk_only(branch: str) fails { foundry.Error } {
 }
 
 fn stage(req: StageInput) -> StageResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     trunk_only(req.branch)?
     for path in stage_paths(req) { check_client_path(path)? }
@@ -42,7 +42,7 @@ fn stage(req: StageInput) -> StageResult
     StageResult { staged: if present.len() > 0 { 0 } else { n }, pending_files: p.files.to_u32(), pending_bytes: p.bytes, present: present.clone() }
 }
 
-fn flush(req: FlushInput) -> FlushResult needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+fn flush(req: FlushInput) -> FlushResult needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     trunk_only(req.branch)?
     let r = foundry_server.writing_only(req.repo_name)?
     defer foundry_server.done(move r)

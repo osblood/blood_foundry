@@ -1,0 +1,101 @@
+/// The methods of `repo` about signatures, and the text that they sign.
+namespace foundry_server.repo
+
+fn commit_manifest(req: CommitRefInput) -> CommitManifest needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    let data = r.artifact(req.commit)?
+    let text = try { std.bytes.to_str(data)? } catch { _ => fail .Damaged("manifest is not UTF-8") }
+    CommitManifest { repo_name: req.repo_name.clone(), commit: req.commit.clone(), manifest: text }
+}
+
+fn list_signatures(req: SignaturesInput) -> Vec<SignatureInfo> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    [SignatureInfo { target: s.target.clone(), fingerprint: s.fingerprint.clone(), purpose: s.purpose.clone(), timestamp: s.time.clone(), signature_armored: s.armored.clone() } for s in r.signatures(req.commit)?]
+}
+
+priv fn signing_mode(word: str) -> SigningMode fails { foundry.Error } {
+    match word { "off" => .Off, "advisory" => .Advisory, "required" => .Required, _ => fail .Damaged("a signing mode $word") }
+}
+
+fn signing_policy(name: str) -> SigningPolicy needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let p = foundry_server.policy_at(foundry_server.file_of(name)?)?
+    SigningPolicy { repo_name: name.clone(), configured: p.signing is .Some(_), mode: signing_mode(p.signing ?? "off")?, root_keys: p.root_keys.clone() }
+}
+
+fn set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let keys: Vec<str> = []
+    for raw in req.root_keys {
+        let key = std.text.lower(std.text.trim(raw))
+        let good = key.len() >= 16
+        for i in 0..key.len() { let c = key.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { good = false } }
+        if !good { fail .Invalid("root key '$key' is not a lowercase-hex OpenPGP fingerprint") }
+        if !keys.contains(key) { keys.push(move key) }
+    }
+    let file = foundry_server.file_of(req.repo_name)?
+    let p = foundry_server.policy_at(file)?
+    p.signing = .Some(match req.mode { .Off => "off", .Advisory => "advisory", .Required => "required" })
+    p.root_keys = move keys
+    foundry_server.set_policy_at(file, p)?
+    signing_policy(req.repo_name)?
+}
+
+fn signing_health(name: str) -> SigningHealth
+    needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error }
+{
+    let mode = signing_policy(name)?.mode
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let (total, signed) = r.signed_count()?
+    let bare: Vec<str> = []
+    for b in r.branches()? { if r.signatures(b.tip)?.len() == 0 && !bare.contains(b.tip) { bare.push(b.tip.clone()) } }
+    SigningHealth {
+        repo_name: name.clone(), mode, total_commits: total.to_u64(), signed_commits: signed.to_u64(), unsigned_tips: move bare,
+        gap_count: foundry_server.House.gaps(foundry_server.file_of(name)?), signer_reachable: foundry_server.signer_answers() is .Ok(_),
+    }
+}
+
+/// A commit against the list of users as it was before it: the rule for commits that come from
+/// another Hero.
+fn verify_commit(req: CommitRefInput) -> CommitVerification
+    needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error }
+{
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    let out = CommitVerification { repo_name: req.repo_name.clone(), commit: req.commit.clone() }
+    let found = r.signatures(req.commit)?
+    if found.len() == 0 { out.detail = "no signature is stored for this commit"; return out }
+    out.signature_found = true
+    let data = r.artifact(req.commit)?
+    let m = foundry.Manifest.parse(data)?
+    let users: Option<foundry_server.Users> = if m.parents.len() == 0 { .None } else {
+        match (try r.read_at_most(m.parents[0], foundry_server.USERS, 1_048_576)) {
+            .Ok(text) => match foundry_server.Users.parse(text) { .Some(u) => .Some(u), .None => { out.detail = "the roster as of the parent commit exists but cannot be read"; return out } },
+            .Err(.NotFound(_)) => .None,
+            .Err(_) => { out.detail = "the roster as of the parent commit exists but cannot be read"; return out }
+        }
+    }
+    let why: Vec<str> = []
+    for s in found {
+        if s.purpose != foundry.COMMIT_PURPOSE { why.push("signature has purpose ${s.purpose}, not ${foundry.COMMIT_PURPOSE}"); continue }
+        let who: Option<foundry_server.User> = match users { .Some(u) => u.signer(s.fingerprint), .None => .None }
+        let .Some(user) = who else { why.push("issuer ${s.fingerprint} is not in the roster as of the parent commit"); continue }
+        let .Some(certificate) = user.certificate.clone() else { why.push("roster entry for ${s.fingerprint} carries no certificate"); continue }
+        let v = match foundry_server.checked(s.armored, data, certificate) { .Ok(v) => v.clone(), .Err(f) => { why.push("verifier unavailable: ${f.text}"); continue } }
+        let bound = std.text.lower(user.pubkey) == std.text.lower(m.author) || user.name == .Some(m.author.clone())
+        out.cryptographically_valid = v.cryptographically_valid
+        out.identity_valid = v.identity_valid
+        out.subkey_valid = v.subkey_valid
+        out.not_expired = v.not_expired
+        out.not_revoked = v.not_revoked
+        out.policy_accepted = v.policy_accepted
+        out.author_bound = bound
+        out.signer = user.pubkey.clone()
+        out.detail = v.detail.clone()
+        if bound && v.cryptographically_valid && v.identity_valid && v.subkey_valid && v.not_expired && v.not_revoked { return out }
+        if !bound && out.detail.len() == 0 { out.detail = "signature verifies but its roster entry does not match author '${m.author}'" }
+    }
+    if out.signer.len() == 0 { out.detail = std.text.join(why, "; ") }
+    out
+}

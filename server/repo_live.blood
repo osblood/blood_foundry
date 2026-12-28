@@ -1,7 +1,7 @@
 /// What the domain `repo` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.repo
 
-pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } {
+pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.tasks.Tasks } {
     fn repo_list_files(req: ListFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_files(req.repo_name, req.branch, req.directory)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_recent_files(req: RecentFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { recent_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_read_file(req: ReadFileInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_file(req.repo_name, req.branch, req.path)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -39,12 +39,12 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std
     fn repo_access_set(req: SetAccessInput) -> RepoUsersInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_access(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_get_settings(repo_name: str) -> RepoSettingsInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_settings(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_set_settings(req: SetSettingsInput) -> RepoSettingsInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_settings(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_list_signatures(req: SignaturesInput) -> std.Vec<SignatureInfo> fails { rpcbin.Fault } { rpcbin.not_made("repo_list_signatures")? }
-    fn repo_get_signing_policy(repo_name: str) -> SigningPolicy fails { rpcbin.Fault } { rpcbin.not_made("repo_get_signing_policy")? }
-    fn repo_set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy fails { rpcbin.Fault } { rpcbin.not_made("repo_set_signing_policy")? }
-    fn repo_get_signing_health(repo_name: str) -> SigningHealth fails { rpcbin.Fault } { rpcbin.not_made("repo_get_signing_health")? }
-    fn repo_verify_commit(req: CommitRefInput) -> CommitVerification fails { rpcbin.Fault } { rpcbin.not_made("repo_verify_commit")? }
-    fn repo_get_commit_manifest(req: CommitRefInput) -> CommitManifest fails { rpcbin.Fault } { rpcbin.not_made("repo_get_commit_manifest")? }
+    fn repo_list_signatures(req: SignaturesInput) -> std.Vec<SignatureInfo> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_signatures(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_signing_policy(repo_name: str) -> SigningPolicy fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { signing_policy(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_signing_policy(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_signing_health(repo_name: str) -> SigningHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { signing_health(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_verify_commit(req: CommitRefInput) -> CommitVerification fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { verify_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_commit_manifest(req: CommitRefInput) -> CommitManifest fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { commit_manifest(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_sync_push(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_push")? }
     fn repo_sync_pull(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_pull")? }
     fn repo_get_sync_keys(repo_name: str) -> SyncKeysInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_sync_keys")? }

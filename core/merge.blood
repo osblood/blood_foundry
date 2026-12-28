@@ -85,7 +85,7 @@ pub fn Repo.plan_merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs 
 }
 
 /// Merges, in one commit with both tips as parents.
-pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     let blocks: Vec<str> = []
     let done = atomic(mut r) { mut r =>
         let Plan { report, chosen } = plan(mut r, m)?

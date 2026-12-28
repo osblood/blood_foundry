@@ -1,7 +1,7 @@
 namespace foundry
 
 test "a branch goes its own way" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -21,7 +21,7 @@ test "a branch goes its own way" {
 }
 
 test "a branch name is used once, and must be a name" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -38,7 +38,7 @@ test "a branch name is used once, and must be a name" {
 }
 
 test "closing a branch hides it, and a commit opens it again" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -58,7 +58,7 @@ test "closing a branch hides it, and a commit opens it again" {
 }
 
 test "two leaves on one branch" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -71,7 +71,7 @@ test "two leaves on one branch" {
 }
 
 test "commits in the same millisecond have one order everywhere" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -82,7 +82,7 @@ test "commits in the same millisecond have one order everywhere" {
 }
 
 test "tags" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -102,7 +102,7 @@ test "tags" {
 }
 
 test "a tag moves, and goes" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
         let r = Repo.create(DB, .Some("p"))?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -121,7 +121,7 @@ test "a tag moves, and goes" {
 }
 
 test "a tag needs a good name, a commit and an author" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -135,7 +135,7 @@ test "a tag needs a good name, a commit and an author" {
 }
 
 test "deleting a tag leaves a branch of that name" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -145,7 +145,7 @@ test "deleting a tag leaves a branch of that name" {
 }
 
 test "what comes before what" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -164,7 +164,7 @@ test "what comes before what" {
 }
 
 test "the base of a criss-cross is the newest" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let t: i64 = 4_000_000_000_000
@@ -179,7 +179,7 @@ test "the base of a criss-cross is the newest" {
 }
 
 test "the history of one file" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -196,7 +196,7 @@ test "the history of one file" {
 }
 
 test "signatures" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = put(mut r, "a", "1")?
@@ -221,7 +221,7 @@ test "signatures" {
 }
 
 /// A repository with some of everything.
-priv fn full(mut r: Repo) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn full(mut r: Repo) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     let one = r.change(Change { author: "ada", message: "one", put: [File.text("a", "1\n2\n3\n"), File.text("d/b", "1")] })?
     let _ = r.create_branch("side", one, "bob")?
     let _ = put_on(mut r, "side", "a", "1\n2\n3\nside\n")?
@@ -233,7 +233,7 @@ priv fn full(mut r: Repo) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails {
 }
 
 test "a rebuild makes the same index again" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         full(mut r)?
@@ -248,7 +248,7 @@ test "a rebuild makes the same index again" {
 }
 
 test "another copy takes artifacts in any order" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         full(mut r)?
@@ -268,7 +268,7 @@ test "another copy takes artifacts in any order" {
 }
 
 test "artifacts that come one by one end the same" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         full(mut r)?
@@ -281,7 +281,7 @@ test "artifacts that come one by one end the same" {
 }
 
 test "a commit whose content comes later" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let one = r.change(Change { author: "ada", message: "", put: [File.text("a", "1"), File.text("b", "2")] })?
@@ -301,7 +301,7 @@ test "a commit whose content comes later" {
 }
 
 test "content that is not its hash refuses the lot" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = fresh()?
         defer Repo.close(move r)
         let good = Packed { hash: sha3_hex("good"), data: pack("good") }

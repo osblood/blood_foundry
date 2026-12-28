@@ -10,7 +10,7 @@ pub const NAME: str = "blood_foundry"
 pub const VERSION: str = "0.1.0"
 
 /// What runs for each call. Each method asks first whether the caller may: see access.blood.
-priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd } {
+priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         provide { rpcbin.Caller.Is(who) } {
             provide {
@@ -45,15 +45,15 @@ pub fn main() -> u8 {
         let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
         let shelf = std.sync.Mutex.new(Shelf.new())
         defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
-        provide { Allocator } { in_house(root, blocks, idle, shelf, bus, server, watch) }
+        provide { Allocator } { in_house(root, blocks, rpcbin.router(), idle, shelf, bus, server, watch) }
     }
 }
 
 /// Serves until it is told to stop. A part of its own, because a layer can hold only what was given.
-priv fn in_house(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shelf>, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
 {
-    provide { House.At(root, blocks, idle, shelf) } {
+    provide { House.At(root, blocks, router, idle, shelf) } { provide { Signer.Router } {
         let code = provide { App } {
             scope {
                 // This sleep ends when the task is cancelled, and a flush that runs is finished first.
@@ -66,5 +66,5 @@ priv fn in_house(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shelf>
         // Nobody stages any more. What waits goes into the history before this ends.
         flush_due(true)
         code
-    }
+    } }
 }

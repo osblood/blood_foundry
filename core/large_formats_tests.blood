@@ -22,7 +22,7 @@ test "one block of AES is the one of FIPS 197" {
 }
 
 test "a block opens again, and not when a byte is wrong" {
-    provide { zstd.Zstd } {
+    provide { zstd.Zstd, foundry.Signer.Nobody } {
         for n in [0u64, 1, 15, 16, 17, 31, 32, 33, 48, 1000, 70000] {
             for plain in [noise(n, 1), Vec.filled(n, 7u8)] {
                 let (block, sealed) = seal_block(plain)?
@@ -53,7 +53,7 @@ test "cuts follow the content" {
 }
 
 test "a list of blocks reads back, and no part of one does" {
-    provide { zstd.Zstd } {
+    provide { zstd.Zstd, foundry.Signer.Nobody } {
         let (block, _) = seal_block("abc")?
         let f = LargeFile { kind: .List, path: "dé/x", size: 12, hash: blake3_24("x"), blocks: [block, block] }
         let data = f.bytes()

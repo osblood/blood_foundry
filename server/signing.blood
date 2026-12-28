@@ -1,0 +1,80 @@
+/// Signatures of commits. hero_router holds the keys: it signs, and it checks.
+namespace foundry_server
+
+priv const PROFILE: str = "default"
+/// A commit waits for its signature while every other writer of the repository waits for it.
+priv const SIGN_MS: i64 = 2000
+priv const VERIFY_MS: i64 = 10_000
+priv const PROBE_MS: i64 = 1000
+
+priv fn silent(ms: i64) -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32000, text: "hero_router's signing domain did not answer within $ms ms" } }
+
+priv fn sign_there(req: foundry_server.router_signing.SignRequestParams) -> foundry_server.router_signing.Signature needs { House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = House.router()
+    try {
+        with_timeout(std.time.millis(SIGN_MS)) {
+            let peer = foundry_server.router_signing.at_router(router)?
+            defer foundry_server.router_signing.leave(peer)
+            provide { foundry_server.router_signing.SigningApi.Remote(peer) } { foundry_server.router_signing.SigningApi.sign_request(req)? }
+        }
+    } catch { std.tasks.Timeout => fail silent(SIGN_MS), _ => ? }
+}
+
+priv fn check_there(req: foundry_server.router_signing.SignVerifyParams) -> foundry_server.router_signing.VerifyResult needs { House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = House.router()
+    try {
+        with_timeout(std.time.millis(VERIFY_MS)) {
+            let peer = foundry_server.router_signing.at_router(router)?
+            defer foundry_server.router_signing.leave(peer)
+            provide { foundry_server.router_signing.SigningApi.Remote(peer) } { foundry_server.router_signing.SigningApi.sign_verify(req)? }
+        }
+    } catch { std.tasks.Timeout => fail silent(VERIFY_MS), _ => ? }
+}
+
+priv fn status_there() -> foundry_server.router_signing.SigningStatus needs { House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = House.router()
+    try {
+        with_timeout(std.time.millis(PROBE_MS)) {
+            let peer = foundry_server.router_signing.at_router(router)?
+            defer foundry_server.router_signing.leave(peer)
+            provide { foundry_server.router_signing.SigningApi.Remote(peer) } { foundry_server.router_signing.SigningApi.signing_status()? }
+        }
+    } catch { std.tasks.Timeout => fail silent(PROBE_MS), _ => ? }
+}
+
+/// Signs when the policy of the repository says so.
+pub layer Signer.Router: foundry.Signer needs { House, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    fn sign(file: str, commit: str) -> Option<foundry.Signed> fails { foundry.Error } {
+        let mode = policy_at(file)?.signing ?? "off"
+        if mode == "off" { return .None }
+        let data = std.bytes.of_str(commit)
+        let req = foundry_server.router_signing.SignRequestParams {
+            profile: PROFILE, purpose: .FoundryCommit, payload_b64: std.enc.base64_str(data, .Standard),
+            payload_traits: "raw:${data.len()}", description: "hero_foundry check-in manifest",
+        }
+        match (try sign_there(req)) {
+            .Ok(s) => .Some(foundry.Signed { armored: s.signature_armored.clone(), fingerprint: s.subkey_fingerprint.lower() }),
+            .Err(f) => {
+                if mode == "required" { fail .Signing(f.text) }
+                std.sys.Stdio.eprintln("a commit of $file is not signed: ${f.text}")
+                House.add_gap(file)
+                .None
+            }
+        }
+    }
+}
+
+fn signer_answers() -> Result<bool, rpcbin.Fault> needs { House, std.sys.Net, std.tasks.Tasks } {
+    match (try status_there()) { .Ok(_) => .Ok(true), .Err(f) => .Err(f.clone()) }
+}
+
+fn signing_identity() -> foundry_server.server.SigningIdentityInfo needs { House, std.sys.Net, std.tasks.Tasks } {
+    let found = signer_answers()
+    foundry_server.server.SigningIdentityInfo { profile: PROFILE, reachable: found is .Ok(_), detail: match found { .Ok(_) => "", .Err(f) => f.text.clone() } }
+}
+
+/// What the router says of a signature by the key of `certificate`.
+fn checked(armored: str, data: Vec<u8>, certificate: str) -> Result<foundry_server.router_signing.VerifyResult, rpcbin.Fault> needs { House, std.sys.Net, std.tasks.Tasks } {
+    let req = foundry_server.router_signing.SignVerifyParams { signature_armored: armored.clone(), payload_b64: std.enc.base64_str(data, .Standard), purpose: .FoundryCommit, certificate_armored: certificate.clone() }
+    try check_there(req)
+}

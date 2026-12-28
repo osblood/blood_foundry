@@ -73,6 +73,14 @@ pub fn Users.right_of(u: Users, keys: Vec<str>) -> Option<Right> {
     if u.public_read { .Some(.Read) } else { .None }
 }
 
+/// Who has the key with this fingerprint: admins first, then writers, then readers.
+pub fn Users.signer(u: Users, fingerprint: str) -> Option<User> {
+    for list in [u.admins.clone(), u.writers.clone(), u.readers.clone()] {
+        for x in list { if x.fingerprint is .Some(f) && f.lower() == fingerprint.lower() { return .Some(x.clone()) } }
+    }
+    .None
+}
+
 /// What the file of a repository says. `configured` is false when there is no file.
 pub struct Listed { pub configured: bool, pub users: Users }
 

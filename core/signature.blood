@@ -15,6 +15,19 @@ pub struct Signature {
     pub armored: str
 }
 
+/// What a signer made of the text of a commit.
+pub struct Signed { pub armored: str, pub fingerprint: str }
+
+/// Signs commits as they are made, inside the transaction of the commit. This library knows no keys.
+pub shareable service Signer {
+    /// `.None`: this commit gets no signature. A failure stops the commit.
+    fn sign(file: str, commit: str) -> Option<Signed> fails { Error }
+}
+
+pub layer Signer.Nobody: Signer {
+    fn sign(file: str, commit: str) -> Option<Signed> fails { Error } { .None }
+}
+
 /// The cards. There is never a U card: that is what keeps it from being read as a commit.
 pub fn Signature.text(s: Signature) -> str {
     let out: str = ""

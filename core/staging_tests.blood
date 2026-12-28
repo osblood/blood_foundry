@@ -5,7 +5,7 @@ priv fn batch(author: str, put: Vec<File>, remove: Vec<str>) -> Batch { Batch { 
 priv fn names(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } { [e.path.clone() for e in r.tree(r.tip("")?)?] }
 
 test "a burst of staged writes is one commit" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = Repo.create("/db.foundry", .None)?
         defer Repo.close(move r)
         let s = Staging.open("/staged.db")?
@@ -29,7 +29,7 @@ test "a burst of staged writes is one commit" {
 }
 
 test "each author has a commit" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = Repo.create("/db.foundry", .None)?
         defer Repo.close(move r)
         let s = Staging.open("/staged.db")?
@@ -42,7 +42,7 @@ test "each author has a commit" {
 }
 
 test "one after the other, when an author builds on the other" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = Repo.create("/db.foundry", .None)?
         defer Repo.close(move r)
         let s = Staging.open("/staged.db")?
@@ -58,7 +58,7 @@ test "one after the other, when an author builds on the other" {
 }
 
 test "what must be absent, and what cannot be" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = Repo.create("/db.foundry", .None)?
         defer Repo.close(move r)
         let s = Staging.open("/staged.db")?

@@ -5,6 +5,8 @@ namespace foundry_server
 pub shareable service House {
     fn root() -> str
     fn blocks() -> str
+    /// hero_router, which signs for this Hero and knows its groups.
+    fn router() -> rpcbin.Peer
     /// Staged writes are committed when nothing was staged for so many milliseconds.
     fn idle_ms() -> i64
     fn store() -> Option<foundry.Store>
@@ -15,11 +17,15 @@ pub shareable service House {
     fn is_time() -> bool
     fn waits(file: str) -> Option<Waits>
     fn keep_waits(file: str, w: Waits)
+    /// A commit that should have been signed was not. How many since this started.
+    fn add_gap(file: str)
+    fn gaps(file: str) -> u64
 }
 
-pub layer House.At(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shelf>): House {
+pub layer House.At(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>): House {
     fn root() -> str { root.clone() }
     fn blocks() -> str { blocks.clone() }
+    fn router() -> rpcbin.Peer { router.clone() }
     fn idle_ms() -> i64 { idle }
     fn store() -> Option<foundry.Store> { shelf.with { mut s => s.store.clone() } }
     fn keep_store(s: foundry.Store) { shelf.with { mut h => h.store = .Some(s.clone()) } }
@@ -27,6 +33,8 @@ pub layer House.At(root: str, blocks: str, idle: i64, shelf: std.sync.Mutex<Shel
     fn give(move r: foundry.Repo) -> Vec<foundry.Repo> { shelf.with { mut s => s.give(move r) } }
     fn waits(file: str) -> Option<Waits> { shelf.with { mut s => s.waits.get_cloned(file) } }
     fn keep_waits(file: str, w: Waits) { shelf.with { mut s => s.waits.insert(file.clone(), w.clone()) } }
+    fn add_gap(file: str) { shelf.with { mut s => s.gaps.insert(file.clone(), (s.gaps.get_cloned(file) ?? 0) + 1) } }
+    fn gaps(file: str) -> u64 { shelf.with { mut s => s.gaps.get_cloned(file) ?? 0 } }
     fn is_time() -> bool { shelf.with { mut s => s.is_time() } }
     fn old(file: str) -> Vec<foundry.Repo> { shelf.with { mut s => s.old(file) } }
 }
@@ -53,6 +61,7 @@ pub fn fault_of(e: foundry.Error) -> rpcbin.Fault {
         .TooLarge { max } => refused("too_large: more than $max bytes"),
         .Moved { branch, .. } => refused("write_conflict: $branch moved"),
         .Conflicts(paths) => refused("conflicts: $paths"),
+        .Signing(why) => internal("Commit signing failed: $why"),
         .Damaged(what) => internal("damaged: $what"),
         .Io { path, why } => internal("$path: $why"),
         .Db(why) => internal("database: $why"),
@@ -162,7 +171,7 @@ pub fn reading(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Ran
 }
 
 /// To write. What was staged is committed first, so that this comes after it.
-pub fn writing(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error } {
+pub fn writing(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = writing_only(name)?
     errdefer foundry.Repo.close(move r)
     let _ = flushed(name, mut r, FLUSHED)?
@@ -182,14 +191,14 @@ pub fn writing_only(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sy
 pub const FLUSHED: str = "Commit staged changes"
 
 /// The commit, or "", and how many paths.
-pub fn flushed(name: str, mut r: foundry.Repo, message: str) -> (str, u64) needs { House, std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { foundry.Error } {
+pub fn flushed(name: str, mut r: foundry.Repo, message: str) -> (str, u64) needs { House, std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let .Some(s) = staging_of(name)? else { return ("", 0) }
     defer staging_done(move s)
     s.flush(mut r, message)?
 }
 
 /// Commits what is staged and due, in every repository; with `all`, also what is not due.
-pub fn flush_due(all: bool) needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd } {
+pub fn flush_due(all: bool) needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, zstd.Zstd, foundry.Signer } {
     let found: Vec<str> = names() catch { e => { std.sys.Stdio.eprintln("staged writes: $e"); return } }
     for name in found {
         try {

@@ -14,7 +14,7 @@ priv fn prose(n: u64, seed: u64) -> Vec<u8> {
     out
 }
 
-priv fn put_data(mut r: Repo, path: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn put_data(mut r: Repo, path: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { Error } {
     r.change(Change { author: "ada", message: "put $path", put: [File { path: path.clone(), data: data.clone() }] })?
 }
 
@@ -51,7 +51,7 @@ priv fn blocks_on_disk() -> u64 needs { std.sys.Fs } fails { Error } {
 }
 
 /// A repository with one large file `big`, closed again.
-priv fn made_with(folder: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Error } {
+priv fn made_with(folder: str, data: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Error } {
     let r = attached(folder)?
     defer Repo.close(move r)
     put_data(mut r, "big", data)?
@@ -74,7 +74,7 @@ priv fn leave_behind(folder: str, data: Vec<u8>) -> LargeFile needs { std.sys.Fs
 }
 
 test "a large file lies in the store and reads as any other" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let big = prose(700_000, 1)
@@ -94,7 +94,7 @@ test "a large file lies in the store and reads as any other" {
 }
 
 test "without a store the lists show, and a commit there keeps the files" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let data = prose(300_000, 2)
         let _ = made_with("/a", data)?
         {
@@ -112,7 +112,7 @@ test "without a store the lists show, and a commit there keeps the files" {
 }
 
 test "a file goes over the limit and back, and its history stays one" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let one = put(mut r, "f", "short")?
@@ -132,7 +132,7 @@ test "a file goes over the limit and back, and its history stays one" {
 }
 
 test "the same content is there once, and a change costs the blocks around it" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let data = noise(2_000_000, 1)
         let _ = made_with("/a", data)?
         let n = blocks_on_disk()?
@@ -152,7 +152,7 @@ test "the same content is there once, and a change costs the blocks around it" {
 }
 
 test "an earlier version that names a wrong block for a content does no harm" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let data = prose(500_000, 1)
@@ -176,7 +176,7 @@ test "an earlier version that names a wrong block for a content does no harm" {
 }
 
 test "a large file that is moved is not packed again" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let data = prose(500_000, 1)
@@ -196,7 +196,7 @@ test "a large file that is moved is not packed again" {
 }
 
 test "large files merge: by lines, by side, and by mode" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let base = prose(150_000, 1)
@@ -220,7 +220,7 @@ test "large files merge: by lines, by side, and by mode" {
 }
 
 test "only blocks that nobody needs are freed, and only after their time" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let kept = noise(400_000, 1)
         let c = made_with("/a", kept)?
         let n = blocks_on_disk()?
@@ -246,7 +246,7 @@ test "only blocks that nobody needs are freed, and only after their time" {
 }
 
 test "a block that another repository needs stays" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let data = noise(400_000, 1)
         let c = made_with("/b", data)?
         let _ = made_with("/a", prose(100_000, 1))?
@@ -266,7 +266,7 @@ test "a block that another repository needs stays" {
 }
 
 test "a commit that lands while blocks are freed keeps its blocks" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let _ = made_with("/a", noise(300_000, 1))?
         let r = again("/a")?
         defer Repo.close(move r)
@@ -285,7 +285,7 @@ test "a commit that lands while blocks are freed keeps its blocks" {
 }
 
 test "a lost index is made again, and frees nothing while a repository is away" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let a = made_with("/a", noise(300_000, 1))?
         let _ = made_with("/b", noise(300_000, 2))?
         let _ = leave_behind("/a", noise(300_000, 3))?
@@ -308,7 +308,7 @@ test "a lost index is made again, and frees nothing while a repository is away" 
 }
 
 test "a copied folder gets its own id, a moved one keeps it" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let c = made_with("/a", noise(300_000, 1))?
         let id = note("/a/$SOURCE_FILE")?
         std.sys.Fs.make_dir_all("/copy")?
@@ -332,7 +332,7 @@ test "a copied folder gets its own id, a moved one keeps it" {
 }
 
 test "damage in a block is told, and never given as content" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let c = made_with("/a", noise(300_000, 1))?
         let first = std.sys.Fs.list("$STORE/blobs")?[0].name.clone()
         let second = std.sys.Fs.list("$STORE/blobs/$first")?[0].name.clone()
@@ -355,7 +355,7 @@ test "damage in a block is told, and never given as content" {
 }
 
 test "a store of another kind is refused" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         assert Store.open(STORE)?.root() == STORE
         assert note("$STORE/meta/payload-backend")? == .Some("the filesystem\n")
         for (name, text) in [("payload-migration", "copying HeroDB\n"), ("payload-migration", "nonsense"), ("payload-backend", "HeroDB\n")] {
@@ -370,7 +370,7 @@ test "a store of another kind is refused" {
 }
 
 test "a list that is itself large goes in the store too" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let store = Store.open(STORE)?
@@ -389,7 +389,7 @@ test "a list that is itself large goes in the store too" {
 
 test "whatever is done to large files, every version reads back and nothing extra stays" (seed: u64) {
     let t = std.rand.seeded(seed)
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let r = attached("/a")?
         defer Repo.close(move r)
         let now = noise(100_000 + t.below(200_000), seed)
@@ -425,7 +425,7 @@ test "whatever is done to large files, every version reads back and nothing extr
 }
 
 test "a repository that the store knows is attached without a change to the store" {
-    provide { zstd.Zstd, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let data = prose(200_000, 3)
         let _ = made_with("/a", data)?
         let epoch = ask_store("SELECT epoch FROM claim_state")?

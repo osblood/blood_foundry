@@ -64,7 +64,7 @@ fn get_users(name: str) -> RepoUsersInfo needs { foundry_server.House, std.sys.F
 
 /// A list that cannot be read is replaced whole: that repairs it.
 fn set_users(req: SetUsersInput) -> RepoUsersInfo
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let users: foundry_server.Users = match (try foundry_server.users_of(req.repo_name)) {
         .Ok(l) => l.users.clone(), .Err(.Damaged(_)) => foundry_server.Users { version: 1 }, .Err(e) => fail e,
@@ -76,7 +76,7 @@ fn set_users(req: SetUsersInput) -> RepoUsersInfo
 }
 
 fn set_access(req: SetAccessInput) -> RepoUsersInfo
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let users = foundry_server.users_of(req.repo_name)?.users
     if req.listable is .Some(x) { users.listable = x }
@@ -87,10 +87,10 @@ fn set_access(req: SetAccessInput) -> RepoUsersInfo
 }
 
 priv fn commit_users(name: str, users: foundry_server.Users) -> RepoUsersInfo
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { foundry.Error }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let r = foundry_server.writing(name)?
     defer foundry_server.done(move r)
-    let _ = r.change(foundry.Change { author: foundry_server.author(), message: "Update user access lists", put: [foundry.File.text(foundry_server.USERS, users.text())] })?
+    let _ = foundry_server.repo.changed(mut r, foundry.Change { author: foundry_server.author(), message: "Update user access lists", put: [foundry.File.text(foundry_server.USERS, users.text())] })?
     users_told(name, true, users)
 }

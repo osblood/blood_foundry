@@ -1,7 +1,7 @@
 /// What the domain `issues` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.issues
 
-pub layer IssuesApi.Live: IssuesApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, std.sys.Stdio } {
+pub layer IssuesApi.Live: IssuesApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Stdio } {
     fn project_list() -> std.Vec<Project> fails { rpcbin.Fault } { 
         let names: Vec<str> = try { foundry_server.names()? } catch { e => fail foundry_server.fault_of(e) }
         foundry_server.issues.project_list([n.clone() for n in names if foundry_server.may_read(n)])

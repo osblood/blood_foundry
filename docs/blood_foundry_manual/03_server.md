@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 82 of the 121 methods work. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 89 of the 121 methods work. The others answer that they are not written yet.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -20,6 +20,7 @@ make logs
 | Staging | `repo_stage` answers at once and shows in the files; it is committed after 10 seconds without another |
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
+| Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
 | Projects | projects, issues, comments, milestones, boards, labels |
 
 ## What does not work yet
@@ -27,9 +28,8 @@ make logs
 | Part | Methods |
 |---|---|
 | Sync with another Hero, sharing, remotes | 21 |
-| Signing | 6 |
 | Web sync | 9 |
-| The raw manifest of a commit, export and import | 3 |
+| Export and import | 2 |
 
 Also other than in Rust:
 
@@ -37,6 +37,10 @@ Also other than in Rust:
 - **Staged files over 64 KiB** are committed at once.
 
 **A staged write does not wait for the disk**, here and in Rust. It is still there after a crash of the program, but the last ones can be lost when the power fails. A commit is on the disk when it is answered.
+
+**A write that changes nothing makes no commit**, here and in Rust: the answer has `no-changes` as its commit.
+
+**The signing policy stays on this Hero**, in `db.foundry.policy.json` beside the repository. With `advisory` a commit that cannot be signed lands and is counted; with `required` it is refused.
 
 ## Called as JSON
 

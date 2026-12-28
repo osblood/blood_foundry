@@ -140,7 +140,7 @@ priv fn is_there(entries: Vec<Entry>, over: Map<str, bool>, path: str) -> bool {
 
 /// Commits all that waits: one commit for each author. Gives the last one, "" for none, and how
 /// many paths. When it stops halfway, what was staged is still there.
-pub fn Staging.flush(mut s: Staging, mut r: Repo, message: str) -> (str, u64) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+pub fn Staging.flush(mut s: Staging, mut r: Repo, message: str) -> (str, u64) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     if number(mut s.side, "SELECT 1 FROM staged LIMIT 1", [])? is .None { return ("", 0) }
     // If a power failure undid this, old writes would come back later, on top of newer commits.
     wait_for_disk(mut s.side, true)?
@@ -157,11 +157,12 @@ pub fn Staging.flush(mut s: Staging, mut r: Repo, message: str) -> (str, u64) ne
             .Err(e) => fail e,
         }
         let _ = run(mut side, "DELETE FROM staged", [])?
-        (commit, all.len())
+        let n = if commit.len() == 0 { 0 } else { all.len() }
+        (commit, n)
     }?
 }
 
-priv fn by_author(mut r: Repo, all: Vec<Staged>, authors: Vec<str>, message: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn by_author(mut r: Repo, all: Vec<Staged>, authors: Vec<str>, message: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     let last: str = ""
     for author in authors {
         let hash = commit_staged(mut r, all, .Some(author.clone()), author, message)?
@@ -171,10 +172,10 @@ priv fn by_author(mut r: Repo, all: Vec<Staged>, authors: Vec<str>, message: str
 }
 
 /// "" when nothing would change.
-priv fn commit_staged(mut r: Repo, all: Vec<Staged>, only: Option<str>, author: str, message: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+priv fn commit_staged(mut r: Repo, all: Vec<Staged>, only: Option<str>, author: str, message: str) -> str needs { std.sys.Fs, std.sys.Clock, zstd.Zstd, Signer } fails { Error } {
     let there: Set<str> = Set.new()
     if tip_of(mut r, TRUNK)? is .Some(tip) { for e in r.tree(tip)? { let _ = there.insert(e.path.clone()) } }
-    let c = Change { author: author.clone(), message: message.clone() }
+    let c = Change { author: author.clone(), message: message.clone(), only_new: true }
     for w in all {
         if only is .Some(who) && who != w.author { continue }
         match w.data {
