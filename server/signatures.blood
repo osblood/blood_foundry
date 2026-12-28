@@ -34,6 +34,8 @@ fn set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy needs { found
         if !keys.contains(key) { keys.push(move key) }
     }
     let file = foundry_server.file_of(req.repo_name)?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
     let p = foundry_server.policy_at(file)?
     p.signing = .Some(match req.mode { .Off => "off", .Advisory => "advisory", .Required => "required" })
     p.root_keys = move keys

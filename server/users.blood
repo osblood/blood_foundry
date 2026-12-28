@@ -1,21 +1,16 @@
 /// The lists of who may use a repository.
 namespace foundry_server.repo
 
-priv fn is_hex(text: str) -> bool {
-    for i in 0..text.len() { let c = text.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
-    true
-}
-
 /// A key that is no key is refused: it would sit in the list and let nobody in.
 priv fn users_in(title: str, entries: Vec<UserEntry>) -> Vec<foundry_server.User> fails { foundry.Error } {
     let seen: Set<str> = Set.new()
     let out: Vec<foundry_server.User> = []
     for e in entries {
         let key = e.pubkey.trim().lower()
-        if (key.len() != 64 && key.len() != 40) || !is_hex(key) { fail .Invalid("$title: '${e.pubkey}' is neither a 64-hex router key nor a 40-hex user key") }
+        if (key.len() != 64 && key.len() != 40) || !foundry_server.is_hex(key) { fail .Invalid("$title: '${e.pubkey}' is neither a 64-hex router key nor a 40-hex user key") }
         if !seen.insert(key.clone()) { continue }
         let mark = e.fingerprint.trim().lower()
-        if mark.len() > 0 && (mark.len() < 16 || !is_hex(mark)) { fail .Invalid("$title: '${e.fingerprint}' is not a lowercase-hex OpenPGP fingerprint") }
+        if mark.len() > 0 && (mark.len() < 16 || !foundry_server.is_hex(mark)) { fail .Invalid("$title: '${e.fingerprint}' is not a lowercase-hex OpenPGP fingerprint") }
         let cert = e.certificate.trim().clone()
         if cert.len() > 0 && !(cert.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----") && cert.contains("-----END PGP PUBLIC KEY BLOCK-----")) {
             fail .Invalid("$title: certificate for '$key' is not an armored OpenPGP public key block")
@@ -43,15 +38,8 @@ priv fn groups_in(field: str, groups: Vec<str>) -> Vec<str> fails { foundry.Erro
     let out: Vec<str> = []
     for raw in groups {
         let bad = "$field: '$raw' is not a valid group reference (expected 'local:<group>' or '<node>:<circle>')"
-        let text = raw.trim().clone()
-        let colon = std.bytes.find_byte(text, 0, text.len(), ':')
-        if colon == text.len() { fail .Invalid(bad) }
-        let node = text[0..colon].trim().clone()
-        let rest = text[colon + 1..text.len()].trim().clone()
-        if node.len() == 0 || node.len() > 64 || rest.len() == 0 || rest.contains("/") { fail .Invalid(bad) }
-        for i in 0..node.len() { let c = std.text.ascii_lower(node.byte(i)); if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail .Invalid(bad) } }
-        for i in 0..rest.len() { if rest.byte(i) < 32 || rest.byte(i) == 127 { fail .Invalid(bad) } }
-        let one = "${node.lower()}:$rest"
+        let .Some((node, rest)) = foundry_server.group_parts(raw) else { fail .Invalid(bad) }
+        let one = "$node:$rest"
         if !out.contains(one) { out.push(move one) }
     }
     out

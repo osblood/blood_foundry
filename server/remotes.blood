@@ -1,0 +1,152 @@
+/// The foundries on other Heroes that this one knows by name, in `.remotes.json` beside its repositories.
+namespace foundry_server.server
+
+priv const ROUTER_MS: i64 = 8000
+priv const PROBE_MS: i64 = 15_000
+priv const OWN_KEY_MS: i64 = 2000
+/// The router uses these words in its addresses.
+priv const TAKEN: [str; 9] = ["local", "api", "ui", "docs", "mcp", "admin", "web", "js", "python"]
+
+@derive(std.Json)
+struct Remote { pub name: str, pub mycelium_pubkey: str, pub foundry_fingerprint: Option<str> = .None, pub description: Option<str> = .None }
+
+priv fn remotes_path() -> str needs { foundry_server.House } { "${foundry_server.House.root()}/.remotes.json" }
+
+priv fn remotes() -> Vec<Remote> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let path = remotes_path()
+    if !foundry_server.there(path)? { return [] }
+    let data = try { std.sys.Fs.read(path)? } catch { e => fail foundry_server.io_error(path, e) }
+    match (try std.json.decode_bytes<Vec<Remote>>(data)) { .Ok(all) => all, .Err(_) => fail .Damaged(path) }
+}
+
+priv fn keep_remotes(all: Vec<Remote>) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let path = remotes_path()
+    try { std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(all)))? } catch { e => fail foundry_server.io_error(path, e) }
+}
+
+fn remote_name(raw: str) -> str fails { foundry.Error } {
+    let name = raw.trim().lower()
+    if name.len() == 0 || name.len() > 64 { fail .Invalid("name must be 1..=64 characters (lowercase letters, digits, '-' or '_')") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if i == 0 && !plain { fail .Invalid("name must start with a letter or digit") }
+        if !plain && c != '-' && c != '_' { fail .Invalid("name may contain only lowercase letters, digits, '-' and '_'") }
+    }
+    for w in TAKEN { if name == w { fail .Invalid("name '$name' is reserved by hero_router") } }
+    name
+}
+
+priv fn key64(raw: str, field: str) -> str fails { foundry.Error } {
+    let k = raw.trim().lower()
+    if k.len() != 64 || !foundry_server.is_hex(k) { fail .Invalid("$field must be 64 hexadecimal characters") }
+    k
+}
+
+priv fn some_text(raw: Option<str>) -> Option<str> { let t = (raw.clone() ?? "").trim().clone(); if t.len() == 0 { .None } else { .Some(t) } }
+
+priv fn remote_told(r: Remote) -> RemoteFoundry { RemoteFoundry { name: r.name.clone(), mycelium_pubkey: r.mycelium_pubkey.clone(), foundry_fingerprint: r.foundry_fingerprint.clone(), description: r.description.clone() } }
+
+fn list_remotes() -> Vec<RemoteFoundry> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } { [remote_told(r) for r in remotes()?] }
+
+fn set_remote(req: SetRemoteFoundryInput) -> RemoteFoundry needs { foundry_server.House, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { foundry.Error } {
+    let name = remote_name(req.name)?
+    let key = key64(req.mycelium_pubkey, "mycelium_pubkey")?
+    let mark: Option<str> = match some_text(req.foundry_fingerprint) { .Some(f) => .Some(key64(f, "foundry_fingerprint")?), .None => .None }
+    let r = Remote { name, mycelium_pubkey: key, foundry_fingerprint: mark, description: some_text(req.description) }
+    put_remote(r, true)?
+    let out = remote_told(r)
+    match (try known_to_router(r)) { .Ok(_) => { out.router_registered = .Some(true) }, .Err(f) => { out.router_registered = .Some(false); out.router_warning = .Some("hero_router remoting: ${f.text}") } }
+    out
+}
+
+/// With `new` false only one that is still there is changed.
+priv fn put_remote(r: Remote, new: bool) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let held = foundry.hold(remotes_path())?
+    defer foundry.let_off(move held)
+    let all = remotes()?
+    for x in all { if x.mycelium_pubkey == r.mycelium_pubkey && x.name != r.name { fail .Invalid("mycelium_pubkey is already registered under remote '${x.name}'") } }
+    let n = all.len()
+    all.retain() { x => x.name != r.name }
+    if !new && all.len() == n { return }
+    all.push(r.clone())
+    all.sort_by_key({ x => x.name.clone() })
+    keep_remotes(all)?
+}
+
+fn remove_remote(raw: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let name = raw.trim().lower()
+    if name.len() == 0 { fail .Invalid("name is required") }
+    let held = foundry.hold(remotes_path())?
+    defer foundry.let_off(move held)
+    let all = remotes()?
+    let n = all.len()
+    all.retain() { x => x.name != name }
+    if all.len() == n { return false }
+    keep_remotes(all)?
+    true
+}
+
+priv fn silent(ms: i64) -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32000, text: "no answer within ${ms / 1000}s" } }
+
+/// The router reaches only Heroes that it knows. One it knows already keeps its name there.
+priv fn known_to_router(r: Remote) needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(ROUTER_MS)) { tell_router(router, r)? } } catch { std.tasks.Timeout => fail silent(ROUTER_MS), _ => ? }
+}
+
+priv fn tell_router(router: rpcbin.Peer, r: Remote) needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer) } {
+        if (try foundry_server.others.RemotingApi.remote_view_get(r.mycelium_pubkey)) is .Ok(v) && v.remote.name.trim().len() > 0 { return }
+        let _ = foundry_server.others.RemotingApi.remote_router_set(foundry_server.others.RemoteRouter { pubkey: r.mycelium_pubkey.clone(), name: r.name.clone(), description: r.description.clone() })?
+    }
+}
+
+/// Says hello to it, and keeps the fingerprint it gives. `.None` when there is no such name.
+fn probe_remote(raw: str) -> Option<RemoteFoundryProbeResult> needs { foundry_server.House, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { foundry.Error } {
+    let name = raw.trim().lower()
+    let known = [r.clone() for r in remotes()? if r.name == name]
+    if known.len() == 0 { return .None }
+    let r = known[0].clone()
+    let router = foundry_server.House.router()
+    let out = RemoteFoundryProbeResult { name, mycelium_pubkey: r.mycelium_pubkey.clone() }
+    let found: Result<(PingResult, str, str), rpcbin.Fault> = try {
+        try { with_timeout(std.time.millis(PROBE_MS)) { hello(router, r.mycelium_pubkey)? } } catch { std.tasks.Timeout => fail silent(PROBE_MS), _ => ? }
+    }
+    match found {
+        .Err(f) => { out.error = f.text.clone() },
+        .Ok((ping, mark, why)) => { out.reachable = ping.ok; out.r#service = ping.r#service.clone(); out.version = ping.version.clone(); out.foundry_fingerprint = mark.clone(); out.error = why.clone() },
+    }
+    if out.foundry_fingerprint.len() == 64 && foundry_server.is_hex(out.foundry_fingerprint) { put_remote(Remote { foundry_fingerprint: .Some(out.foundry_fingerprint.clone()), ..r }, false)? }
+    .Some(out)
+}
+
+priv fn hello(router: rpcbin.Peer, key: str) -> (PingResult, str, str) needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_foundry", .Some(key.clone()))?
+    defer foundry_server.others.leave(router, peer)
+    provide { ServerApi.Remote(peer) } {
+        let ping = ServerApi.server_ping()?
+        match (try ServerApi.server_get_sync_identity()) {
+            .Ok(id) => (ping, id.fingerprint.trim().lower(), ""),
+            .Err(f) => (ping, "", "ping ok, identity unavailable: ${f.text}"),
+        }
+    }
+}
+
+/// The key of this Hero on the network of Heroes, or "" when the router does not say it soon.
+priv fn own_key() -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(OWN_KEY_MS)) { asked_key(router)? } } catch { std.tasks.Timeout => fail silent(OWN_KEY_MS), _ => ? }
+}
+
+priv fn asked_key(router: rpcbin.Peer) -> str needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer) } { foundry_server.others.RemotingApi.info_get()?.pubkey }
+}
+
+fn sync_identity() -> SyncIdentityInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error } {
+    SyncIdentityInfo { fingerprint: foundry.sync_fingerprint(foundry_server.House.root())?, configured: true, mycelium_pubkey: own_key() ?? "" }
+}

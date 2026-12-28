@@ -1,0 +1,157 @@
+/// What other services know that this one asks for: who is in a group or a circle, and which
+/// Heroes the router can reach. Only what is used here, and as their schemas have it.
+namespace foundry_server.others
+
+/// hero_communicator: groups of contacts.
+@derive(rpcbin.Wire)
+pub struct Group {
+    pub name: str, pub description: str = "", pub member_sids: Vec<str> = [], pub color: str = "", pub summary: str = "",
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Copy)
+pub enum ContactTrust { Allowed, Blocked, Unknown }
+
+@derive(rpcbin.Wire)
+pub struct EmailAddress { pub label: str = "", pub value: str = "" }
+
+@derive(rpcbin.Wire)
+pub struct PhoneNumber { pub label: str = "", pub value: str = "" }
+
+@derive(rpcbin.Wire)
+pub struct Contact {
+    pub display_name: str = "", pub first_name: str = "", pub last_name: str = "", pub ledger_name: str = "",
+    pub org: str = "", pub title: str = "", pub address: str = "", pub public_key: str = "", pub trust: ContactTrust = .Unknown,
+    pub emails: Vec<EmailAddress> = [], pub phones: Vec<PhoneNumber> = [], pub tags: Vec<str> = [], pub notes: str = "",
+    pub avatar_url: str = "", pub birthday: str = "", pub is_favorite: bool = false, pub source: str = "", pub external_id: str = "",
+    pub orgs: Vec<str> = [], pub city: str = "", pub country: str = "", pub summary: str = "", pub trashed: bool = false,
+    pub reach_off: Vec<str> = [],
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "groups")
+pub shareable service GroupsApi { fn group_list_full() -> Vec<Group> fails { rpcbin.Fault } }
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "contacts")
+pub shareable service ContactsApi { fn contact_list_full() -> Vec<Contact> fails { rpcbin.Fault } }
+
+/// hero_aggregator: circles of people, on another Hero.
+@derive(rpcbin.Wire, std.Copy)
+pub enum CircleMode { Open, ModeratedSubmissions, ModeratedMembers, InviteOnly }
+
+@derive(rpcbin.Wire, std.Copy)
+pub enum MemberRole { Member, Moderator, Admin }
+
+@derive(rpcbin.Wire, std.Copy, std.Eq)
+pub enum AdmissionStatus { Pending, Approved, Rejected, Removed }
+
+@derive(rpcbin.Wire)
+pub struct Circle {
+    pub slug: str, pub display_name: str = "", pub description: str = "", pub mode: CircleMode = .Open, pub visibility: str = "",
+    pub domains: Vec<str> = [], pub founder_user_key: str = "", pub foundry_repo: Option<str> = .None, pub sig_armored: str = "",
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct CircleMember {
+    pub circle_sid: str, pub member_user_key: str, pub role: MemberRole = .Member, pub status: AdmissionStatus,
+    pub approved_by_key: Option<str> = .None, pub sig_armored: str = "",
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "circles")
+pub shareable service CirclesApi {
+    fn circle_list_full() -> Vec<Circle> fails { rpcbin.Fault }
+    fn circle_member_list_full() -> Vec<CircleMember> fails { rpcbin.Fault }
+}
+
+/// hero_router: the Heroes it reaches.
+@derive(rpcbin.Wire)
+pub struct RemoteRouter {
+    pub pubkey: str = "", pub note: Option<str> = .None, pub name: str = "", pub label: Option<str> = .None, pub description: Option<str> = .None,
+    pub services: Option<Vec<str>> = .None, pub ui_source_local: bool = true,
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct AccessRule { pub r#service: str = "", pub domain: str = "", pub method: str = "" }
+
+@derive(rpcbin.Wire)
+pub struct AccessGrant {
+    pub subject: str = "", pub admin: bool = false, pub access: Vec<AccessRule> = [], pub invite_sid: Option<str> = .None, pub device: Option<str> = .None,
+    pub granted_by: Option<str> = .None, pub expires_at: Option<rpcbin.Time> = .None, pub note: Option<str> = .None,
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Copy)
+pub enum CallerRole { Box, Admin, Peer, Stranger }
+
+@derive(rpcbin.Wire)
+pub struct DomainAccess { pub domain: str = "", pub methods: Vec<str> = [] }
+
+@derive(rpcbin.Wire)
+pub struct ServiceAccess { pub r#service: str = "", pub domains: Vec<DomainAccess> = [] }
+
+@derive(rpcbin.Wire)
+pub struct AccessMine { pub pubkey: Option<str> = .None, pub role: CallerRole, pub rules: Vec<AccessRule> = [], pub services: Vec<ServiceAccess> = [] }
+
+@derive(rpcbin.Wire)
+pub struct RemoteState {
+    pub pubkey: str = "", pub granted: Option<AccessMine> = .None, pub checked_at: Option<rpcbin.Time> = .None, pub reachable: bool = false,
+    pub rtt_ms: u64 = 0, pub error: Option<str> = .None, pub unreachable_since: Option<rpcbin.Time> = .None,
+    pub unreachable_told: Option<rpcbin.Time> = .None, pub port: Option<u16> = .None,
+}
+
+@derive(rpcbin.Wire, std.Copy)
+pub struct UsageCounters {
+    pub calls: u64 = 0, pub allowed: u64 = 0, pub denied: u64 = 0, pub errors: u64 = 0,
+    pub bytes_in: u64 = 0, pub bytes_out: u64 = 0, pub latency_avg_ms: u64 = 0, pub latency_max_ms: u64 = 0,
+}
+
+@derive(rpcbin.Wire)
+pub struct RemoteView {
+    pub remote: RemoteRouter, pub grant: Option<AccessGrant> = .None, pub state: Option<RemoteState> = .None, pub admin: bool = false, pub from_env: bool = false,
+    pub last_seen: Option<rpcbin.Time> = .None, pub usage_in: Option<UsageCounters> = .None, pub usage_out: Option<UsageCounters> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct RouterProfile {
+    pub name: Option<str> = .None, pub description: Option<str> = .None, pub location: Option<str> = .None,
+    pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct RouterInfo { pub pubkey: str = "", pub profile: RouterProfile, pub admins: Vec<str> = [] }
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "remoting")
+pub shareable service RemotingApi {
+    fn info_get() -> RouterInfo fails { rpcbin.Fault }
+    fn remote_view_get(pubkey: str) -> RemoteView fails { rpcbin.Fault }
+    fn remote_router_set(data: RemoteRouter) -> str fails { rpcbin.Fault }
+}
+
+/// The folder of all sockets, from the place of the router's.
+priv fn sockets(router: rpcbin.Peer) -> str {
+    let end = "/local/hero_router/rpc_bin.sock"
+    if router.path.ends_with(end) { router.path[0..router.path.len() - end.len()].clone() } else { "" }
+}
+
+/// Where the router puts the services of another Hero: under its name, or the first 16 digits of its key.
+priv fn folder_of(hero: str) -> str { if hero.len() == 64 && foundry_server.is_hex(hero) { hero[0..16].clone() } else { hero.clone() } }
+
+/// A session for this service at another one: on this Hero, or through the router on `hero`.
+pub fn at(router: rpcbin.Peer, name: str, hero: Option<str>) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let ask = rpcbin.LocalSession { service: foundry_server.NAME, hero: hero.clone(), clients: [rpcbin.ClientVersion { service: name.clone(), commit: rpcbin.Bin { bytes: [] } }] }
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(ask)? }
+    let place = match hero { .Some(h) => folder_of(h), .None => "local" }
+    rpcbin.Peer { service: name.clone(), path: "${sockets(router)}/$place/$name/rpc_bin.sock", session: opened.rpc_session.bytes }
+}
+
+/// Ends the session of [[at]].
+pub fn leave(router: rpcbin.Peer, peer: rpcbin.Peer) needs { std.sys.Net } {
+    foundry_server.router_signing.leave(rpcbin.Peer { service: router.service.clone(), path: router.path.clone(), session: peer.session.clone() })
+}

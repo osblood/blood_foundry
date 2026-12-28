@@ -122,7 +122,13 @@ pub fn allow(name: str, right: Right) needs { House, rpcbin.Caller, std.sys.Fs, 
     if is_admin() { return }
     let hidden = "Repository '$name' not found"
     let given: Option<Right> = match (try users_of(name)) {
-        .Ok(l) => if l.configured { l.users.right_of(caller_keys(rpcbin.Caller.who())) } else { .None },
+        .Ok(l) => if l.configured {
+            let keys = caller_keys(rpcbin.Caller.who())
+            let own = l.users.right_of(keys)
+            // Others are only asked when the list itself does not give enough.
+            let enough = match own { .Some(g) => rank(g) >= rank(right), .None => false }
+            if enough { own } else { match right_of_groups(l.users, keys) { .Some(g) => .Some(g), .None => own } }
+        } else { .None },
         .Err(.NotFound(_)) => fail not_found(hidden),
         .Err(e) => fail fault_of(e),
     }

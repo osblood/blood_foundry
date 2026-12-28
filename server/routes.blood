@@ -1,0 +1,148 @@
+/// Who may sync a repository with this Hero, and where it goes by itself.
+namespace foundry_server.repo
+
+pub const TARGETS: str = ".foundry/replication.toml"
+
+priv fn mode_word(m: SyncMode) -> str { match m { .Push => "push", .Pull => "pull", .Both => "both" } }
+priv fn way_of(word: str) -> Option<SyncMode> { match word { "push" => .Some(.Push), "pull" => .Some(.Pull), "both" => .Some(.Both), _ => .None } }
+
+/// 64 hex digits in lower case, or "".
+priv fn key_in(raw: str) -> str { let k = raw.trim().lower(); if k.len() == 64 && foundry_server.is_hex(k) { k } else { "" } }
+
+priv fn mark_in(raw: str, before: str) -> str fails { foundry.Error } {
+    let k = key_in(raw)
+    if k.len() == 0 { fail .Invalid("${before}sync peer fingerprint '$raw' must be exactly 64 hexadecimal characters") }
+    k
+}
+
+fn get_sync_keys(name: str) -> SyncKeysInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    match foundry_server.policy_at(foundry_server.file_of(name)?)?.sync_keys {
+        .Some(k) => SyncKeysInfo { repo_name: name.clone(), configured: true, allow: k.allow.clone(), write: k.write.clone() },
+        .None => SyncKeysInfo { repo_name: name.clone(), configured: false },
+    }
+}
+
+/// An empty list lets nobody in; that is not the same as no list.
+fn set_sync_keys(req: SetSyncKeysInput) -> SyncKeysInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    if req.write is .Some(write) {
+        let outside = [k.clone() for k in write if !req.allow.contains(k)]
+        if outside.len() > 0 { fail .Invalid("write-capable sync keys must also be in allow: ${std.text.join(outside, ", ")}") }
+    }
+    let file = foundry_server.file_of(req.repo_name)?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    p.sync_keys = .Some(foundry_server.SyncKeys { allow: req.allow.clone(), write: req.write.clone() })
+    foundry_server.set_policy_at(file, p)?
+    get_sync_keys(req.repo_name)?
+}
+
+fn get_sync_peers(name: str) -> SyncPeersInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let p = foundry_server.policy_at(foundry_server.file_of(name)?)?
+    SyncPeersInfo { repo_name: name.clone(), peers: [SyncPeer { fingerprint: x.fingerprint.clone(), mycelium_pubkey: x.mycelium_pubkey.clone(), name: x.name.clone(), mode: way_of(x.mode) } for x in p.sync_peers] }
+}
+
+/// One entry for each fingerprint: the first name and the first way that were given.
+fn peers_in(peers: Vec<SyncPeer>) -> Vec<foundry_server.SyncRoute> fails { foundry.Error } {
+    let out: Vec<foundry_server.SyncRoute> = []
+    for p in peers {
+        let mark = mark_in(p.fingerprint, "invalid sync peer roster: ")?
+        let key = key_in(p.mycelium_pubkey)
+        if key.len() == 0 { fail .Invalid("invalid sync peer roster: mycelium pubkey for peer '$mark' must be exactly 64 hexadecimal characters") }
+        let name = if p.name.trim().len() > 0 { p.name.clone() } else { "" }
+        let known = false
+        for i in 0..out.len() { if out[i].fingerprint == mark { known = true; if out[i].name.len() == 0 { out[i].name = name.clone() } } }
+        if !known { out.push(foundry_server.SyncRoute { fingerprint: mark, mycelium_pubkey: key, name, mode: mode_word(p.mode ?? .Both) }) }
+    }
+    out.sort_by_key({ r => r.fingerprint.clone() })
+    out
+}
+
+fn set_sync_peers(req: SetSyncPeersInput) -> SyncPeersInfo needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let peers = peers_in(req.peers)?
+    let file = foundry_server.file_of(req.repo_name)?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    p.sync_peers = move peers
+    foundry_server.set_policy_at(file, p)?
+    get_sync_peers(req.repo_name)?
+}
+
+/// `.foundry/replication.toml`: the repository itself says where it goes, the same on every Hero.
+@derive(std.Json)
+struct Targets {
+    pub version: u64
+    @std.Json(rename: "target") pub targets: Vec<TargetLine> = []
+}
+
+@derive(std.Json)
+struct TargetLine { pub name: str, pub foundry_fingerprint: str, pub mycelium_pubkey: str, pub mode: str = "both" }
+
+priv fn wrong(why: str) -> foundry.Error { .Invalid("invalid replication target roster: $why") }
+
+fn targets_checked(targets: Vec<ReplicationTarget>) -> Vec<ReplicationTarget> fails { foundry.Error } {
+    let out: Vec<ReplicationTarget> = []
+    for t in targets {
+        let name = t.name.trim().clone()
+        if name.len() == 0 { fail wrong("a target has an empty name") }
+        if out.any({ x => x.name == name }) { fail wrong("duplicate target name '$name'") }
+        let mark = mark_in(t.foundry_fingerprint, "invalid replication target roster: target '$name': ")?
+        if out.any({ x => x.foundry_fingerprint == mark }) { fail wrong("duplicate foundry fingerprint for target '$name'") }
+        let key = key_in(t.mycelium_pubkey)
+        if key.len() == 0 { fail wrong("target '$name': mycelium pubkey must be exactly 64 hexadecimal characters") }
+        out.push(ReplicationTarget { name, foundry_fingerprint: mark, mycelium_pubkey: key, mode: t.mode })
+    }
+    out
+}
+
+fn targets_read(data: [u8]) -> Vec<ReplicationTarget> fails { foundry.Error } {
+    let doc = toml.parse_bytes(data) catch { _ => fail wrong("cannot be decoded") }
+    let file = std.json.decode<Targets>(toml.encode_json(doc, false)) catch { _ => fail wrong("cannot be decoded") }
+    if file.version != 1 { fail wrong("unsupported format version ${file.version}") }
+    let out: Vec<ReplicationTarget> = []
+    for t in file.targets {
+        let .Some(mode) = way_of(t.mode) else { fail wrong("cannot be decoded") }
+        out.push(ReplicationTarget { name: t.name.clone(), foundry_fingerprint: t.foundry_fingerprint.clone(), mycelium_pubkey: t.mycelium_pubkey.clone(), mode })
+    }
+    targets_checked(out)?
+}
+
+fn targets_text(targets: Vec<ReplicationTarget>) -> str {
+    let out: str = "version = 1\n"
+    if targets.len() == 0 { out.push("target = []\n") }
+    for t in targets {
+        out.push("\n[[target]]\nname = ${toml.format_toml_string(t.name)}\nfoundry_fingerprint = \"${t.foundry_fingerprint}\"\nmycelium_pubkey = \"${t.mycelium_pubkey}\"\nmode = \"${mode_word(t.mode)}\"\n")
+    }
+    out
+}
+
+/// All but this Hero itself, so that one file is right everywhere.
+priv fn others_in(targets: Vec<ReplicationTarget>) -> Vec<ReplicationTarget> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let own = foundry.sync_fingerprint(foundry_server.House.root())?
+    [t.clone() for t in targets if t.foundry_fingerprint != own]
+}
+
+/// The file decides when there is one, and what this Hero noted for itself only without it.
+fn get_targets(name: str) -> ReplicationTargetsInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let data: Option<Vec<u8>> = match (try r.tip("")) {
+        .Ok(tip) => match (try r.read_at_most(tip, TARGETS, 1_048_576)) { .Ok(d) => .Some(d.clone()), .Err(.NotFound(_)) => .None, .Err(e) => fail e },
+        .Err(.NotFound(_)) => .None, .Err(e) => fail e,
+    }
+    if data is .Some(d) { return ReplicationTargetsInfo { repo_name: name.clone(), source: .RepoFile, targets: others_in(targets_read(d)?)? } }
+    let noted = foundry_server.policy_at(foundry_server.file_of(name)?)?.sync_peers.len() > 0
+    ReplicationTargetsInfo { repo_name: name.clone(), source: if noted { .PolicyRecord } else { .None } }
+}
+
+fn set_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    // Without a fingerprint a Hero goes by its key.
+    let targets = targets_checked([ReplicationTarget { foundry_fingerprint: if t.foundry_fingerprint.trim().len() == 0 { t.mycelium_pubkey.clone() } else { t.foundry_fingerprint.clone() }, ..t.clone() } for t in req.targets])?
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry_server.done(move r)
+    let _ = changed(mut r, foundry.Change { author: foundry_server.author(), message: "Update replication targets", put: [foundry.File.text(TARGETS, targets_text(targets))] })?
+    ReplicationTargetsInfo { repo_name: req.repo_name.clone(), source: .RepoFile, targets: others_in(targets)? }
+}

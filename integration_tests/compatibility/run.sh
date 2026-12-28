@@ -105,6 +105,12 @@ moved() {
         diff <(index "$m/start/db.foundry") <(index "$m/$by-$from/db.foundry") >&2 || fail "the index of a repository that was moved"
         sqlite_ok "$m/$by-$from/db.foundry"
     done; done
+    # The name of a Hero among others: the key that one makes is the key of the other.
+    for by in rust blood; do
+        mkdir -p "$m/key-$by"; name=$("${!by}" identity "$m/key-$by")
+        [ ${#name} = 64 ] && [ "$name" = "$("$rust" identity "$m/key-$by")" ] && [ "$name" = "$("$blood" identity "$m/key-$by")" ] || fail "the key that $by made"
+        [ "$(stat -c %a "$m/key-$by/sync_identity.key")" = 600 ] || fail "a key that others can read"
+    done
     # The two sides, apart from each other.
     for side in 1 2; do
         mkdir -p "$m/side$side"; "$blood" import "$m/side$side/db.foundry" "$m/store$side" "$m/rust.0"

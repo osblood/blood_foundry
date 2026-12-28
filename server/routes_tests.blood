@@ -1,0 +1,57 @@
+/// Groups, sync lists, and the name of this Hero's foundry.
+namespace foundry_server.repo
+
+priv fn id_in(all: Vec<rpcbin.Method>, name: str) -> str { for m in all { if m.full.ends_with("/$name") { return std.enc.hex_str(m.id) } }; "" }
+
+test "what is asked of other services is what their schemas say" {
+    // From `oschema ids` on the schemas of the three services.
+    assert id_in(foundry_server.others.GroupsApi.Rpc.methods("hero_communicator"), "group_list_full") == "8a2eca5b960b6613"
+    assert id_in(foundry_server.others.ContactsApi.Rpc.methods("hero_communicator"), "contact_list_full") == "994069d2e05d68d2"
+    let circles = foundry_server.others.CirclesApi.Rpc.methods("hero_aggregator")
+    assert id_in(circles, "circle_list_full") == "12cbdaaf89f48bf5" && id_in(circles, "circle_member_list_full") == "c038881016c5a6df"
+    let router = foundry_server.others.RemotingApi.Rpc.methods("hero_router")
+    assert id_in(router, "info_get") == "3aa70a2ecb9e82ae" && id_in(router, "remote_view_get") == "7ce258f5fdd6f1f9" && id_in(router, "remote_router_set") == "f34dd0a390222800"
+}
+
+test "who is in a group" {
+    let person = "aB".repeat(20)
+    let hero = "c1".repeat(32)
+    let contact = foundry_server.others.Contact { sid: .Some("1"), address: "$person@$hero", public_key: " ${"D2".repeat(32)} " }
+    let contacts: Vec<foundry_server.others.Contact> = [
+        contact.clone(), foundry_server.others.Contact { sid: .Some("2"), address: "local", ..contact.clone() },
+        foundry_server.others.Contact { sid: .Some("3"), trashed: true, address: "e3".repeat(20), ..contact.clone() },
+        foundry_server.others.Contact { sid: .Some("4"), address: "f4".repeat(20), public_key: "", ..contact.clone() },
+    ]
+    let groups: Vec<foundry_server.others.Group> = [foundry_server.others.Group { name: " Team A ", member_sids: ["1", "3", "9"] }, foundry_server.others.Group { name: "b", member_sids: ["2"] }]
+    assert foundry_server.keys_of_group(groups, contacts, "team a") == [person.lower(), hero, "d2".repeat(32)]
+    assert foundry_server.keys_of_group(groups, contacts, "b") == ["d2".repeat(32)] && foundry_server.keys_of_group(groups, contacts, "c").len() == 0
+    let circles: Vec<foundry_server.others.Circle> = [foundry_server.others.Circle { slug: "Red", sid: .Some("r") }, foundry_server.others.Circle { slug: "none" }]
+    let member = foundry_server.others.CircleMember { circle_sid: "r", member_user_key: " AA ", status: .Approved }
+    let members: Vec<foundry_server.others.CircleMember> = [
+        member.clone(), foundry_server.others.CircleMember { status: .Pending, member_user_key: "bb", ..member.clone() },
+        foundry_server.others.CircleMember { circle_sid: "x", member_user_key: "cc", ..member.clone() }, foundry_server.others.CircleMember { circle_sid: "", member_user_key: "dd", ..member.clone() },
+    ]
+    assert foundry_server.keys_of_circle(circles, members, "red") == ["aa"] && foundry_server.keys_of_circle(circles, members, "none").len() == 0
+    assert foundry_server.group_parts(" LOCAL : Team A ") == .Some(("local", "Team A")) && foundry_server.group_parts("Hero.One:red") == .Some(("hero.one", "red"))
+    for bad in ["", "x", ":x", "x:", "a b:x", "a/b:x", "a:b/c", "a:b\nc", "${"a".repeat(65)}:x"] { assert foundry_server.group_parts(bad) is .None }
+}
+
+test "the places a repository goes to" {
+    let a = "aa".repeat(32)
+    let b = "bb".repeat(32)
+    let t = ReplicationTarget { name: " one \"1\" ", foundry_fingerprint: a.upper(), mycelium_pubkey: b.upper(), mode: .Push }
+    let all = targets_checked([t.clone(), ReplicationTarget { name: "two", foundry_fingerprint: b.clone(), mode: .Both, ..t.clone() }])?
+    assert all[0].name == "one \"1\"" && all[0].foundry_fingerprint == a && all[0].mycelium_pubkey == b
+    let again = targets_read(std.bytes.of_str(targets_text(all)))?
+    assert std.json.encode(again) == std.json.encode(all) && targets_read(std.bytes.of_str(targets_text([])))?.len() == 0
+    let short = "version = 1\n[[target]]\nname = \"x\"\nfoundry_fingerprint = \"$a\"\nmycelium_pubkey = \"$b\"\n"
+    assert targets_read(std.bytes.of_str(short))?[0].mode == .Both
+    for bad in ["version = 2\n", "target = []\n", "x", "$short mode = \"maybe\"\n", "$short${short[12..short.len()]}"] { assert (try targets_read(std.bytes.of_str(bad))) is .Err(.Invalid(_)) }
+    for bad in [ReplicationTarget { name: " ", ..t.clone() }, ReplicationTarget { foundry_fingerprint: "", ..t.clone() }, ReplicationTarget { mycelium_pubkey: "zz".repeat(32), ..t.clone() }] {
+        assert (try targets_checked([bad.clone()])) is .Err(.Invalid(_))
+    }
+    let p = SyncPeer { fingerprint: b.upper(), mycelium_pubkey: a.clone() }
+    let peers = peers_in([p.clone(), SyncPeer { fingerprint: a.clone(), name: "x", mode: .Some(.Pull), ..p.clone() }, SyncPeer { name: "later", mode: .Some(.Push), ..p.clone() }])?
+    assert [r.fingerprint.clone() for r in peers] == [a, b] && peers[1].name == "later" && peers[1].mode == "both" && peers[0].mode == "pull"
+    assert (try peers_in([SyncPeer { fingerprint: "x", ..p.clone() }])) is .Err(.Invalid(_)) && (try peers_in([SyncPeer { mycelium_pubkey: "", ..p }])) is .Err(.Invalid(_))
+}

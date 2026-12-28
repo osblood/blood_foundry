@@ -25,6 +25,10 @@ fn main() -> Res<()> {
         ["large", path, store] => large(path, store),
         ["edit", path, store] => edit(path, store),
         ["huge", path, store] => huge(path, store),
+        ["identity", folder] => {
+            println!("{}", hero_foundry_core::sync::SyncIdentity::load_or_create(folder.as_ref())?.fingerprint());
+            Ok(())
+        }
         ["export", path, store, out] => {
             let (data, _) = bundle::export(&with_store(Repository::open_rw(path)?, store)?, "interop", LIMITS)?;
             Ok(std::fs::write(out, data)?)

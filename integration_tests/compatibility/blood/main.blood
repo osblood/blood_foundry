@@ -19,6 +19,8 @@ pub fn main() -> u8 {
                 "large" => large(path, store)?,
                 "edit" => edit(path, store)?,
                 "huge" => huge(path, store)?,
+                // The key lies beside the repositories.
+                "identity" => std.sys.Stdio.write_out("${foundry.sync_fingerprint(path)?}\n") ?? (),
                 "export" => export(path, store, branch)?,
                 "import" => import(path, store, branch)?,
                 "merge" => merge(path, store, branch)?,

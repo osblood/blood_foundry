@@ -1,0 +1,52 @@
+/// The name of this Hero's foundry among others: a key it makes once, in `sync_identity.key` beside
+/// its repositories. Its fingerprint is what others put in their lists. Rust reads the same file.
+namespace foundry
+
+/// PKCS#8 of an Ed25519 key: what stands before the secret, and before the public half.
+priv const ED_HEAD: str = "3053020101300506032b657004220420"
+priv const ED_MIDDLE: str = "a123032100"
+priv const ED_PUBLIC: str = "302a300506032b6570032100"
+/// A P-384 key, as Rust makes them: the kind, and how its public half begins in the file and alone.
+priv const P384_KIND: str = "301006072a8648ce3d020106052b81040022"
+priv const P384_INSIDE: str = "a16403620004"
+priv const P384_ALONE: str = "3076301006072a8648ce3d020106052b8104002203620004"
+
+/// The fingerprint of the key in a file, or `.None` when it is no key that is known here.
+fn fingerprint_in(pkcs8: [u8]) -> Option<str> {
+    let text = std.enc.hex_str(pkcs8)
+    let n = text.len()
+    let public = if n == 170 && text.starts_with(ED_HEAD) && text[96..106] == ED_MIDDLE { "$ED_PUBLIC${text[106..170]}" }
+        else if n > 204 && text.contains(P384_KIND) && text[n - 204..n - 192] == P384_INSIDE { "$P384_ALONE${text[n - 192..n]}" }
+        else { return .None }
+    match (try std.enc.hex_decode_vec(public)) { .Ok(der) => .Some(sha3_hex(der)), .Err(_) => .None }
+}
+
+/// Of the key in this folder. It is made when there is none.
+pub fn sync_fingerprint(folder: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let path = "$folder/sync_identity.key"
+    let held = hold(path)?
+    defer let_off(move held)
+    let key: Vec<u8> = if (try { std.sys.Fs.exists(path)? } catch { e => fail id_io(path, e) }) { try { std.sys.Fs.read(path)? } catch { e => fail id_io(path, e) } } else { made_key(path)? }
+    match fingerprint_in(key) { .Some(f) => f, .None => fail .Damaged(path) }
+}
+
+priv fn id_io(path: str, e: std.sys.IoError) -> Error { .Io { path: path.clone(), why: "${e.kind}" } }
+
+/// A new file is for its owner alone.
+priv fn made_key(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let seed = std.crypto.ed25519_keygen() catch { _ => fail .Io { path: path.clone(), why: "no random numbers" } }
+    let text = "$ED_HEAD${std.enc.hex_str(seed[..])}$ED_MIDDLE${std.enc.hex_str(std.crypto.ed25519_public(seed)[..])}"
+    let data = std.enc.hex_decode_vec(text) catch { _ => fail .Damaged(path.clone()) }
+    try { std.sys.Fs.write(path, data)? } catch { e => fail id_io(path, e) }
+    data
+}
+
+/// One at a time: who reads a file, changes it and writes it holds this until it is done.
+pub fn hold(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Error } {
+    let fd = std.sys.Fs.open("$path.lock", .ReadWriteCreate) catch { e => fail id_io(path, e) }
+    errdefer let_off(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { e => fail id_io(path, e) }
+    fd
+}
+
+pub fn let_off(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close(move fd) ?? () }

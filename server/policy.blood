@@ -7,7 +7,17 @@ pub struct Policy {
     pub signing: Option<str> = .None
     /// Keys that are trusted without a list, by fingerprint.
     pub root_keys: Vec<str> = []
+    /// Who may sync, by fingerprint; `.None` when nobody said it.
+    pub sync_keys: Option<SyncKeys> = .None
+    /// Where this Hero sends it, when the repository does not say so itself.
+    pub sync_peers: Vec<SyncRoute> = []
 }
+
+@derive(std.Json)
+pub struct SyncKeys { pub allow: Vec<str> = [], pub write: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+pub struct SyncRoute { pub fingerprint: str, pub mycelium_pubkey: str, pub name: str = "", pub mode: str = "both" }
 
 priv fn policy_path(file: str) -> str { "$file.policy.json" }
 

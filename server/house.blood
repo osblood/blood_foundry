@@ -20,9 +20,11 @@ pub shareable service House {
     /// A commit that should have been signed was not. How many since this started.
     fn add_gap(file: str)
     fn gaps(file: str) -> u64
+    /// The keys of who is in a group. Asked at most once a minute.
+    fn members(group: str) -> Vec<str>
 }
 
-pub layer House.At(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>): House {
+pub layer House.At(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>): House needs { std.sys.Net, std.tasks.Tasks } {
     fn root() -> str { root.clone() }
     fn blocks() -> str { blocks.clone() }
     fn router() -> rpcbin.Peer { router.clone() }
@@ -35,6 +37,15 @@ pub layer House.At(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf
     fn keep_waits(file: str, w: Waits) { shelf.with { mut s => s.waits.insert(file.clone(), w.clone()) } }
     fn add_gap(file: str) { shelf.with { mut s => s.gaps.insert(file.clone(), (s.gaps.get_cloned(file) ?? 0) + 1) } }
     fn gaps(file: str) -> u64 { shelf.with { mut s => s.gaps.get_cloned(file) ?? 0 } }
+    fn members(group: str) -> Vec<str> {
+        let .Some((node, name)) = group_parts(group) else { return [] }
+        let key = "$node:$name"
+        if shelf.with({ mut s => s.groups.get_cloned(key) }) is .Some(m) && std.perf.now_ns() < m.until { return m.keys }
+        // Not while the shelf is held: every call needs that.
+        let m = asked_members(router, node, name)
+        shelf.with { mut s => s.groups.insert(key.clone(), m.clone()) }
+        m.keys
+    }
     fn is_time() -> bool { shelf.with { mut s => s.is_time() } }
     fn old(file: str) -> Vec<foundry.Repo> { shelf.with { mut s => s.old(file) } }
 }

@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 91 of the 121 methods work. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 102 of the 121 methods work. The others answer that they are not written yet.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -29,6 +29,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Moving | `repo_export` gives a whole repository as one file, `repo_import` makes one of it or adds it to a copy |
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
+| Other Heroes | who may sync a repository, where it goes, the foundries that are known by name |
 | Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
 | Projects | projects, issues, comments, milestones, boards, labels |
 
@@ -36,12 +37,13 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 | Part | Methods |
 |---|---|
-| Sync with another Hero, sharing, remotes | 21 |
+| Sync with another Hero, sharing | 10 |
 | Web sync | 9 |
 
-Also other than in Rust:
+**Groups are asked for.** `local:GROUP` is a group of contacts in hero_communicator, `HERO:CIRCLE` a circle in hero_aggregator on that Hero. An answer holds for a minute. A group that cannot be asked about lets nobody in. This was tested with made-up answers only: neither service runs on this Hero.
 
-- **Groups.** `write_groups` and `admin_groups` are kept in the file and give no right. Rust asks other services who is in a group.
+Other than in Rust:
+
 - **Staged files over 64 KiB** are committed at once.
 
 **A staged write does not wait for the disk**, here and in Rust. It is still there after a crash of the program, but the last ones can be lost when the power fails. A commit is on the disk when it is answered.

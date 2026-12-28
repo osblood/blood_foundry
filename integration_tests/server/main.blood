@@ -373,6 +373,55 @@ priv fn transfer(service: str) needs { foundry_server.repo.RepoApi, foundry_serv
     holds(foundry_server.server.ServerApi.server_delete_repository("test_copy")?, "the copy is taken away")?
 }
 
+/// hero_router's row for a Hero, which a test takes away again.
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "remoting")
+pub shareable service RouterRows { fn remote_router_delete(sid: str) -> bool fails { rpcbin.Fault } }
+
+/// Who may sync, where a repository goes, and the foundries on other Heroes.
+priv fn routes() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Net, std.sys.Env } fails { rpcbin.Fault, Wrong } {
+    let me = foundry_server.server.ServerApi.server_get_sync_identity()?
+    holds(me.configured && me.fingerprint.len() == 64 && me.fingerprint == foundry_server.server.ServerApi.server_get_sync_identity()?.fingerprint, "a foundry keeps its name")?
+    holds(me.mycelium_pubkey.len() == 64, "the router says the key of this Hero")?
+    let keys = foundry_server.repo.RepoApi.repo_get_sync_keys(REPO)?
+    holds(!keys.configured && keys.write is .None, "nobody said who may sync")?
+    refused(try foundry_server.repo.RepoApi.repo_set_sync_keys(foundry_server.repo.SetSyncKeysInput { repo_name: REPO, allow: ["a"], write: .Some(["b"]) }), -32602, "write-capable sync keys must also be in allow: b")?
+    let _ = foundry_server.repo.RepoApi.repo_set_sync_keys(foundry_server.repo.SetSyncKeysInput { repo_name: REPO, allow: ["a", "b"], write: .Some(["b"]) })?
+    let a = "a1".repeat(32)
+    let b = "b2".repeat(32)
+    holds(foundry_server.repo.RepoApi.repo_get_replication_targets(REPO)?.source is .None, "a repository that goes nowhere")?
+    let peers = foundry_server.repo.RepoApi.repo_set_sync_peers(foundry_server.repo.SetSyncPeersInput { repo_name: REPO, peers: [foundry_server.repo.SyncPeer { fingerprint: a.upper(), mycelium_pubkey: b.clone() }] })?
+    holds(peers.peers.len() == 1 && peers.peers[0].fingerprint == a && peers.peers[0].mode is .Some(.Both), "a place to sync with")?
+    keys = foundry_server.repo.RepoApi.repo_get_sync_keys(REPO)?
+    holds(keys.configured && keys.allow == ["a", "b"] && keys.write == .Some(["b"]), "one decision does not undo another")?
+    holds(foundry_server.repo.RepoApi.repo_get_replication_targets(REPO)?.source is .PolicyRecord, "this Hero decides where it goes")?
+    let target = foundry_server.repo.ReplicationTarget { name: "test_far", mycelium_pubkey: a.clone(), mode: .Push }
+    let own = foundry_server.repo.ReplicationTarget { name: "here", foundry_fingerprint: me.fingerprint.clone(), mycelium_pubkey: b.clone(), mode: .Both }
+    let set = foundry_server.repo.RepoApi.repo_set_replication_targets(foundry_server.repo.SetReplicationTargetsInput { repo_name: REPO, targets: [target, own] })?
+    holds(set.source is .RepoFile && set.targets.len() == 1 && set.targets[0].foundry_fingerprint == a, "a repository says itself where it goes, and this Hero is not among them")?
+    holds(foundry_server.repo.RepoApi.repo_get_replication_targets(REPO)?.targets.len() == 1 && read("", ".foundry/replication.toml")?.contains(me.fingerprint), "it is in the repository")?
+
+    refused(try foundry_server.server.ServerApi.server_set_remote(foundry_server.server.SetRemoteFoundryInput { name: "admin", mycelium_pubkey: a.clone() }), -32602, "name 'admin' is reserved by hero_router")?
+    refused(try foundry_server.server.ServerApi.server_probe_remote("test_none"), -32002, "Remote foundry 'test_none' not found")?
+    let r = foundry_server.server.ServerApi.server_set_remote(foundry_server.server.SetRemoteFoundryInput { name: " Test_Far ", mycelium_pubkey: a.clone(), description: .Some("made by a test") })?
+    defer { forget_row(a) ?? () }
+    holds(r.name == "test_far" && r.router_registered == .Some(true), "a foundry on another Hero: ${r.router_warning.clone() ?? ""}")?
+    refused(try foundry_server.server.ServerApi.server_set_remote(foundry_server.server.SetRemoteFoundryInput { name: "test_two", mycelium_pubkey: a.clone() }), -32602, "mycelium_pubkey is already registered under remote 'test_far'")?
+    holds(foundry_server.server.ServerApi.server_list_remotes()?.len() == 1, "the foundries that are known")?
+    let probe = foundry_server.server.ServerApi.server_probe_remote("test_far")?
+    holds(!probe.reachable && probe.error.len() > 0, "a Hero that is not there")?
+    holds(foundry_server.server.ServerApi.server_remove_remote("test_far")? && !foundry_server.server.ServerApi.server_remove_remote("test_far")?, "it is forgotten")?
+}
+
+priv fn forget_row(key: str) needs { std.sys.Net, std.sys.Env } fails { rpcbin.Fault } {
+    let router = rpcbin.router()
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer), RouterRows.Remote(peer) } {
+        if foundry_server.others.RemotingApi.remote_view_get(key)?.remote.sid is .Some(sid) { let _ = RouterRows.remote_router_delete(sid)? }
+    }
+}
+
 /// Whether the commit that was just made has a signature.
 priv fn signed_or(w: Result<foundry_server.repo.WriteResult, rpcbin.Fault>) -> bool needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
     holds(w is .Ok(_), "a commit that should be signed lands")?
@@ -431,6 +480,8 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     say("ok: signatures")
     transfer(service)?
     say("ok: a repository in one file")
+    routes()?
+    say("ok: who syncs, and where to")
     strangers(service, peer)?
     say("ok: strangers")
     staging()?
@@ -444,7 +495,7 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     let last: Map<str, str> = Map.new()
     let _ = last.insert("staged/last", "still here")
     let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move last })?
-    refused(try foundry_server.repo.RepoApi.repo_get_sync_peers(REPO), -32601, "`repo_get_sync_peers` is not written yet")?
+    refused(try foundry_server.repo.RepoApi.repo_sync_push(foundry_server.repo.RepoSyncInput { repo_name: REPO, url: "" }), -32601, "`repo_sync_push` is not written yet")?
 }
 
 priv fn remains() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {

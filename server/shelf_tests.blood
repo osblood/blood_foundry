@@ -24,14 +24,14 @@ priv fn is_kept(file: str) -> bool needs { House, std.sys.Fs } {
 }
 
 test "a repository stays open, but not when its file is gone or is another one" {
-    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
         let shelf = std.sync.Mutex.new(Shelf.new())
         defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
         on_shelf(shelf)?
     }
 }
 
-priv fn on_shelf(shelf: std.sync.Mutex<Shelf>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, std.sys.IoError } {
+priv fn on_shelf(shelf: std.sync.Mutex<Shelf>) needs { std.sys.Net, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, std.sys.IoError } {
     provide { House.At("/r", "/blocks", rpcbin.Peer { service: "", path: "", session: [] }, 1000, shelf) } {
         made("a")?
         made("b")?

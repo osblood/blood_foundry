@@ -21,11 +21,12 @@ pub linear struct Shelf {
     pub waits: Map<str, Waits>
     /// Commits that were not signed and should have been, by file.
     pub gaps: Map<str, u64>
+    pub groups: Map<str, Members>
 }
 
 pub struct Waits { pub state: str, pub what: foundry.Pending }
 
-pub fn Shelf.new() -> Shelf { Shelf { free: Vec.new_linear<foundry.Repo>(), since: [], used: false, given: std.perf.now_ns(), store: .None, waits: Map.new(), gaps: Map.new() } }
+pub fn Shelf.new() -> Shelf { Shelf { free: Vec.new_linear<foundry.Repo>(), since: [], used: false, given: std.perf.now_ns(), store: .None, waits: Map.new(), gaps: Map.new(), groups: Map.new() } }
 
 pub fn Shelf.close(move s: Shelf) needs { std.sys.Fs } {
     let Shelf { free, .. } = move s

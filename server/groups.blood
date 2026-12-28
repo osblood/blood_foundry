@@ -1,0 +1,109 @@
+/// Who is in a group that a repository names in `write_groups` or `admin_groups`: `local:GROUP` is
+/// a group of contacts of hero_communicator here, `HERO:CIRCLE` a circle of hero_aggregator there.
+/// A group that cannot be asked about has nobody in it.
+namespace foundry_server
+
+priv const ASK_MS: i64 = 5000
+/// An answer holds for a minute, and a failure for a moment: each call waits for the next one.
+priv const KNOWN_NS: u64 = 60_000_000_000
+priv const FAILED_NS: u64 = 5_000_000_000
+
+pub struct Members { pub keys: Vec<str>, pub until: u64 }
+
+/// The two parts of `local:GROUP` or `HERO:CIRCLE`. `.None` when it is neither.
+pub fn group_parts(raw: str) -> Option<(str, str)> {
+    let text = raw.trim().clone()
+    let colon = std.bytes.find_byte(text, 0, text.len(), ':')
+    if colon == text.len() { return .None }
+    let node = text[0..colon].trim().clone()
+    let rest = text[colon + 1..text.len()].trim().clone()
+    if node.len() == 0 || node.len() > 64 || rest.len() == 0 || rest.contains("/") { return .None }
+    for i in 0..node.len() { let c = std.text.ascii_lower(node.byte(i)); if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return .None } }
+    for i in 0..rest.len() { if rest.byte(i) < 32 || rest.byte(i) == 127 { return .None } }
+    .Some((node.lower(), rest))
+}
+
+pub fn is_hex(text: str) -> bool {
+    for i in 0..text.len() { let c = text.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+/// The keys in the address of a contact, `PERSON@HERO`, and its own key.
+priv fn contact_keys(address: str, public_key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = address.trim().clone()
+    let at = std.bytes.find_byte(text, 0, text.len(), '@')
+    let words: Vec<str> = if at == text.len() { [text.clone()] } else { [text[0..at].clone(), text[at + 1..text.len()].clone()] }
+    words.push(public_key.clone())
+    for w in words {
+        let k = w.trim().lower()
+        if (k.len() == 40 || k.len() == 64) && is_hex(k) && !out.contains(k) { out.push(move k) }
+    }
+    out
+}
+
+fn keys_of_group(groups: Vec<foundry_server.others.Group>, contacts: Vec<foundry_server.others.Contact>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in groups {
+        if g.name.trim().lower() != name.lower() { continue }
+        for c in contacts {
+            if c.trashed { continue }
+            if c.sid is .Some(sid) && g.member_sids.contains(sid) { for k in contact_keys(c.address, c.public_key) { out.push(k.clone()) } }
+        }
+        break
+    }
+    out
+}
+
+fn keys_of_circle(circles: Vec<foundry_server.others.Circle>, members: Vec<foundry_server.others.CircleMember>, slug: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in circles {
+        if c.slug.trim().lower() != slug.lower() { continue }
+        let sid = c.sid.clone() ?? ""
+        for m in members {
+            let k = m.member_user_key.trim().lower()
+            if sid.len() > 0 && m.circle_sid == sid && m.status == .Approved && k.len() > 0 { out.push(move k) }
+        }
+        break
+    }
+    out
+}
+
+priv fn group_here(router: rpcbin.Peer, name: str) -> Vec<str> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_communicator", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.GroupsApi.Remote(peer), foundry_server.others.ContactsApi.Remote(peer) } {
+        keys_of_group(foundry_server.others.GroupsApi.group_list_full()?, foundry_server.others.ContactsApi.contact_list_full()?, name)
+    }
+}
+
+priv fn circle_there(router: rpcbin.Peer, hero: str, slug: str) -> Vec<str> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_aggregator", .Some(hero.clone()))?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.CirclesApi.Remote(peer) } {
+        keys_of_circle(foundry_server.others.CirclesApi.circle_list_full()?, foundry_server.others.CirclesApi.circle_member_list_full()?, slug)
+    }
+}
+
+/// Asks, and says how long the answer holds.
+fn asked_members(router: rpcbin.Peer, node: str, name: str) -> Members needs { std.sys.Net, std.tasks.Tasks } {
+    let found: Result<Vec<str>, rpcbin.Fault> = try {
+        try {
+            with_timeout(std.time.millis(ASK_MS)) { if node == "local" { group_here(router, name)? } else { circle_there(router, node, name)? } }
+        } catch { std.tasks.Timeout => fail rpcbin.Fault { status: 14, code: -32000, text: "no answer" }, _ => ? }
+    }
+    match found {
+        .Ok(keys) => Members { keys: keys.clone(), until: std.perf.now_ns() + KNOWN_NS },
+        .Err(_) => Members { keys: [], until: std.perf.now_ns() + FAILED_NS },
+    }
+}
+
+/// The strongest right that a group gives to one of these keys.
+priv fn right_of_groups(u: Users, keys: Vec<str>) -> Option<Right> needs { House } {
+    if keys.len() == 0 { return .None }
+    let lists: Vec<(Right, Vec<str>)> = [(Right.Admin, u.admin_groups.clone()), (Right.Write, u.write_groups.clone())]
+    for (right, groups) in lists {
+        for g in groups { let there = House.members(g); if keys.any({ k => there.contains(k) }) { return .Some(right) } }
+    }
+    .None
+}

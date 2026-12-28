@@ -47,12 +47,12 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.House, rpcbin.Caller, std
     fn repo_get_commit_manifest(req: CommitRefInput) -> CommitManifest fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { commit_manifest(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_sync_push(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_push")? }
     fn repo_sync_pull(req: RepoSyncInput) -> SyncResult fails { rpcbin.Fault } { rpcbin.not_made("repo_sync_pull")? }
-    fn repo_get_sync_keys(repo_name: str) -> SyncKeysInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_sync_keys")? }
-    fn repo_set_sync_keys(req: SetSyncKeysInput) -> SyncKeysInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_sync_keys")? }
-    fn repo_get_sync_peers(repo_name: str) -> SyncPeersInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_sync_peers")? }
-    fn repo_set_sync_peers(req: SetSyncPeersInput) -> SyncPeersInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_sync_peers")? }
-    fn repo_get_replication_targets(repo_name: str) -> ReplicationTargetsInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_get_replication_targets")? }
-    fn repo_set_replication_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo fails { rpcbin.Fault } { rpcbin.not_made("repo_set_replication_targets")? }
+    fn repo_get_sync_keys(repo_name: str) -> SyncKeysInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_sync_keys(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_sync_keys(req: SetSyncKeysInput) -> SyncKeysInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_sync_keys(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_sync_peers(repo_name: str) -> SyncPeersInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_sync_peers(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_sync_peers(req: SetSyncPeersInput) -> SyncPeersInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_sync_peers(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_get_replication_targets(repo_name: str) -> ReplicationTargetsInfo fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { get_targets(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_set_replication_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Admin)?; try { set_targets(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_share_grant(req: ShareGrantInput) -> RepoShareInvite fails { rpcbin.Fault } { rpcbin.not_made("repo_share_grant")? }
     fn repo_share_join(req: ShareJoinInput) -> RepoShareJoined fails { rpcbin.Fault } { rpcbin.not_made("repo_share_join")? }
     fn repo_share_revoke(req: ShareRevokeInput) -> bool fails { rpcbin.Fault } { rpcbin.not_made("repo_share_revoke")? }
