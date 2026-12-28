@@ -1,0 +1,163 @@
+# Commits: the history of one branch, newest first, as the web Foundry lists it: the message,
+# who made it, when, and its short id. A commit opens below the list's place: its message, who
+# and when, its parent, and every file it changed with the lines added and removed, one file
+# after the other (Unified, or Split with the old text on the left).
+view commits "Commits"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use hero_foundry.repo
+
+state repo: string = "" route
+state branch: string = "" route
+# The commit open ("" = the list).
+state commit: string = "" route
+# How many commits the list reads.
+state limit: int = 50
+# The diff's layout: "unified" or "split".
+state mode: string = "unified"
+
+query settings = hero_foundry.repo.repo_get_settings(repo_name=repo)
+    when repo != ""
+# The branch on the screen: the one asked for, else the one the repository opens with.
+let at = branch != "" ? branch : settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : settings.loading ? "" : "trunk"
+query branches = hero_foundry.repo.repo_list_branches(repo_name=repo)
+    when repo != ""
+query log = hero_foundry.repo.repo_list_commits(req={repo_name=repo, branch=at, limit=limit})
+    when repo != "" && commit == "" && at != ""
+    refresh every 30s
+query diff = hero_foundry.repo.repo_get_commit_diff(req={repo_name=repo, hash=commit})
+    when repo != "" && commit != ""
+
+fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
+# Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
+fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
+# A commit the syncer brought from the Forge says so in its last lines: who made it there, when,
+# and its id there. Foundry did not check that name, so it is always shown as from the Forge.
+fn trailer(m: string, n: string) -> string = m.split("\n").filter(l, l.startsWith(n + ": ")).map(l, l.substring(size(n) + 2)).last().orValue("")
+fn forge_author(m: string) -> string = trailer(m, "Forge-Commit") == "" ? "" : trailer(m, "Forge-Author").split(" <").first().orValue("")
+fn made_by(m: string, a: string, me: string) -> string = forge_author(m) != "" ? forge_author(m) + ", from the Forge" : who(a, me)
+fn forge_time(m: string) -> int = trailer(m, "Forge-Commit") != "" && trailer(m, "Forge-Date").matches("^[0-9]{1,12} ") ? int(trailer(m, "Forge-Date").split(" ").first().orValue("0")) : 0
+fn plain(m: string) -> string = m.split("\n").filter(l, trailer(m, "Forge-Commit") == "" || !l.matches("^Forge-(Commit|Author|Date): ")).join("\n").trim()
+fn iso(t: string) -> string = t.size() >= 19 ? t.substring(0, 19) + "Z" : ""
+fn first_line(m: string) -> string = m.split("\n").first().orValue(m)
+fn status_word(s: string) -> string = s == "added" ? "Added" : s == "deleted" ? "Deleted" : s == "renamed" ? "Renamed" : "Changed"
+fn ext_of(p: string) -> string = p.contains(".") ? p.substring(p.lastIndexOf(".") + 1).lowerAscii() : ""
+fn lang_of(p: string) -> string = ext_of(p) == "rs" ? "rust" : ext_of(p) in ["md", "markdown"] ? "markdown" : ext_of(p) == "toml" ? "toml" : ext_of(p) == "json" ? "json" : ext_of(p) == "hview" ? "hview" : ext_of(p) == "hflow" ? "hflow" : ext_of(p) == "oschema" ? "oschema" : "plain"
+fn plural(n: int, one: string, many: string) -> string = string(n) + " " + (n == 1 ? one : many)
+let commits = log.?value.orValue([])
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
+    RepoHead repo=repo tab="commits" branch=at
+    if commit == ""
+        if repo != ""
+            Row gap=2 align=end wrap=true
+                Field "Branch"
+                    Select options=branches.?value.orValue([at]) value=at width="180px"
+                        on change: set branch = value
+                El style="flex:1"
+                IconButton "refresh" label="Read the history again"
+                    on click: reload log
+        if log.?value.hasValue()
+            Note ("Showing " + plural(size(commits), "commit", "commits") + (size(commits) >= limit ? " (the " + string(limit) + " most recent)" : "") + ". Open a commit to see the files it changed.")
+        LoadError of=log title="Could not load the history" method="hero_foundry.repo.repo_list_commits" retry=true
+            on retry: reload log
+        if repo != "" && (log.?value.hasValue() || !has(log.error))
+            Table commits as c key=c.hash placeholder="Find by message, author or id…" page_size=50
+                on select: set commit = key
+                Col "Message" by=c.message
+                    Text first_line(c.message) weight=medium
+                Col "Author" width="160px" by=c.author
+                    Text made_by(c.message, c.author, ui.person.lowerAscii()) tone=mut size=12
+                Col "Committed" width="140px" by=c.timestamp align=right
+                    Time iso=iso(c.timestamp)
+                Col "Commit" width="190px" sort=false align=right
+                    Row gap=1 align=center justify=end
+                        Text short(c.hash) mono=true size=12
+                        CopyButton c.hash label="Copy id" what="the commit id" icon=true size=sm
+                empty
+                    EmptyState "No commits on this branch yet" icon="history" loading=log.loading sub="Every change written to the repository becomes a commit here."
+        if size(commits) >= limit
+            Row justify=center
+                Button "Show older commits"
+                    on click: set limit = limit + 100
+    else
+        Row gap=2 align=center wrap=true
+            Button "All commits" icon="chevron-left" size=sm
+                on click: set commit = ""
+            Text "/" tone=faint
+            Text short(commit) mono=true
+            El style="flex:1"
+            IconButton "refresh" label="Read the commit again"
+                on click: reload diff
+        match diff
+            loading
+                Skeleton rows=8
+            err e
+                LoadError error=e method="hero_foundry.repo.repo_get_commit_diff" title="Could not open this commit" retry=true
+                    on retry: reload diff
+            ok d
+                Card
+                    Row gap=2 align=start wrap=true
+                        Heading first_line(d.message) size=18
+                        El style="flex:1"
+                        Button "Browse the files" icon="files" size=sm
+                            on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at))
+                    if plain(d.message).contains("\n")
+                        Text plain(d.message).substring(plain(d.message).indexOf("\n") + 1).trim() tone=mut
+                    if trailer(d.message, "Forge-Commit") != ""
+                        Row gap=2 align=center
+                            Text "On the Forge" tone=mut size=12
+                            Text trailer(d.message, "Forge-Commit").substring(0, 10) mono=true size=12
+                            CopyButton trailer(d.message, "Forge-Commit") label="Copy id" what="the commit id on the Forge" icon=true size=sm
+                            if forge_time(d.message) > 0
+                                Time at=forge_time(d.message)
+                    Row gap=3 align=center wrap=true
+                        Row gap=1 align=center
+                            Icon "user" size=14
+                            Text made_by(d.message, d.author, ui.person.lowerAscii()) size=12
+                        Time iso=iso(d.timestamp)
+                        if d.branch != ""
+                            Pill d.branch
+                        El style="flex:1"
+                        if size(d.parents) == 0
+                            Text "First commit" tone=mut size=12
+                        for p in d.parents key p max 4
+                            Row gap=1 align=center
+                                Text "parent" tone=mut size=12
+                                Link short(p)
+                                    on click: set commit = p
+                        Text "commit" tone=mut size=12
+                        Text short(d.hash) mono=true size=12
+                        CopyButton d.hash label="Copy id" what="the commit id" icon=true size=sm
+                Row gap=2 align=center wrap=true
+                    Text (plural(d.files_changed, "changed file", "changed files") + " with ") weight=medium
+                    Text ("+" + string(d.total_additions)) tone=ok weight=bold
+                    Text "additions and" weight=medium
+                    Text ("-" + string(d.total_deletions)) tone=danger weight=bold
+                    Text "deletions" weight=medium
+                    El style="flex:1"
+                    Segmented options=["unified", "split"] labels=["Unified", "Split"] value<=>mode
+                for f in d.files key f.path max 300
+                    Card
+                        Row gap=2 align=center wrap=true
+                            Pill status_word(string(f.status)) tone=(string(f.status) == "added" ? "success" : string(f.status) == "deleted" ? "danger" : string(f.status) == "renamed" ? "info" : "warning")
+                            Text (f.?old_path.orValue("") != "" ? f.?old_path.orValue("") + " → " + f.path : f.path) mono=true weight=medium
+                            CopyButton f.path label="Copy path" what="the file's path" icon=true size=sm
+                            El style="flex:1"
+                            Text ("+" + string(f.additions)) tone=ok size=12
+                            Text ("-" + string(f.deletions)) tone=danger size=12
+                            if string(f.status) != "deleted"
+                                Button "View file" size=sm
+                                    on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at), file=f.path)
+                        if f.is_binary
+                            Note "A file that is not text: what changed in it cannot be shown line by line."
+                        elif size(f.hunks) == 0
+                            Note (f.truncated ? "This change is too large to show here." : string(f.status) == "renamed" ? "Only the name changed." : "No lines changed.")
+                        else
+                            DiffView diff=("--- a/" + f.?old_path.orValue(f.path) + "\n+++ b/" + f.path + "\n" + f.hunks.map(h, h.header + "\n" + h.lines.map(l, (string(l.kind) == "add" ? "+" : string(l.kind) == "delete" ? "-" : " ") + l.content).join("\n")).join("\n") + "\n") mode=mode lang=lang_of(f.path)
+                            if f.truncated
+                                Note "Only the first part of this change is shown: it is too large to show whole."
+                if size(d.files) == 0
+                    EmptyState "This commit changed no files" icon="check"

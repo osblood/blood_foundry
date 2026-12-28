@@ -1,0 +1,76 @@
+# hero_foundry.repo — person-based sharing (node-local grants; writes per .foundry/users.toml)
+
+ShareGrantInput = {
+  repo_name:     str
+  to_router_key: str  # 64-hex; the receiving Hero
+  to_person?:    str  # 40-hex person (the contact address <person>@<router key>); used when hero_router names no person for to_router_key yet; ?=router only
+}
+
+# Payload for hero_communicator ShareInvite (kind="foundry_repo").
+RepoShareInvite = {
+  repo_name:                 str
+  project_code:              str
+  owner_foundry_fingerprint: str # 64-hex
+  owner_router_key:          str # 64-hex
+  to_person:                 str # master fingerprint, uppercase hex
+  description:               str # ""=none
+}
+
+ShareJoinInput = {
+  project_code:        str
+  foundry_fingerprint: str # joiner 64-hex; admitted to sync (writes: users.toml)
+}
+
+RepoShareJoined = {
+  repo_name:    str
+  project_code: str
+  person?:      str # the person the owner's router names the joiner for (uppercase hex); absent from an older owner
+}
+
+ShareRevokeInput = {
+  repo_name: str
+  person:    str # master fingerprint (case-insensitive)
+}
+
+ShareGrantHero = {
+  router_key:          str # 64-hex
+  foundry_fingerprint: str # 64-hex
+  joined_at:           str # RFC 3339
+}
+
+ShareGrant = {
+  person:             str              # master fingerprint, uppercase hex
+  invited_router_key: str
+  granted_at:         str              # RFC 3339
+  revoked_at:         str              # RFC 3339; ""=live
+  heroes:             [ShareGrantHero]
+  can_edit:           bool             # the person is a Writer or Admin in .foundry/users.toml at the trunk tip
+}
+
+# Can view / Can edit for a person a live grant names: adds them to or takes
+# them out of the writers of .foundry/users.toml. This Hero's admin users are
+# always kept as admins (added when missing); no admin is ever removed.
+ShareEditInput = {
+  repo_name: str
+  person:    str  # master fingerprint (case-insensitive)
+  can_edit:  bool
+}
+
+# A two-way copy on another Hero of the same person (spec §9.2).
+SyncWithHeroInput = {
+  repo_name:  str
+  router_key: str # 64-hex; the other Hero; its person must be an admin user here
+  hero_name:  str # the other Hero's display name; peer name hero:<hero_name>; ""=none
+}
+
+SyncWithHero = {
+  repo_name:           str
+  router_key:          str  # 64-hex lowercase
+  foundry_fingerprint: str  # the other Hero's 64-hex
+  pulling:             bool # true = the copy exists, its first pull still runs
+}
+
+StopSyncWithHeroInput = {
+  repo_name:  str
+  router_key: str # 64-hex
+}

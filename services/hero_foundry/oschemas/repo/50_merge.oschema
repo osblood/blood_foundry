@@ -1,0 +1,26 @@
+# hero_foundry.repo — 3-way branch merge
+
+MergeBranchesInput = {
+  repo_name: str         # repository name (required)
+  from:      str         # source branch
+  into:      str         # target branch
+  dry_run:   bool        # true=preview only
+  policy:    MergePolicy # when dry_run=false
+  message:   str         # ""=auto
+  author?:   str         # deprecated, ignored: the author is the verified caller
+}
+
+MergeFileEntry = {
+  path:     str
+  status:   MergeFileStatus
+  conflict: bool
+}
+
+MergeReport = {
+  base:          str              # common ancestor hash
+  source_tip:    str
+  target_tip:    str
+  commit:        str              # "" when dry_run=true
+  has_conflicts: bool
+  files:         [MergeFileEntry]
+}

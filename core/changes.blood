@@ -1,0 +1,140 @@
+/// What a commit changed.
+namespace foundry
+
+/// A side of a file with more bytes than this is not compared line by line.
+pub const MAX_COMPARED: u64 = 524_288
+/// The most lines told for one file.
+pub const MAX_LINES: u64 = 2000
+
+@derive(Copy, Eq, Show)
+pub enum FileStatus { Added, Modified, Deleted, Renamed }
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Same, Add, Delete }
+
+@derive(Eq, Show)
+pub struct Line {
+    pub kind: LineKind
+    /// The number of the line in the old and in the new file, from 1.
+    pub old: Option<u64>
+    pub new: Option<u64>
+    /// Without its line end.
+    pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Hunk {
+    pub old_start: u64
+    pub old_lines: u64
+    pub new_start: u64
+    pub new_lines: u64
+    pub lines: Vec<Line>
+}
+
+/// `@@ -1,3 +1,4 @@`
+pub fn Hunk.header(h: Hunk) -> str { "@@ -${h.old_start},${h.old_lines} +${h.new_start},${h.new_lines} @@" }
+
+@derive(Eq, Show)
+pub struct FileChange {
+    pub path: str
+    pub old_path: Option<str> = .None
+    pub status: FileStatus
+    pub added: u64 = 0
+    pub deleted: u64 = 0
+    pub binary: bool = false
+    /// Too large to compare, or more lines than are told.
+    pub cut: bool = false
+    pub old_size: u64 = 0
+    pub new_size: u64 = 0
+    pub hunks: Vec<Hunk> = []
+}
+
+@derive(Copy)
+pub struct DiffOptions {
+    /// Lines around a change that are told too.
+    pub context: u64 = 3
+    /// False: only the counts.
+    pub lines: bool = true
+}
+
+/// What differs between two commits, by path. An empty `old` is a repository without files.
+/// A file that went and one that came with the same content are one file with another name.
+pub fn Repo.diff(mut r: Repo, old: str, new: str, o: DiffOptions) -> Vec<FileChange> needs { std.sys.Fs } fails { Error } {
+    let before: Vec<Entry> = if old.len() > 0 { r.tree(old)? } else { [] }
+    let after = r.tree(new)?
+    let gone: Vec<Entry> = [e.clone() for e in before if entry_of(after, e.path) is .None]
+    let moved: Set<str> = Set.new()
+    let out: Vec<FileChange> = []
+    for e in after {
+        match entry_of(before, e.path) {
+            .Some(was) => if was != e { out.push(compare_files(mut r, e.path, .Modified, was.hash, e.hash, o)?) },
+            .None => match gone.find_index({ g => g.hash == e.hash && !moved.contains(g.path) }) {
+                .Some(i) => {
+                    let size = info_of(mut r, e)?.size ?? 0
+                    out.push(FileChange { path: e.path.clone(), old_path: .Some(gone[i].path.clone()), status: .Renamed, old_size: size, new_size: size })
+                    let _ = moved.insert(gone[i].path.clone())
+                }
+                .None => out.push(compare_files(mut r, e.path, .Added, "", e.hash, o)?),
+            },
+        }
+    }
+    for e in gone { if !moved.contains(e.path) { out.push(compare_files(mut r, e.path, .Deleted, e.hash, "", o)?) } }
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// What a commit changed, against its first parent.
+pub fn Repo.changes(mut r: Repo, commit: str, o: DiffOptions) -> Vec<FileChange> needs { std.sys.Fs } fails { Error } {
+    let c = r.commit(commit)?
+    let parent = if c.parents.len() > 0 { c.parents[0].clone() } else { "" }
+    r.diff(parent, c.hash, o)?
+}
+
+priv fn compare_files(mut r: Repo, path: str, status: FileStatus, old: str, new: str, o: DiffOptions) -> FileChange needs { std.sys.Fs } fails { Error } {
+    let a: Vec<u8> = if old.len() > 0 { r.artifact(old)? } else { [] }
+    // The same content: only its mode is another.
+    let b: Vec<u8> = if new.len() == 0 { [] } else if new == old { a.clone() } else { r.artifact(new)? }
+    let out = FileChange { path: path.clone(), status, old_size: a.len(), new_size: b.len() }
+    if is_binary(a) || is_binary(b) { out.binary = true; return out }
+    if a.len() > MAX_COMPARED || b.len() > MAX_COMPARED { out.cut = true; return out }
+    let edits = diff.diff_lines(a, b)
+    let count = diff.stats(edits)
+    out.added = count.added
+    out.deleted = count.deleted
+    if !o.lines { return out }
+    let old_lines = line_starts(a)
+    let new_lines = line_starts(b)
+    let told: u64 = 0
+    for h in diff.group_hunks(edits, o.context) {
+        let hunk = Hunk { old_start: h.a_start, old_lines: h.a_count, new_start: h.b_start, new_lines: h.b_count, lines: [] }
+        for e in h.edits {
+            let n = if e.op is .Insert { e.b_len } else { e.a_len }
+            for i in 0..n {
+                if told == MAX_LINES { out.cut = true; break }
+                told += 1
+                hunk.lines.push(match e.op {
+                    .Equal => Line { kind: .Same, old: .Some(e.a_start + i + 1), new: .Some(e.b_start + i + 1), text: line_of(a, old_lines, e.a_start + i) },
+                    .Delete => Line { kind: .Delete, old: .Some(e.a_start + i + 1), new: .None, text: line_of(a, old_lines, e.a_start + i) },
+                    .Insert => Line { kind: .Add, old: .None, new: .Some(e.b_start + i + 1), text: line_of(b, new_lines, e.b_start + i) },
+                })
+            }
+        }
+        if hunk.lines.len() > 0 { out.hunks.push(move hunk) }
+    }
+    out
+}
+
+/// A zero byte near the start, or bytes that are no UTF-8.
+pub fn is_binary(data: [u8]) -> bool { diff.is_binary(data) || !std.bytes.is_valid_utf8(data) }
+
+priv fn line_starts(data: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..data.len { if data[i] == '\n' && i + 1 < data.len { out.push(i + 1) } }
+    out
+}
+
+priv fn line_of(data: [u8], starts: Vec<u64>, i: u64) -> str {
+    let end = if i + 1 < starts.len() { starts[i + 1] } else { data.len }
+    while end > starts[i] && (data[end - 1] == '\n' || data[end - 1] == '\r') { end -= 1 }
+    std.bytes.to_str(data[starts[i]..end]) ?? ""
+}

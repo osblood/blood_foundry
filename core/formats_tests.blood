@@ -1,0 +1,260 @@
+namespace foundry
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+test "hashes of known text" {
+    assert sha3_hex("") == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    assert sha3_hex("hello world") == "644bcc7e564373040999aac89e7622f3ca71fba1d972fd94a31c3bfbf24e3938"
+    assert md5_hex("hello world") == "5eb63bbbe01eeed093cb22bb8f5acdc3"
+}
+
+test "unpack takes text that is not packed" { assert unpack("hello world")? == bytes("hello world") }
+
+test "unpack takes zlib with and without a length in front" {
+    let zlib: Vec<u8> = [0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15]
+    assert unpack(zlib)? == bytes("hello")
+    let framed: Vec<u8> = [0, 0, 0, 5]
+    framed.push_bytes(zlib)
+    assert unpack(framed)? == bytes("hello")
+}
+
+test "a blob that lies about its length is refused" {
+    let packed = pack("hello hello hello hello")
+    for claim in [4u8, 22u8, 24u8] {
+        packed[3] = claim
+        assert (try unpack(packed)) is .Err(.Damaged(_))
+    }
+    packed[0] = 0x7f
+    assert (try unpack(packed)) is .Err(.TooLarge { .. })
+}
+
+test "a blob that is cut off or changed is refused" {
+    let packed = pack("some text that is long enough to be packed, some text that is long enough")
+    assert (try unpack(packed.view_of()[0..packed.len() - 5])) is .Err(.Damaged(_))
+    let at = packed.len() - 1
+    packed[at] = packed[at] ^ 1
+    assert (try unpack(packed)) is .Err(.Damaged(_))
+}
+
+test "pack and unpack give back any bytes" (seed: u64, mut t: std.Tape) {
+    let data: Vec<u8> = []
+    let kinds = t.pick(255) + 1
+    for _ in 0..t.pick(3000) { data.push(t.pick(kinds).to_u8()) }
+    assert unpack(pack(data))? == data
+    assert unpack(pack_fast(data))? == data
+}
+
+test "numbers in base 64" {
+    for (n, text) in [(0u64, "0"), (9u64, "9"), (10u64, "A"), (35u64, "Z"), (36u64, "_"), (37u64, "a"), (62u64, "z"), (63u64, "~"), (64u64, "10"), (97u64, "1X"), (4294967295u64, "3~~~~~")] {
+        let out = std.bytes.Bytes.new()
+        push_number(mut out, n)
+        assert out.to_str()? == text
+        let at: u64 = 0
+        assert read_number(text, mut at)? == .Some(n)
+        assert at == text.len()
+    }
+}
+
+test "a number past 32 bits is refused" {
+    let at: u64 = 0
+    assert (try read_number("4000000", mut at)) is .Err(.Damaged(_))
+    at = 0
+    assert (try read_number("~~~~~~~~~~~~~~~~~~~~~~", mut at)) is .Err(.Damaged(_))
+}
+
+test "apply_delta: new bytes, copies and both" {
+    assert apply_delta("", "5\n5:hello;")? == bytes("hello")
+    assert apply_delta("hello", "5\n5@0,;")? == bytes("hello")
+    assert apply_delta("hello", "B\n5@0,6: world;")? == bytes("hello world")
+    assert apply_delta("hello", "3\n3@1,;")? == bytes("ell")
+}
+
+test "apply_delta refuses what is broken" {
+    for bad in ["", "5", "5;", "x\n", "5\n5@0", "5\n5@1,;", "5\n5@,;", "5\n9:hello;", "5\n4:hell;", "4\n5:hello;", "5\n5?hello;", "5\n3", "~~~~~\n1@0,;"] {
+        let got = try apply_delta("hello", bad)
+        assert got is .Err(.Damaged(_)) | .Err(.TooLarge { .. })
+    }
+}
+
+test "make_delta is small when little changed" {
+    let old = "Hello, World! This is a longer piece of text that allows for good delta compression."
+    let new = "$old Extra!"
+    let d = make_delta(old, new)
+    assert apply_delta(old, d)? == bytes(new)
+    assert d.len() < 24
+    assert make_delta(old, old).len() < 16
+}
+
+test "make_delta and apply_delta give back any bytes" (seed: u64, mut t: std.Tape) {
+    let old: Vec<u8> = []
+    let kinds = t.pick(6) + 1
+    for _ in 0..t.pick(400) { old.push(t.pick(kinds).to_u8()) }
+    let new: Vec<u8> = []
+    // Pieces of the old bytes, in any order, with new ones between.
+    for _ in 0..t.pick(8) {
+        if old.len() > 0 {
+            let a = t.pick(old.len())
+            let b = a + t.pick(old.len() - a + 1)
+            new.push_bytes(old.view_of()[a..b])
+        }
+        for _ in 0..t.pick(20) { new.push(t.pick(256).to_u8()) }
+    }
+    assert apply_delta(old, make_delta(old, new))? == new
+}
+
+test "time text goes both ways" {
+    assert time_text(0) == "1970-01-01T00:00:00.000"
+    assert time_text(1_705_314_600_250) == "2024-01-15T10:30:00.250"
+    assert time_text(-1) == "1969-12-31T23:59:59.999"
+    for ms in [0i64, 1i64, 999i64, 1_705_314_600_250i64, -86_400_001i64, 4_102_444_799_999i64] { assert time_ms(time_text(ms)) == .Some(ms) }
+}
+
+test "times that other writers made" {
+    let at = Option.Some(1_705_314_600_000i64)
+    for text in ["2024-01-15T10:30:00", "2024-01-15T10:30:00Z", "2024-01-15T10:30:00.000", "2024-01-15T12:30:00+02:00"] { assert time_ms(text) == at }
+    for text in ["", "yesterday", "2024-13-01T00:00:00", "2024-01-15"] { assert time_ms(text) is .None }
+}
+
+test "a julian day keeps the second" {
+    assert julian(0) == 2440587.5
+    assert julian_seconds(julian(1_705_314_642_000)) == 1_705_314_642
+    for s in 0..2000i64 { assert julian_seconds(julian((1_767_225_600 + s * 7919) * 1000)) == 1_767_225_600 + s * 7919 }
+}
+
+test "escape goes both ways" {
+    assert escape("a b\nc\\d") == "a\\sb\\nc\\\\d"
+    assert unescape("a\\sb\\nc\\\\d") == "a b\nc\\d"
+    assert unescape("keep \\x and \\") == "keep \\x and \\"
+    assert unescape("\\\\s") == "\\s"
+}
+
+test "escape and unescape give back any text" (seed: u64, mut t: std.Tape) {
+    let s: str = ""
+    let bits = [" ", "\n", "\\", "s", "n", "é", "x", "\t"]
+    for _ in 0..t.pick(40) { s.push(bits[t.pick(8)]) }
+    let e = escape(s)
+    assert unescape(e) == s
+    assert !e.contains(" ") && !e.contains("\n")
+}
+
+test "Manifest.parse reads each card" {
+    let m = Manifest.parse("B base1\nC Fix\\sthe\\sbug\nD 2024-01-16T11:00:00\nF README.md abc\nF my\\sfile def x\nF gone\nF new 123  old\\sname\nN text/plain\nP p1 p2\nQ +else\nR sum\nT *branch * trunk\nU a\\sb\nZ 00\n")?
+    assert m.baseline == .Some("base1")
+    assert m.message == "Fix the bug"
+    assert m.time == "2024-01-16T11:00:00"
+    assert m.author == "a b"
+    assert m.parents == ["p1", "p2"]
+    assert m.content_sum == .Some("sum")
+    assert m.mimetype == .Some("text/plain")
+    assert m.tags == ["*branch * trunk"]
+    assert m.files.len() == 4
+    assert m.files[0] == FileCard { path: "README.md", hash: .Some("abc") }
+    assert m.files[1] == FileCard { path: "my file", hash: .Some("def"), mode: .Some("x") }
+    assert m.files[2] == FileCard { path: "gone" }
+    assert m.files[3] == FileCard { path: "new", hash: .Some("123"), old_path: .Some("old name") }
+}
+
+test "Manifest.parse skips the frame of a signature" {
+    let m = Manifest.parse("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nC x\nD 2024-01-16T11:00:00\nU me\nZ 1\n")?
+    assert m.message == "x"
+}
+
+test "Manifest.parse wants a time, an author and a checksum" {
+    for bad in ["", "C x\n", "C x\nU me\nZ 1\n", "C x\nD 2024-01-16T11:00:00\nZ 1\n", "C x\nD 2024-01-16T11:00:00\nU me\n"] {
+        assert (try Manifest.parse(bad)) is .Err(.Invalid(_))
+    }
+    let raw: Vec<u8> = [0xff, 0xfe]
+    assert (try Manifest.parse(raw)) is .Err(.Invalid(_))
+    assert !is_manifest(raw)
+}
+
+test "a manifest gives back its text" (seed: u64, mut t: std.Tape) {
+    let word = ["a", "b c", "d\\e", "f\ng", "dir/h", "é"]
+    let m = Manifest { time: "2024-01-16T11:00:00.000", author: word[t.pick(6)].clone(), message: word[t.pick(6)].clone() }
+    for i in 0..t.pick(5) {
+        let f = FileCard { path: "$i${word[t.pick(6)].clone()}" }
+        if t.pick(4) > 0 {
+            f.hash = .Some("abc$i")
+            if t.pick(2) == 0 { f.mode = .Some("x") }
+            if t.pick(3) == 0 { f.old_path = .Some(word[t.pick(6)].clone()) }
+        }
+        m.files.push(move f)
+    }
+    if t.pick(2) == 0 { m.parents = ["p", "q"] }
+    if t.pick(2) == 0 { m.baseline = .Some("b") }
+    if t.pick(2) == 0 { m.tags = ["*branch * x", "*sym-x *"] }
+    let text = m.text()
+    assert is_manifest(text) && sum_holds(text)
+    let back = Manifest.parse(text)?
+    m.sum = back.sum.clone()
+    assert back == m
+    assert back.text() == text
+}
+
+test "a changed manifest breaks its checksum" {
+    let text = Manifest { time: "2024-01-16T11:00:00", author: "me", message: "one" }.text()
+    assert sum_holds(text)
+    assert !sum_holds(text.replace("one", "two"))
+    assert !sum_holds("no cards")
+}
+
+test "tag cards" {
+    assert Tag.parse("*branch * trunk") == .Some(Tag { kind: .Passed, name: "branch", target: "*", value: .Some("trunk") })
+    assert Tag.parse("+sym-v1 abc") == .Some(Tag { kind: .Single, name: "sym-v1", target: "abc", value: .None })
+    assert Tag.parse("-sym-v1") == .Some(Tag { kind: .Cancel, name: "sym-v1", target: "*", value: .None })
+    for bad in ["", "*", "branch * x"] { assert Tag.parse(bad) is .None }
+    assert branch_of_tags(["*branch * a", "*sym-a *", "+branch *  b "]) == .Some("b")
+    assert branch_of_tags(["*branch * a", "*branch *"]) is .None
+    assert branch_of_tags([]) is .None
+}
+
+priv fn a_signature(target: str) -> Signature {
+    Signature { target: target.clone(), fingerprint: "0123456789abcdef0123456789abcdef01234567", time: "2026-08-20T12:00:00Z", armored: "-----BEGIN PGP SIGNATURE-----\n\nabc def\n-----END PGP SIGNATURE-----\n" }
+}
+
+test "a signature gives back its text, and is never a manifest" {
+    let s = a_signature("abc")
+    let text = s.text()
+    assert Signature.parse(text)? == s
+    assert is_signature(text) && !is_manifest(text)
+    assert !is_signature("C hi\nD 2024-01-15T10:30:00\nF a.txt abc\nU dev\nZ 0123\n")
+}
+
+test "a signature lowers its key, and takes cards it does not know" {
+    let s = a_signature("abc")
+    s.fingerprint = "ABCDEF01"
+    assert Signature.parse(s.text())?.fingerprint == "abcdef01"
+    let body = s.text().replace("Z ", "Q later\nZ ")
+    let at = std.text.rfind(body, "Z ")?
+    let again = "${body[0..at]}Z ${md5_hex(body[0..at])}\n"
+    assert Signature.parse(again)?.target == "abc"
+}
+
+test "a changed or short signature is refused" {
+    let text = a_signature("abc").text()
+    assert (try Signature.parse(text.replace("P foundry_commit", "P git_commit"))) is .Err(.Invalid(_))
+    assert (try Signature.parse("D 2026-01-01T00:00:00Z\nZ 0\n")) is .Err(.Invalid(_))
+}
+
+test "repository names" {
+    for (text, name) in [("Foo Bar", "foo_bar"), ("Hero-OS", "hero_os"), ("Crème", "cr_me"), ("core.foundry", "core_foundry"), ("---__abc__---", "abc"), ("", ""), ("a__b", "a_b")] { assert repo_name(text) == name }
+    assert is_repo_name("foo_1") && !is_repo_name("foo bar") && !is_repo_name("") && !is_repo_name("Foo") && !is_repo_name("../x")
+}
+
+test "branch names" {
+    for good in ["trunk", "feature/x", "é", "a.b-c_d"] { check_name("branch", good)? }
+    for bad in ["", " ", "a b", "a\nb", "a\tb", "a\u{a0}b", "a\u{85}b", "a\u{3000}b"] { assert (try check_name("branch", bad)) is .Err(.Invalid(_)) }
+    let long: str = ""
+    for _ in 0..129 { long.push("x") }
+    assert (try check_name("branch", long)) is .Err(.Invalid(_))
+}
+
+test "paths stay inside the repository" {
+    for good in ["a", "a/b", ".foundry/settings.toml", "a b", "..a", "é/…"] { check_path(good)? }
+    for bad in ["", "/a", "a/", "a//b", ".", "..", "../a", "a/../b", "a/./b", "a\u{0}b"] { assert (try check_path(bad)) is .Err(.Invalid(_)) }
+}
+
+test "patterns" {
+    for (p, s) in [("*", ""), ("*.md", "docs/a.md"), ("docs/*", "docs/x/y"), ("a?c", "aéc"), ("[a-c]x", "bx"), ("[!a-c]x", "dx"), ("*a*b*", "xxaxxbxx"), ("[", "["), ("a**b", "ab"), ("[]]", "]"), ("[a-]", "-")] { assert matches(p, s) }
+    for (p, s) in [("", "a"), ("*.md", "a.mdx"), ("a?c", "ac"), ("[a-c]x", "dx"), ("[!a-c]x", "bx"), ("*a*b", "ba"), ("a", "A")] { assert !matches(p, s) }
+}

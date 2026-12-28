@@ -1,0 +1,125 @@
+/// The rules for names: of repositories, branches, tags and files.
+namespace foundry
+
+pub const TRUNK: str = "trunk"
+pub const MAX_NAME: u64 = 128
+
+/// The name a repository gets from any text: `Hero-OS` is `hero_os`. Empty when nothing is left.
+pub fn repo_name(text: str) -> str {
+    let out: str = ""
+    let gap = false
+    for i in 0..text.len() {
+        let b = std.text.ascii_lower(text.byte(i))
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            if gap && out.len() > 0 { out.push("_") }
+            gap = false
+            out.push_byte(b)
+        } else {
+            gap = true
+        }
+    }
+    out
+}
+
+pub fn is_repo_name(name: str) -> bool {
+    if name.len() == 0 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    true
+}
+
+/// An empty branch name is trunk.
+priv fn or_trunk(branch: str) -> str { if branch.trim().len() == 0 { TRUNK } else { branch.clone() } }
+
+/// A branch or tag is a word of a card, so it cannot hold a space or a line end.
+priv fn check_name(what: str, name: str) fails { Error } {
+    if name.len() == 0 { fail .Invalid("a $what needs a name") }
+    if name.len() > MAX_NAME { fail .Invalid("a $what name has at most $MAX_NAME bytes") }
+    for c in name.chars() {
+        if c <= 32 || (c >= 127 && c < 160) || is_wide_space(c) { fail .Invalid("a $what name has no spaces or control characters") }
+    }
+}
+
+priv fn is_wide_space(c: u32) -> bool {
+    c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// A path is relative, with `/` between its parts, and never climbs out of the repository.
+priv fn check_path(path: str) fails { Error } {
+    if path.len() == 0 { fail .Invalid("a file needs a path") }
+    for i in 0..path.len() { if path.byte(i) == 0 { fail .Invalid("a path holds a zero byte") } }
+    for part in std.text.split_views(path, "/") {
+        if part.len() == 0 || part == "." || part == ".." { fail .Invalid("not a path inside a repository: $path") }
+    }
+}
+
+priv fn check_code(code: str) fails { Error } {
+    if code.len() == 0 || code.len() > 128 { fail .Invalid("a project code has 1 to 128 characters") }
+    for i in 0..code.len() {
+        let b = std.text.ascii_lower(code.byte(i))
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-') {
+            fail .Invalid("a project code holds only letters, digits, `_` and `-`")
+        }
+    }
+}
+
+/// Whether `text` fits `pattern`: `*` is any run, `/` too; `?` is one character; `[a-z]` and
+/// `[!a-z]` are one of a set.
+pub fn matches(pattern: str, text: str) -> bool {
+    let p = [c for c in pattern.chars()]
+    let t = [c for c in text.chars()]
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star = std.u64.MAX
+    let star_t: u64 = 0
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = pi
+            star_t = ti
+            pi += 1
+            continue
+        }
+        let next = match_one(p, pi, t[ti])
+        if next > 0 {
+            pi = next
+            ti += 1
+        } else if star != std.u64.MAX {
+            star_t += 1
+            ti = star_t
+            pi = star + 1
+        } else {
+            return false
+        }
+    }
+    while pi < p.len() && p[pi] == '*' { pi += 1 }
+    pi == p.len()
+}
+
+/// The place in the pattern after the one that takes `c`, or 0. A `[` without an end is itself.
+priv fn match_one(p: Vec<std.text.Char>, at: u64, c: std.text.Char) -> u64 {
+    if at >= p.len() { return 0 }
+    if p[at] == '?' { return at + 1 }
+    if p[at] == '[' {
+        let not = at + 1 < p.len() && p[at + 1] == '!'
+        let from = if not { at + 2 } else { at + 1 }
+        let end = from + 1
+        while end < p.len() && p[end] != ']' { end += 1 }
+        if end < p.len() {
+            let inside = false
+            let i = from
+            while i < end {
+                if i + 2 < end && p[i + 1] == '-' {
+                    if c >= p[i] && c <= p[i + 2] { inside = true }
+                    i += 3
+                } else {
+                    if p[i] == c { inside = true }
+                    i += 1
+                }
+            }
+            return if inside != not { end + 1 } else { 0 }
+        }
+    }
+    if p[at] == c { at + 1 } else { 0 }
+}

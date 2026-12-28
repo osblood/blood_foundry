@@ -1,0 +1,197 @@
+/// Making commits.
+namespace foundry
+
+@derive(Eq, Show)
+pub struct File {
+    pub path: str
+    pub data: Vec<u8>
+    /// `x` for a program, `l` for a link. `.None` keeps the mode that the file has.
+    pub mode: Option<str> = .None
+}
+
+pub fn File.text(path: str, text: str) -> File { File { path: path.clone(), data: std.bytes.of_str(text) } }
+
+/// A change to a branch: what is not named stays as it is.
+pub struct Change {
+    pub branch: str = TRUNK
+    pub author: str
+    pub message: str
+    pub put: Vec<File> = []
+    /// Paths to take away. One that is not there fails.
+    pub remove: Vec<str> = []
+    /// The commit this change was made on. When the branch has moved since, it fails `.Moved`.
+    pub base: Option<str> = .None
+    /// Milliseconds since 1970, in place of now.
+    pub at: Option<i64> = .None
+}
+
+/// A commit told whole: its files are those in `files` and no other.
+pub struct Snapshot {
+    pub author: str
+    pub message: str
+    pub files: Vec<File> = []
+    /// The commits it follows. The first is the one it changes, the others were merged into it.
+    pub parents: Vec<str> = []
+    /// `.None`: the branch of the first parent, or trunk.
+    pub branch: Option<str> = .None
+    pub at: Option<i64> = .None
+}
+
+/// What is put in a new commit: new content, and files another commit has already.
+priv struct Tree {
+    priv fresh: Vec<File>
+    priv kept: Vec<Entry> = []
+}
+
+priv struct About {
+    priv author: str
+    priv message: str
+    priv parents: Vec<str>
+    priv branch: Option<str>
+    priv at: Option<i64>
+}
+
+/// Changes a branch, and gives the hash of the commit. The first change to trunk starts the
+/// repository; any other branch is made with `create_branch`.
+pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let branch = or_trunk(c.branch)
+    atomic(mut r) { mut r =>
+        // Inside the transaction no other writer can move the tip under us.
+        let tip = tip_of(mut r, branch)?
+        if c.base is .Some(base) && base != (tip ?? "") { fail .Moved { branch: branch.clone(), expected: base.clone(), found: tip ?? "" } }
+        if tip is .None && branch != TRUNK { fail .NotFound("branch $branch") }
+        let kept: Vec<Entry> = if tip is .Some(t) { r.tree(t)? } else { [] }
+        let gone: Set<str> = Set.new()
+        for path in c.remove {
+            if entry_of(kept, path) is .None { fail .NotFound("file $path") }
+            let _ = gone.insert(path.clone())
+        }
+        let fresh: Vec<File> = []
+        for f in c.put {
+            if gone.contains(f.path) { fail .Invalid("put and removed at once: ${f.path}") }
+            let mode: Option<str> = match f.mode {
+                .Some(m) => .Some(m.clone()),
+                .None => match entry_of(kept, f.path) { .Some(e) => e.mode.clone(), .None => .None },
+            }
+            fresh.push(File { path: f.path.clone(), data: f.data.clone(), mode })
+        }
+        for f in fresh { let _ = gone.insert(f.path.clone()) }
+        kept.retain() { e => !gone.contains(e.path) }
+        // A new branch says its name; a commit on a branch only follows its parent.
+        let about = About {
+            author: c.author.clone(), message: c.message.clone(), at: c.at,
+            parents: if tip is .Some(t) { [t.clone()] } else { [] },
+            branch: if tip is .None { .Some(branch.clone()) } else { .None },
+        }
+        add_commit(mut r, Tree { fresh: move fresh, kept: move kept }, about)?
+    }?
+}
+
+/// Makes a commit from all of its files.
+pub fn Repo.snapshot(mut r: Repo, s: Snapshot) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    atomic(mut r) { mut r =>
+        let about = About { author: s.author.clone(), message: s.message.clone(), parents: s.parents.clone(), branch: s.branch.clone(), at: s.at }
+        add_commit(mut r, Tree { fresh: s.files.clone() }, about)?
+    }?
+}
+
+/// The paths must be good, each once, and none a folder of another.
+priv fn check_tree(entries: Vec<Entry>) fails { Error } {
+    for i in 1..entries.len() {
+        if entries[i].path == entries[i - 1].path { fail .Invalid("the same path twice: ${entries[i].path}") }
+    }
+    for e in entries {
+        for k in 0..e.path.len() {
+            if e.path.byte(k) != '/' { continue }
+            let folder = e.path[0..k]
+            if entry_of(entries, folder) is .Some(_) { fail .Invalid("a file and a folder at once: $folder") }
+        }
+    }
+}
+
+/// A commit is newer than each of its parents, also when the clock is behind: the newest commit of
+/// a branch is its tip, and copies refuse one that is older than what it follows.
+priv fn commit_time(mut r: Repo, about: About) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if about.at is .Some(ms) { return ms }
+    let now = now_ms()
+    for p in about.parents {
+        let content = r.artifact(p)?
+        if time_ms(Manifest.parse(content)?.time) is .Some(ms) && ms >= now { now = ms + 1 }
+    }
+    now
+}
+
+/// Writes the commit and everything that points at it. Only inside `atomic`.
+priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if about.author.trim().len() == 0 { fail .Invalid("a commit needs an author") }
+    if about.branch is .Some(b) { check_name("branch", b)? }
+    let parents: Vec<str> = []
+    let parent_rows: Vec<i64> = []
+    for p in about.parents {
+        let rid = rid_of(mut r, p)?
+        if number(mut r, "SELECT objid FROM event WHERE objid = ?1 AND type = 'ci'", [num(rid)])? is .None { fail .Invalid("a parent that is no commit: $p") }
+        parents.push(hash_of(mut r, rid)?)
+        parent_rows.push(rid)
+    }
+    let ms = commit_time(mut r, about)?
+    let mtime = julian(ms)
+
+    let entries = t.kept.clone()
+    for f in t.fresh {
+        check_path(f.path)?
+        if f.mode is .Some(m) && (m.len() == 0 || m.contains(" ") || m.contains("\n")) { fail .Invalid("not a mode: $m") }
+        let hash = sha3_hex(f.data)
+        let _ = put_artifact(mut r, f.data, hash, false)?
+        entries.push(Entry { path: f.path.clone(), hash: move hash, mode: f.mode.clone() })
+    }
+    entries.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    check_tree(entries)?
+
+    let m = Manifest { time: time_text(ms), author: about.author.clone(), message: about.message.clone(), parents: parents.clone() }
+    for e in entries { m.files.push(FileCard { path: e.path.clone(), hash: .Some(e.hash.clone()), mode: e.mode.clone() }) }
+    // The sum over all content needs all content: only a commit told whole has it.
+    if t.kept.len() == 0 { m.content_sum = .Some(content_sum(t.fresh)) }
+    let branch = match about.branch {
+        .Some(b) => b.clone(),
+        .None => if parent_rows.len() > 0 { branch_of(mut r, parent_rows[0])? } else { TRUNK },
+    }
+    if about.branch is .Some(_) || parents.len() == 0 { m.tags = ["*branch * $branch", "*sym-$branch *"] }
+    let text = m.text()
+    let hash = sha3_hex(text)
+    if r.has(hash)? { fail .Exists("commit $hash") }
+    let rid = put_artifact(mut r, text, hash, true)?
+
+    add_event(mut r, "ci", rid, mtime, about.author, about.message)?
+    for i in 0..parent_rows.len() { add_parent(mut r, parent_rows[i], rid, i == 0, mtime)? }
+    let _ = run(mut r, "INSERT INTO leaf(rid) VALUES (?1)", [num(rid)])?
+    put_tag(mut r, "branch", .Passed, rid, rid, mtime, .Some(branch.clone()))?
+    put_tag(mut r, "sym-$branch", .Passed, rid, rid, mtime, .None)?
+    if parent_rows.len() > 0 {
+        let old = branch_of(mut r, parent_rows[0])?
+        if old != branch { put_tag(mut r, "sym-$old", .Cancel, rid, rid, mtime, .None)? }
+    }
+
+    // The rows of what the parent has as well are copied at once: a commit costs what it changes.
+    let copied = false
+    if parent_rows.len() > 0 && t.kept.len() > 0 {
+        let kept: Set<str> = Set.new()
+        for e in t.kept { let _ = kept.insert("${e.hash} ${e.path}") }
+        list(mut r, parents[0])?
+        let except = [e.path.clone() for e in r.entries if !kept.contains("${e.hash} ${e.path}")]
+        if except.len() + t.kept.len() == r.entries.len() { copied = copy_files(mut r, parent_rows[0], rid, except)? }
+    }
+    if copied {
+        index_files(mut r, rid, [e.clone() for e in entries if entry_of(t.kept, e.path) is .None])?
+    } else {
+        index_files(mut r, rid, entries)?
+    }
+    hash
+}
+
+priv fn content_sum(files: Vec<File>) -> str {
+    let order: Vec<u64> = [i for i in 0..files.len()]
+    order.sort_by() { a, b => std.text.cmp(files[a].path, files[b].path) }
+    let all: Vec<u8> = []
+    for i in order { all.push_bytes(files[i].data) }
+    md5_hex(all)
+}

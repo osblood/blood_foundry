@@ -1,0 +1,41 @@
+/// How an artifact lies in the `blob` table: its length as four big-endian bytes, then zlib.
+namespace foundry
+
+/// The most bytes one artifact may unpack to.
+pub const MAX_ARTIFACT: u64 = 1_073_741_824
+
+priv const ZLIB: u8 = 0x78
+
+pub fn pack(data: [u8]) -> Vec<u8> { pack_at(data, 6) }
+
+/// Larger and quicker: for manifests, which every commit writes whole.
+pub fn pack_fast(data: [u8]) -> Vec<u8> { pack_at(data, 1) }
+
+priv fn pack_at(data: [u8], level: u8) -> Vec<u8> {
+    if data.len == 0 { return [] }
+    let out = std.bytes.Bytes.with_capacity(data.len / 2 + 64)
+    out.push_u32_be(data.len.to_u32())
+    let body = std.compress.deflate.deflate_zlib_level(data, level)
+    out.push_bytes(body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The content of a packed blob. Bytes that are not packed come back as they are.
+pub fn unpack(data: [u8]) -> Vec<u8> fails { Error } {
+    if data.len == 0 { return [] }
+    if data[0] == ZLIB { return inflate(data, MAX_ARTIFACT)? }
+    if data.len > 4 && data[4] == ZLIB {
+        let size = std.bytes.load_u32_be(data, 0).to_u64()
+        if size > MAX_ARTIFACT { fail .TooLarge { max: MAX_ARTIFACT } }
+        // The length in front bounds what is held: a small blob cannot claim the memory.
+        let out = inflate(data[4..data.len], size)?
+        if out.len() != size { fail .Damaged("a blob of ${out.len()} bytes says it has $size") }
+        return out
+    }
+    data.to_vec()
+}
+
+priv fn inflate(data: [u8], max: u64) -> Vec<u8> fails { Error } {
+    let options = std.compress.deflate.Options { max_out: max, ..std.compress.deflate.Options.default() }
+    try { std.compress.deflate.inflate_zlib(data, options)? } catch { e => fail .Damaged("zlib: $e") }
+}

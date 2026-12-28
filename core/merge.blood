@@ -1,0 +1,204 @@
+/// Bringing the changes of one branch into another.
+namespace foundry
+
+/// What to do with a file that both sides changed in ways that do not fit.
+@derive(Copy, Eq, Show)
+pub enum OnConflict {
+    /// Make no commit, and fail with the paths.
+    Fail
+    /// Keep the file of the branch that is merged into.
+    Ours
+    /// Take the file of the branch that is merged.
+    Theirs
+    /// Commit text with both versions between marks (`<<<<<<<`). What has no lines keeps ours.
+    Marks
+}
+
+pub struct Merge {
+    /// The branch whose changes are taken.
+    pub from: str
+    /// The branch that gets them. The same as `from`: its two newest leaves are merged.
+    pub into: str = TRUNK
+    pub author: str
+    pub message: Option<str> = .None
+    pub on_conflict: OnConflict = .Fail
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// Both sides have it so.
+    Same
+    /// Only ours changed.
+    Ours
+    /// Only theirs changed.
+    Theirs
+    /// Both changed, in other lines.
+    Merged
+    /// Both changed the same lines.
+    TextConflict
+    /// Both changed it, and it has no lines.
+    BinaryConflict
+    /// Both added it, with other content.
+    AddConflict
+    /// One changed it and the other took it away.
+    DeleteConflict
+    /// A file on one side is a folder on the other.
+    PathConflict
+}
+
+pub fn Outcome.is_conflict(o: Outcome) -> bool { o is .TextConflict | .BinaryConflict | .AddConflict | .DeleteConflict | .PathConflict }
+
+@derive(Eq, Show)
+pub struct Resolved { pub path: str, pub outcome: Outcome }
+
+@derive(Eq, Show)
+pub struct MergeReport {
+    /// Where the two parted. `.None`: they never were one.
+    pub base: Option<str>
+    pub ours: str
+    pub theirs: str
+    /// Every file that is not the same on both sides, by path.
+    pub files: Vec<Resolved>
+    /// The merge commit. `.None` when it was only planned, or when ours has all of theirs already.
+    pub commit: Option<str> = .None
+}
+
+pub fn MergeReport.conflicts(m: MergeReport) -> Vec<str> { [f.path.clone() for f in m.files if f.outcome.is_conflict()] }
+
+/// One path after the merge: a file that is there already, or new content.
+priv struct Chosen {
+    priv path: str
+    priv kept: Option<Entry> = .None
+    priv fresh: Option<Vec<u8>> = .None
+    priv mode: Option<str> = .None
+}
+
+priv struct Plan {
+    priv report: MergeReport
+    priv chosen: Vec<Chosen>
+}
+
+/// Works out a merge and writes nothing.
+pub fn Repo.plan_merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs } fails { Error } {
+    let Plan { report, .. } = plan(mut r, m)?
+    report
+}
+
+/// Merges, in one commit with both tips as parents.
+pub fn Repo.merge(mut r: Repo, m: Merge) -> MergeReport needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    atomic(mut r) { mut r =>
+        let Plan { report, chosen } = plan(mut r, m)?
+        if report.base == .Some(report.theirs.clone()) { return report }
+        let open = report.conflicts()
+        if open.len() > 0 && m.on_conflict == .Fail { fail .Conflicts(std.text.join(open, ", ")) }
+        let tree = Tree { fresh: [] }
+        for c in chosen {
+            if c.kept is .Some(e) { tree.kept.push(e.clone()) }
+            if c.fresh is .Some(data) { tree.fresh.push(File { path: c.path.clone(), data: data.clone(), mode: c.mode.clone() }) }
+        }
+        let into = or_trunk(m.into)
+        let about = About {
+            author: m.author.clone(),
+            message: match m.message { .Some(t) => t.clone(), .None => "Merge ${or_trunk(m.from)} into $into" },
+            parents: [report.ours.clone(), report.theirs.clone()],
+            branch: .Some(into.clone()),
+            at: .None,
+        }
+        report.commit = .Some(add_commit(mut r, tree, about)?)
+        report
+    }?
+}
+
+priv fn plan(mut r: Repo, m: Merge) -> Plan needs { std.sys.Fs } fails { Error } {
+    let from = or_trunk(m.from)
+    let into = or_trunk(m.into)
+    let ours: str = ""
+    let theirs: str = ""
+    if from == into {
+        let leaves = r.leaves(into)?
+        if leaves.len() < 2 { fail .Invalid("a branch is merged into another one, or needs two leaves: $into") }
+        ours = leaves[0].clone()
+        theirs = leaves[1].clone()
+    } else {
+        ours = r.tip(into)?
+        theirs = r.tip(from)?
+    }
+    let base = r.common_base(ours, theirs)?
+    let out = Plan { report: MergeReport { base: base.clone(), ours: ours.clone(), theirs: theirs.clone(), files: [] }, chosen: [] }
+    if base == .Some(theirs.clone()) { return out }
+    let old: Vec<Entry> = if base is .Some(b) { r.tree(b)? } else { [] }
+    let a = r.tree(ours)?
+    let b = r.tree(theirs)?
+    let paths: Vec<str> = []
+    for side in [old.clone(), a.clone(), b.clone()] { for e in side { paths.push(e.path.clone()) } }
+    paths.sort_by() { x, y => std.text.cmp(x, y) }
+    for i in 0..paths.len() {
+        if i > 0 && paths[i] == paths[i - 1] { continue }
+        let path = paths[i].clone()
+        let (outcome, chosen) = choose(mut r, path, entry_of(old, path), entry_of(a, path), entry_of(b, path), m.on_conflict)?
+        if outcome != .Same { out.report.files.push(Resolved { path: path.clone(), outcome }) }
+        if chosen is .Some(c) { out.chosen.push(Chosen { path: c.path.clone(), kept: c.kept.clone(), fresh: c.fresh.clone(), mode: c.mode.clone() }) }
+    }
+    settle_paths(mut out, if m.on_conflict == .Theirs { b } else { a })
+    out
+}
+
+/// The three-way rule for one path. No answer means that the file is gone.
+priv fn choose(mut r: Repo, path: str, old: Option<Entry>, a: Option<Entry>, b: Option<Entry>, how: OnConflict) -> (Outcome, Option<Chosen>) needs { std.sys.Fs } fails { Error } {
+    if a == b { return (.Same, keep(a)) }
+    if old == b { return (.Ours, keep(a)) }
+    if old == a { return (.Theirs, keep(b)) }
+    let (.Some(x), .Some(y)) = (a.clone(), b.clone()) else {
+        // Marks cannot say that a file is gone, so the changed one stays for a person to see.
+        let left = match how { .Ours => keep(a), .Theirs => keep(b), _ => if a is .Some(_) { keep(a) } else { keep(b) } }
+        return (.DeleteConflict, left)
+    }
+    let was_mode: Option<str> = match old { .Some(o) => o.mode.clone(), .None => .None }
+    let mode = if x.mode == was_mode { y.mode.clone() } else { x.mode.clone() }
+    let was_hash = match old { .Some(o) => o.hash.clone(), .None => "" }
+    // One side changed the content and the other only the mode.
+    if x.hash == y.hash || was_hash == y.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { path: path.clone(), hash: x.hash.clone(), mode }) })) }
+    if was_hash == x.hash { return (.Merged, .Some(Chosen { path: path.clone(), kept: .Some(Entry { path: path.clone(), hash: y.hash.clone(), mode }) })) }
+    let conflict = if old is .None { Outcome.AddConflict } else { Outcome.TextConflict }
+    let xs = r.artifact(x.hash)?
+    let ys = r.artifact(y.hash)?
+    let base: Vec<u8> = if was_hash.len() > 0 { r.artifact(was_hash)? } else { [] }
+    if is_binary(xs) || is_binary(ys) || is_binary(base) {
+        return (if old is .None { .AddConflict } else { .BinaryConflict }, if how == .Theirs { keep(b) } else { keep(a) })
+    }
+    let done = diff.merge_lines_3way(base, xs, ys, diff.Merge3Options { style: .Diff3, base_label: "original", ours_label: "ours", theirs_label: "theirs" })
+    if done.conflicts > 0 && how == .Ours { return (conflict, keep(a)) }
+    if done.conflicts > 0 && how == .Theirs { return (conflict, keep(b)) }
+    let fresh = Chosen { path: path.clone(), fresh: .Some(done.bytes.view_of().to_vec()), mode }
+    (if done.conflicts > 0 { conflict } else { .Merged }, .Some(fresh))
+}
+
+priv fn keep(e: Option<Entry>) -> Option<Chosen> {
+    match e { .Some(x) => .Some(Chosen { path: x.path.clone(), kept: .Some(x.clone()) }), .None => .None }
+}
+
+/// A path cannot be a file and a folder. Where the two sides made it both, the paths of `side`
+/// stay, and those of the other side that are in their way go.
+priv fn settle_paths(mut p: Plan, side: Vec<Entry>) {
+    let files: Set<str> = Set.new()
+    for c in p.chosen { let _ = files.insert(c.path.clone()) }
+    let lost: Set<str> = Set.new()
+    for c in p.chosen {
+        for k in 0..c.path.len() {
+            if c.path.byte(k) != '/' { continue }
+            let above = c.path[0..k].clone()
+            if !files.contains(above) { continue }
+            let loser = if entry_of(side, above) is .Some(_) { c.path.clone() } else { above.clone() }
+            let _ = lost.insert(move loser)
+        }
+    }
+    if lost.len() == 0 { return }
+    p.chosen.retain() { c => !lost.contains(c.path) }
+    for path in lost.items_view() {
+        match p.report.files.find_index({ f => f.path == path }) {
+            .Some(i) => p.report.files[i].outcome = .PathConflict,
+            .None => p.report.files.push(Resolved { path: path.clone(), outcome: .PathConflict }),
+        }
+    }
+    p.report.files.sort_by() { x, y => std.text.cmp(x.path, y.path) }
+}

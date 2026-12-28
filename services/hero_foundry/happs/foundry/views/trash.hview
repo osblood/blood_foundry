@@ -1,0 +1,67 @@
+# Trash: deleted files and folders kept on trunk until restored or emptied.
+view trash "Trash"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use hero_foundry.repo
+
+state repo: string = "" route
+
+query listing = hero_foundry.repo.repo_trash_list(repo_name=repo)
+    when repo != ""
+    refresh every 30s
+
+fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + "." + string(b * 10 / 1024 % 10) + " KB" : string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB"
+let items = listing.?value.?items.orValue([])
+
+action restore_one(tname: string) = call hero_foundry.repo.repo_trash_restore(req={repo_name=repo, branch="trunk", trash_names=[tname], on_clash="keep_both"})
+    on ok
+        toast success "Restored from Trash"
+        reload listing
+    on err: toast danger ("Could not restore: " + err.message)
+
+action delete_one(tname: string, path: string) = call hero_foundry.repo.repo_trash_empty(req={repo_name=repo, branch="trunk", trash_names=[tname]})
+    confirm {title="Delete “" + path + "” for good?", effect="Deletes this item for good. This cannot be undone.", verb="Delete"}
+    on ok
+        toast success "Removed from Trash"
+        reload listing
+    on err: toast danger ("Could not remove item: " + err.message)
+
+action empty_all = call hero_foundry.repo.repo_trash_empty(req={repo_name=repo, branch="trunk"})
+    confirm {title="Empty the Trash of “" + repo + "”?", effect="Deletes every file in this repository's Trash for good. This cannot be undone.", verb="Empty Trash"}
+    on ok
+        toast success ("Emptied " + string(result.removed) + (result.removed == 1 ? " item" : " items"))
+        reload listing
+    on err: toast danger ("Could not empty Trash: " + err.message)
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Trash")
+    RepoHead repo=repo tab="trash"
+    Row gap=2 align=center wrap=true
+        Note "Files moved to Trash on trunk can be restored here or removed permanently."
+        El style="flex:1"
+        IconButton "refresh" label="Refresh Trash"
+            on click: reload listing
+        if size(items) > 0
+            Button "Empty Trash" icon="trash" tone=danger size=sm disabled=empty_all.running
+                on click: empty_all()
+    LoadError of=listing title="Could not load the Trash" method="hero_foundry.repo.repo_trash_list" retry=true
+        on retry: reload listing
+    if repo != "" && (listing.?value.hasValue() || !has(listing.error))
+        Card
+            Table items as t key=t.trash_name placeholder="Find a trashed file…" page_size=100
+                Col "Original path" by=t.original_path
+                    Column gap=0
+                        Text t.original_path mono=true weight=medium
+                        if t.?group_folder.orValue("") != ""
+                            Text ("From folder " + t.?group_folder.orValue("")) tone=mut size=12
+                Col "Size" width="110px" by=t.size align=right
+                    Text size_of(t.size) tone=mut
+                Col "" width="200px" sort=false align=right
+                    Row gap=2 justify=end
+                        Button "Restore" icon="undo" size=sm disabled=restore_one.running
+                            on click: restore_one(tname=t.trash_name)
+                        Button "Delete" icon="trash" tone=danger size=sm disabled=delete_one.running
+                            on click: delete_one(tname=t.trash_name, path=t.original_path)
+                empty
+                    EmptyState "Trash is empty" icon="trash" loading=listing.loading sub="Files you move to Trash from trunk appear here."

@@ -1,0 +1,13 @@
+# hero_foundry.websync — RPC errors: Refused (-32000), Forbidden (-32001), NotFound (-32002)
+
+Refused = {
+  message: str
+}
+
+Forbidden = {
+  message: str
+}
+
+NotFound = {
+  message: str
+}

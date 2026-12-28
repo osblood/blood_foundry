@@ -1,0 +1,54 @@
+/// Times: milliseconds since 1970 for callers, a Julian day in the tables, text in a manifest.
+namespace foundry
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// The Julian day of 1970-01-01.
+priv const EPOCH_DAY: f64 = 2440587.5
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000) }
+
+/// The same sum, in the same order, as every other writer of these files: the values are compared.
+priv fn julian(ms: i64) -> f64 {
+    let whole = std.i64.div_floor(ms, 1000)
+    (whole.to_f64() + (ms - whole * 1000).to_f64() / 1000.0) / 86400.0 + EPOCH_DAY
+}
+
+/// Whole seconds since 1970 of a Julian day. A Julian day is about 40 microseconds inexact, so a
+/// millisecond of slack keeps a whole second whole.
+priv fn julian_seconds(day: f64) -> i64 { std.f64.floor((day - EPOCH_DAY) * 86400.0 + 0.001).to_i64() }
+
+priv fn push_padded(mut out: str, n: u64, width: u64) {
+    let digits = "$n"
+    for _ in digits.len()..std.num.max(width, digits.len()) { out.push("0") }
+    out.push(digits)
+}
+
+/// `2026-12-28T07:15:00.250`, in UTC: the D card.
+pub fn time_text(ms: i64) -> str {
+    let days = std.i64.div_floor(ms, DAY_MS)
+    let rest = (ms - days * DAY_MS).to_u64()
+    let date = std.time.civil_from_days(days)
+    let out = std.time.format_date(date)
+    out.push("T")
+    push_padded(mut out, rest / 3_600_000, 2)
+    out.push(":")
+    push_padded(mut out, rest / 60_000 % 60, 2)
+    out.push(":")
+    push_padded(mut out, rest / 1000 % 60, 2)
+    out.push(".")
+    push_padded(mut out, rest % 1000, 3)
+    out
+}
+
+/// Reads a D card, with or without an offset: without one it is UTC. `.None` when it is no time.
+pub fn time_ms(text: str) -> Option<i64> {
+    let read = match (try std.time.parse_rfc3339(text)) {
+        .Ok(t) => t,
+        .Err(_) => match (try std.time.parse_rfc3339("${text}Z")) {
+            .Ok(t) => t,
+            .Err(_) => return .None,
+        },
+    }
+    .Some(std.i64.div_floor(read.ns, 1_000_000))
+}

@@ -1,0 +1,199 @@
+/// The text of a commit: one card on each line, a letter and its values.
+///
+///     B baseline   C message   D time   F path hash mode old-path   N mimetype
+///     P parents    R checksum of all content   T tag   U author   Z md5 of the lines before
+namespace foundry
+
+/// One file of a commit. `mode` is `x` for a program and `l` for a link, else absent.
+@derive(Eq, Show)
+pub struct Entry {
+    pub path: str
+    pub hash: str
+    pub mode: Option<str> = .None
+}
+
+/// One F card. Without a hash it takes the file away: only a manifest with a baseline says that.
+@derive(Eq, Show)
+pub struct FileCard {
+    pub path: str
+    pub hash: Option<str> = .None
+    pub mode: Option<str> = .None
+    pub old_path: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct Manifest {
+    pub baseline: Option<str> = .None
+    pub message: str = ""
+    pub time: str
+    pub files: Vec<FileCard> = []
+    pub mimetype: Option<str> = .None
+    pub parents: Vec<str> = []
+    pub content_sum: Option<str> = .None
+    /// T cards after the letter: `*branch * trunk`.
+    pub tags: Vec<str> = []
+    pub author: str
+    /// The Z card as read. `Manifest.text` works it out and does not use this.
+    pub sum: str = ""
+}
+
+/// `\s`, `\n` and `\\` for a space, a line end and a backslash: a value never splits its card.
+pub fn escape(s: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let mark = match s.byte(i) { ' ' => "\\s", '\n' => "\\n", '\\' => "\\\\", _ => continue }
+        out.push(s[from..i])
+        out.push(mark)
+        from = i + 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The reverse of `escape`. A backslash before another letter stays.
+pub fn unescape(s: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) != '\\' { i += 1; continue }
+        let plain = match s.byte(i + 1) { 's' => " ", 'n' => "\n", '\\' => "\\", _ => "" }
+        if plain.len() > 0 {
+            out.push(s[from..i])
+            out.push(plain)
+            from = i + 2
+        }
+        i += 2
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The manifest as text, with its Z card. This is what is hashed and signed: never a byte else.
+pub fn Manifest.text(m: Manifest) -> str {
+    let out: str = ""
+    if m.baseline is .Some(b) { push_card(mut out, "B", b) }
+    push_card(mut out, "C", escape(m.message))
+    push_card(mut out, "D", m.time)
+    for f in m.files {
+        out.push("F ")
+        out.push(escape(f.path))
+        if f.hash is .Some(h) { out.push(" "); out.push(h) }
+        if f.mode is .Some(mode) { out.push(" "); out.push(mode) } else if f.old_path is .Some(_) { out.push(" ") }
+        if f.old_path is .Some(old) { out.push(" "); out.push(escape(old)) }
+        out.push("\n")
+    }
+    if m.mimetype is .Some(n) { push_card(mut out, "N", n) }
+    if m.parents.len() > 0 { push_card(mut out, "P", std.text.join(m.parents, " ")) }
+    if m.content_sum is .Some(r) { push_card(mut out, "R", r) }
+    for t in m.tags { push_card(mut out, "T", t) }
+    push_card(mut out, "U", escape(m.author))
+    let sum = md5_hex(out)
+    push_card(mut out, "Z", sum)
+    out
+}
+
+priv fn push_card(mut out: str, letter: str, value: str) {
+    out.push(letter)
+    out.push(" ")
+    out.push(value)
+    out.push("\n")
+}
+
+/// Whether `content` has the cards that only a manifest has together.
+pub fn is_manifest(content: [u8]) -> bool {
+    let .Ok(text) = (try std.bytes.to_str(content)) else { return false }
+    has_card(text, "D ") && has_card(text, "U ") && has_card(text, "Z ")
+}
+
+priv fn has_card(text: str, start: str) -> bool { text.starts_with(start) || text.contains("\n$start") }
+
+priv fn some_text(s: str) -> Option<str> { if s.len() == 0 { .None } else { .Some(s.clone()) } }
+
+pub fn Manifest.parse(content: [u8]) -> Manifest fails { Error } {
+    let text = try { std.bytes.to_str(content)? } catch { _ => fail .Invalid("a manifest that is not text") }
+    let m = Manifest { time: "", author: "" }
+    for line in std.text.split_views(text, "\n") {
+        // The frame of a signature around the text is not part of it.
+        if line.len() == 0 || line.starts_with("-----") || line.starts_with("Hash:") { continue }
+        let cut = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if cut != 1 { continue }
+        let value = line[2..line.len()].clone()
+        match line.byte(0) {
+            'B' => m.baseline = .Some(value.clone()),
+            'C' => m.message = unescape(value),
+            'D' => m.time = value.clone(),
+            'F' => {
+                let parts = std.text.splitn(value, " ", 4)
+                let card = FileCard { path: unescape(parts[0]) }
+                if parts.len() > 1 { card.hash = some_text(parts[1]) }
+                if parts.len() > 2 { card.mode = some_text(parts[2]) }
+                if parts.len() > 3 { card.old_path = .Some(unescape(parts[3])) }
+                m.files.push(move card)
+            }
+            'N' => m.mimetype = .Some(value.clone()),
+            'P' => m.parents = [p.clone() for p in value.split(" ") if p.len() > 0],
+            'R' => m.content_sum = .Some(value.clone()),
+            'T' => m.tags.push(value.clone()),
+            'U' => m.author = unescape(value),
+            'Z' => m.sum = value.clone(),
+            _ => {}
+        }
+    }
+    if m.time.len() == 0 { fail .Invalid("a manifest without a time (D)") }
+    if m.author.len() == 0 { fail .Invalid("a manifest without an author (U)") }
+    if m.sum.len() == 0 { fail .Invalid("a manifest without a checksum (Z)") }
+    m
+}
+
+/// Whether the Z card is the MD5 of every line before it.
+pub fn sum_holds(content: [u8]) -> bool {
+    let .Ok(text) = (try std.bytes.to_str(content)) else { return false }
+    let .Ok(at) = (try std.text.rfind(text, "\nZ ")) else { return false }
+    text[at + 3..text.len()].trim() == md5_hex(text[0..at + 1])
+}
+
+/// One T card, read.
+@derive(Copy, Eq, Show)
+pub enum TagKind { Cancel, Single, Passed }
+
+@derive(Eq, Show)
+pub struct Tag {
+    pub kind: TagKind
+    pub name: str
+    /// The commit it is on: `*` is the commit that says it.
+    pub target: str
+    pub value: Option<str>
+}
+
+pub fn Tag.parse(card: str) -> Option<Tag> {
+    let parts = std.text.splitn(card, " ", 3)
+    if parts[0].len() < 2 { return .None }
+    let kind = match parts[0].byte(0) { '-' => TagKind.Cancel, '+' => TagKind.Single, '*' => TagKind.Passed, _ => return .None }
+    .Some(Tag {
+        kind,
+        name: parts[0][1..parts[0].len()].clone(),
+        target: if parts.len() > 1 { parts[1].clone() } else { "*" },
+        value: if parts.len() > 2 { .Some(parts[2].clone()) } else { .None },
+    })
+}
+
+/// The branch a commit names for itself: its last `branch` card. `.None`: the one of its parent.
+pub fn branch_of_tags(cards: Vec<str>) -> Option<str> {
+    let out: Option<str> = .None
+    for card in cards {
+        if Tag.parse(card) is .Some(t) && t.name == "branch" { out = some_text((t.value ?? "").trim()) }
+    }
+    out
+}
+
+/// An artifact that only puts tags on other commits. It has the cards that `is_manifest` looks
+/// for, and it is not a commit: it has no message, no files and no parents.
+priv fn is_control(m: Manifest, content: [u8]) -> bool {
+    if m.tags.len() == 0 || m.files.len() > 0 || m.parents.len() > 0 { return false }
+    let .Ok(text) = (try std.bytes.to_str(content)) else { return false }
+    if has_card(text, "C ") { return false }
+    for card in m.tags { if Tag.parse(card) is .Some(t) && t.target == "*" { return false } }
+    true
+}

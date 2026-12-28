@@ -1,0 +1,63 @@
+# hero_foundry.issues — RPCs (/api/issues/rpc on rpc.sock)
+
+service IssuesService {
+  version:     "1.0.0"
+  description: "Projects and their issues, milestones, boards and labels, stored as OSIS rows in a foundry of each project's choosing."
+
+  # ── projects ──
+  # every project in every foundry this caller can reach
+  project_list()                               -> [Project]
+    error: Refused | Forbidden | NotFound @readonly
+  project_get(req: ProjectRef)                 -> Project
+    error: Refused | Forbidden | NotFound @readonly
+  # creates the foundry too when it does not exist yet
+  project_create(req: ProjectNew)      -> Project
+    error: Refused | Forbidden | NotFound
+  project_update(req: ProjectChange)      -> Project
+    error: Refused | Forbidden | NotFound
+
+  # ── issues ──
+  issue_list(req: IssueFilter)                 -> [Issue]
+    error: Refused | Forbidden | NotFound @readonly
+  issue_get(req: ItemRef)                      -> Issue
+    error: Refused | Forbidden | NotFound @readonly
+  issue_create(req: IssueNew)          -> Issue
+    error: Refused | Forbidden | NotFound
+  issue_update(req: IssueChange)          -> Issue
+    error: Refused | Forbidden | NotFound
+  # also deletes its comments
+  issue_delete(req: ItemRef)                   -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── comments ── (ItemRef.sid = the issue)
+  comment_list(req: ItemRef)                   -> [IssueComment]
+    error: Refused | Forbidden | NotFound @readonly
+  comment_create(req: CommentNew)      -> IssueComment
+    error: Refused | Forbidden | NotFound
+  comment_delete(req: ItemRef)                 -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── milestones ──
+  milestone_list(req: ProjectRef)              -> [Milestone]
+    error: Refused | Forbidden | NotFound @readonly
+  milestone_set(req: MilestoneSpec)        -> Milestone
+    error: Refused | Forbidden | NotFound
+  milestone_delete(req: ItemRef)               -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── boards ──
+  board_list(req: ProjectRef)                  -> [Board]
+    error: Refused | Forbidden | NotFound @readonly
+  board_set(req: BoardSpec)                -> Board
+    error: Refused | Forbidden | NotFound
+  board_delete(req: ItemRef)                   -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── labels ──
+  label_list(req: ProjectRef)                  -> [Label]
+    error: Refused | Forbidden | NotFound @readonly
+  label_set(req: LabelSpec)                -> Label
+    error: Refused | Forbidden | NotFound
+  label_delete(req: ItemRef)                   -> bool
+    error: Refused | Forbidden | NotFound
+}

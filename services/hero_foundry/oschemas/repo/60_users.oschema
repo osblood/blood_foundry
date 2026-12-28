@@ -1,0 +1,39 @@
+# hero_foundry.repo — per-repo remote access lists (.foundry/users.toml on trunk)
+
+UserEntry = {
+  pubkey:      str # 64-hex lowercase X25519
+  name:        str # ""=none; non-enforced
+  fingerprint: str # ""=none; OpenPGP issuer subkey (lowercase hex)
+  certificate: str # ""=none; armored OpenPGP cert
+}
+
+# configured=false: unrestricted; configured=true + empty lists: admits no remote caller; admin>writer>reader
+RepoUsersInfo = {
+  repo_name:     str
+  configured:    bool        # .foundry/users.toml exists on trunk
+  admins:        [UserEntry]
+  writers:       [UserEntry]
+  readers:       [UserEntry]
+  listable?:     bool        # true=visible in public listings even without explicit read grant
+  public_read?:  bool        # true=read-only access for any Mycelium/router caller (RPC, files, WebDAV, WebSync, sync pull)
+  write_groups?: [str]       # group refs (`local:<group>` or `<node>:<circle>`) granted write capability
+  admin_groups?: [str]       # group refs (`local:<group>` or `<node>:<circle>`) granted admin capability
+}
+
+# Full replacement of user lists committed to trunk (admin); preserves visibility/group flags.
+SetUsersInput = {
+  repo_name: str         # repository name (required)
+  admins:    [UserEntry]
+  writers:   [UserEntry]
+  readers:   [UserEntry]
+}
+
+# Update repository visibility flags and group access lists in `.foundry/users.toml` (admin).
+# Omitted fields are preserved from the existing `.foundry/users.toml` (or default false/empty).
+SetAccessInput = {
+  repo_name:     str     # repository name (required)
+  listable?:     bool
+  public_read?:  bool
+  write_groups?: [str]
+  admin_groups?: [str]
+}

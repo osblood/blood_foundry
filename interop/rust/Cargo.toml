@@ -1,0 +1,12 @@
+# Reads and writes the same files as `foundry/core`, with the Rust library it was ported from.
+# It needs hero_foundry checked out beside this repository.
+[package]
+name = "foundry_interop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hero_foundry_core = { git = "https://forge.ourworld.tf/lhumina_code/hero_foundry.git", branch = "development", default-features = false }

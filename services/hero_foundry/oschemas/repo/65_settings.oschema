@@ -1,0 +1,15 @@
+# hero_foundry.repo — replicated repo settings (.foundry/settings.toml on trunk)
+
+RepoSettingsInfo = {
+  repo_name:      str
+  configured:     bool # .foundry/settings.toml exists on trunk
+  description:    str  # ""=none
+  default_branch: str  # ""=unset (advisory; not yet honoured)
+}
+
+# Full replacement committed to trunk (admin).
+SetSettingsInput = {
+  repo_name:      str # repository name (required)
+  description:    str # ""=none
+  default_branch: str # ""="trunk"
+}

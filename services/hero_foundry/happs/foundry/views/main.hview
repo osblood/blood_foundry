@@ -1,0 +1,130 @@
+# Foundry: your repositories on this Hero, as the web Foundry's Repositories page shows them.
+# One row per repository: its name, what it is for (its description, read one repository after
+# the other), when it last changed, and whether you may change it. A row opens the repository.
+# New repository makes one; Delete removes one, after you type its name.
+view main "Repositories"
+
+import "widgets/frame"
+
+use hero_foundry.server
+use hero_foundry.repo
+
+# New repository: the dialog (a link from the side bar's New opens it), its name and description.
+state creating: bool = false route
+state c_name: string = ""
+state c_desc: string = ""
+# The repository Delete asks about ("" = none).
+state deleting: string = ""
+# Descriptions, found one repository after the other: the names answered so far and their text.
+state desc_k: [string] = []
+state desc_t: [string] = []
+state describing: bool = false
+
+query repos = hero_foundry.server.server_list_repositories()
+    refresh every 30s
+
+let rows = repos.?value.orValue([])
+let names = rows.map(r, r.name).sort()
+fn nth(l: [string], i: int) -> string = l.slice(i, i + 1).first().orValue("")
+# A repository's description once it was read; "" until then or when it has none.
+fn desc_of(n: string, k: [string], t: [string]) -> string = k.exists(x, x == n) ? nth(t, k.indexOf(n)) : ""
+# Whose a repository is, in a word: yours, shared with you, or made by a service on this Hero.
+fn kind_of(shared_from: string, system: bool, def: bool) -> string = shared_from != "" ? "Shared with you" : def ? "This Hero's default" : system ? "Made by a service" : "Yours"
+# A name a repository can have: letters, digits, _ and -.
+let name_ok = c_name.trim().matches("^[A-Za-z0-9_-]{1,64}$")
+
+# Descriptions live in each repository's settings (.foundry/settings.toml): one call each.
+action scan_desc(list: [string]) = call hero_foundry.repo.repo_get_settings(repo_name=list.first().orValue(""))
+    on ok
+        set desc_k = desc_k + [list.first().orValue("")]
+        set desc_t = desc_t + [result.description]
+        if size(list) > 1: scan_desc(list=list.slice(1, size(list)))
+        if size(list) <= 1: set describing = false
+    on err
+        set desc_k = desc_k + [list.first().orValue("")]
+        set desc_t = desc_t + [""]
+        if size(list) > 1: scan_desc(list=list.slice(1, size(list)))
+        if size(list) <= 1: set describing = false
+
+action create = call hero_foundry.server.server_create_repository(req={name=c_name.trim(), description=c_desc.trim()})
+    on ok
+        set creating = false
+        set c_name = ""
+        set c_desc = ""
+        toast success ("Made the repository " + result.name)
+        reload repos
+        go repo(repo=result.name)
+    on err: toast danger ("Could not make the repository: " + err.message)
+
+action remove(n: string) = call hero_foundry.server.server_delete_repository(repo_name=n)
+    on ok
+        set deleting = ""
+        toast success ("Deleted the repository " + n)
+        reload repos
+    on err
+        set deleting = ""
+        toast danger ("Could not delete " + n + ": " + err.message)
+
+every 2s
+    if !describing && repos.?value.hasValue() && desc_k != names
+        set describing = true
+        set desc_k = []
+        set desc_t = []
+        if size(names) > 0: scan_desc(list=names)
+        if size(names) == 0: set describing = false
+
+FoundryFrame "repos" crumb="Repositories"
+    PageHead "Repositories" sub=((repos.?value.hasValue() ? string(size(rows)) + (size(rows) == 1 ? " repository" : " repositories") + " · " : "") + "Browse, find and manage the repositories on this Hero.")
+        Button "New repository" icon="plus" tone=primary
+            on click: set creating = true
+        IconButton "refresh" label="Read the list again"
+            on click: reload repos
+    LoadError of=repos title="Could not load your repositories" method="hero_foundry.server.server_list_repositories" retry=true
+        on retry: reload repos
+    if repos.loading && !repos.?value.hasValue()
+        Skeleton rows=6
+    elif repos.?value.hasValue()
+        Table rows as r key=r.name placeholder="Find a repository…" href=("repo?repo=" + r.name)
+            Col "Repository" by=r.name
+                Row gap=2 align=center
+                    Icon "code" size=15
+                    Text r.name weight=medium
+                    if r.shared_by != ""
+                        Pill ("from " + r.shared_by) tone=info
+            Col "Description" by=desc_of(r.name, desc_k, desc_t)
+                Text desc_of(r.name, desc_k, desc_t) tone=mut
+            Col "Last change" width="140px" by=r.?last_change_unix.orValue(0) align=right
+                Time at=r.?last_change_unix.orValue(0) never="No changes yet"
+            Col "Whose" width="170px" filter=true by=kind_of(r.shared_from, r.?is_system.orValue(false), r.?is_default.orValue(false))
+                Text kind_of(r.shared_from, r.?is_system.orValue(false), r.?is_default.orValue(false)) tone=mut
+            Col "Access" width="110px" filter=true by=(r.read_write ? "Can change" : "Read only")
+                Pill (r.read_write ? "Can change" : "Read only") tone=(r.read_write ? "success" : "neutral")
+            Col "" width="56px" sort=false
+                MenuButton icon="more" size=sm quiet=true title=("More for " + r.name)
+                    menu
+                        MenuItem "Open" icon="arrow-right"
+                            on click: go repo(repo=r.name)
+                        MenuItem "History" icon="history"
+                            on click: go commits(repo=r.name)
+                        MenuItem "Settings" icon="settings"
+                            on click: go settings(repo=r.name)
+                        MenuSeparator
+                        MenuItem "Delete…" icon="trash" tone=danger disabled=(r.shared_from != "" || r.?is_default.orValue(false))
+                            on click: set deleting = r.name
+            empty
+                EmptyState "No repositories yet" icon="code" sub="A repository keeps files with their whole history. Make one to start." action="New repository"
+                    on action: set creating = true
+    Modal "New repository" open=creating
+        on close: set creating = false
+        Field "Name" hint="Letters, digits, _ and -. It is how the repository is known everywhere." error=(c_name.trim() != "" && !name_ok ? "Use only letters, digits, _ and -." : "")
+            TextInput value<=>c_name placeholder="my_notes" focus=true
+        Field "Description (optional)" hint="One line on what it holds."
+            TextInput value<=>c_desc placeholder="What this repository is for"
+        slot actions
+            Button "Cancel"
+                on click: set creating = false
+            Button "Make the repository" tone=primary disabled=(!name_ok || create.running)
+                on click: create()
+    Confirm open=(deleting != "") title=("Delete " + deleting + "?") effect="The repository, every file in it and its whole history are deleted from this Hero. Copies other Heroes keep stay theirs. This cannot be undone." object=[["Repository", deleting]] verb="Delete repository" type=deleting
+        on confirm: remove(n=deleting)
+        on cancel: set deleting = ""

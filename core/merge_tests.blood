@@ -1,0 +1,304 @@
+namespace foundry
+
+/// Trunk with `base`, then `ours` on trunk and `theirs` on `side`. An empty text is no file.
+priv fn split(mut r: Repo, base: [(str, str)], ours: [(str, str)], theirs: [(str, str)]) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let one = r.snapshot(Snapshot { author: "ada", message: "base", files: [File.text(f.0, f.1) for f in base] })?
+    let side = r.create_branch("side", one, "ada")?
+    let _ = r.snapshot(Snapshot { author: "bob", message: "theirs", files: [File.text(f.0, f.1) for f in theirs], parents: [side] })?
+    let _ = r.snapshot(Snapshot { author: "ada", message: "ours", files: [File.text(f.0, f.1) for f in ours], parents: [one] })?
+}
+
+priv fn merge_side(how: OnConflict) -> Merge { Merge { from: "side", author: "ada", on_conflict: how } }
+
+priv fn all_text(mut r: Repo) -> str needs { std.sys.Fs } fails { Error } {
+    let tip = r.tip("")?
+    std.text.join(["${e.path}=${text_of(mut r, tip, e.path)?}" for e in r.tree(tip)?], ";")
+}
+
+test "a merge takes what one side changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        split(mut r,
+            [("both", "0"), ("gone_o", "0"), ("gone_t", "0"), ("o", "0"), ("same", "0"), ("t", "0")],
+            [("both", "1"), ("gone_t", "0"), ("new_o", "1"), ("o", "1"), ("same", "0"), ("t", "0")],
+            [("both", "1"), ("gone_o", "0"), ("new_t", "1"), ("o", "0"), ("same", "0"), ("t", "1")])?
+        let ours = r.tip("")?
+        let theirs = r.tip("side")?
+        let planned = r.plan_merge(merge_side(.Fail))?
+        assert planned.commit is .None && r.tip("")? == ours
+        let m = r.merge(merge_side(.Fail))?
+        assert all_text(mut r)? == "both=1;new_o=1;new_t=1;o=1;same=0;t=1"
+        assert m.conflicts().len() == 0
+        assert m.files == planned.files
+        assert m.files == [
+            Resolved { path: "gone_o", outcome: .Ours }, Resolved { path: "gone_t", outcome: .Theirs },
+            Resolved { path: "new_o", outcome: .Ours }, Resolved { path: "new_t", outcome: .Theirs },
+            Resolved { path: "o", outcome: .Ours }, Resolved { path: "t", outcome: .Theirs },
+        ]
+        let c = r.commit(r.tip("")?)?
+        assert m.commit == .Some(c.hash.clone())
+        assert c.parents == [ours, theirs] && c.branch == "trunk" && c.message == "Merge side into trunk"
+        assert r.leaves("")?.len() == 1
+        check_all(mut r)?
+    }
+}
+
+test "changes in other lines fit" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        split(mut r, [("a", "1\n2\n3\n4\n5\n")], [("a", "one\n2\n3\n4\n5\n")], [("a", "1\n2\n3\n4\nfive\n")])?
+        let m = r.merge(merge_side(.Fail))?
+        assert m.files == [Resolved { path: "a", outcome: .Merged }]
+        assert all_text(mut r)? == "a=one\n2\n3\n4\nfive\n"
+        check_all(mut r)?
+    }
+}
+
+test "changes in the same lines" {
+    for (how, want) in [
+        (OnConflict.Ours, "a=1\nours\n3\n"),
+        (OnConflict.Theirs, "a=1\ntheirs\n3\n"),
+        (OnConflict.Marks, "a=1\n<<<<<<< ours\nours\n||||||| original\n2\n=======\ntheirs\n>>>>>>> theirs\n3\n"),
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+            let r = fresh()?
+            defer Repo.close(move r)
+            split(mut r, [("a", "1\n2\n3\n")], [("a", "1\nours\n3\n")], [("a", "1\ntheirs\n3\n")])?
+            let tip = r.tip("")?
+            assert (try r.merge(merge_side(.Fail))) == .Err(.Conflicts("a"))
+            assert r.tip("")? == tip
+            let m = r.merge(merge_side(how))?
+            assert m.files == [Resolved { path: "a", outcome: .TextConflict }] && m.conflicts() == ["a"]
+            assert all_text(mut r)? == want
+            check_all(mut r)?
+        }
+    }
+}
+
+test "one changes a file and the other takes it away" {
+    for (how, want) in [(OnConflict.Ours, "k=0"), (OnConflict.Theirs, "a=2;k=0"), (OnConflict.Marks, "a=2;k=0")] {
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+            let r = fresh()?
+            defer Repo.close(move r)
+            split(mut r, [("a", "1"), ("k", "0")], [("k", "0")], [("a", "2"), ("k", "0")])?
+            assert (try r.merge(merge_side(.Fail))) == .Err(.Conflicts("a"))
+            let m = r.merge(merge_side(how))?
+            assert m.files == [Resolved { path: "a", outcome: .DeleteConflict }]
+            assert all_text(mut r)? == want
+        }
+    }
+}
+
+test "both add a file" {
+    for (how, want) in [(OnConflict.Ours, "a=x"), (OnConflict.Theirs, "a=y")] {
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+            let r = fresh()?
+            defer Repo.close(move r)
+            split(mut r, [], [("a", "x")], [("a", "y")])?
+            let m = r.merge(merge_side(how))?
+            assert m.files == [Resolved { path: "a", outcome: .AddConflict }]
+            assert all_text(mut r)? == want
+        }
+    }
+}
+
+test "bytes that are no text get no marks" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        split(mut r, [("a", "\u{0}1")], [("a", "\u{0}2")], [("a", "\u{0}3")])?
+        let m = r.merge(merge_side(.Marks))?
+        assert m.files == [Resolved { path: "a", outcome: .BinaryConflict }]
+        assert all_text(mut r)? == "a=\u{0}2"
+    }
+}
+
+test "a file on one side and a folder on the other" {
+    for (how, want) in [(OnConflict.Ours, "a=file"), (OnConflict.Theirs, "a/b=in;a/c=in"), (OnConflict.Marks, "a=file")] {
+        provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+            let r = fresh()?
+            defer Repo.close(move r)
+            split(mut r, [], [("a", "file")], [("a/b", "in"), ("a/c", "in")])?
+            assert (try r.merge(merge_side(.Fail))) is .Err(.Conflicts(_))
+            let m = r.merge(merge_side(how))?
+            assert m.conflicts().len() > 0
+            assert all_text(mut r)? == want
+            check_all(mut r)?
+        }
+    }
+}
+
+test "a mode on one side and content on the other" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let _ = r.create_branch("side", one, "ada")?
+        let _ = r.change(Change { branch: "side", author: "ada", message: "", put: [File { path: "a", data: bytes("1"), mode: .Some("x") }] })?
+        let _ = put(mut r, "a", "2")?
+        let m = r.merge(merge_side(.Fail))?
+        assert m.files == [Resolved { path: "a", outcome: .Merged }]
+        let info = r.stat(r.tip("")?, "a")?.ok_or(Error.ReadOnly)?
+        assert info.mode == .Some("x") && info.hash == sha3_hex("2")
+        check_all(mut r)?
+    }
+}
+
+test "a merge with nothing new makes no commit" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let side = r.create_branch("side", one, "ada")?
+        let _ = r.merge(merge_side(.Fail))?
+        let tip = r.tip("")?
+        let m = r.merge(merge_side(.Fail))?
+        assert m.commit is .None && m.base == .Some(side) && m.files.len() == 0
+        assert r.tip("")? == tip
+    }
+}
+
+test "a second merge starts where the first ended" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        split(mut r, [("a", "1\n2\n3\n4\n5\n")], [("a", "one\n2\n3\n4\n5\n")], [("a", "1\n2\n3\n4\nfive\n")])?
+        let _ = r.merge(merge_side(.Fail))?
+        let _ = put_on(mut r, "side", "b", "new")?
+        let m = r.merge(merge_side(.Fail))?
+        assert m.files == [Resolved { path: "a", outcome: .Ours }, Resolved { path: "b", outcome: .Theirs }]
+        assert all_text(mut r)? == "a=one\n2\n3\n4\nfive\n;b=new"
+        check_all(mut r)?
+    }
+}
+
+test "two leaves of one branch come together" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.snapshot(Snapshot { author: "ada", message: "", files: [File.text("k", "0")] })?
+        assert (try r.merge(Merge { from: "trunk", author: "ada" })) is .Err(.Invalid(_))
+        let _ = r.snapshot(Snapshot { author: "ada", message: "", files: [File.text("k", "0"), File.text("a", "1")], parents: [one.clone()] })?
+        let _ = r.snapshot(Snapshot { author: "bob", message: "", files: [File.text("k", "0"), File.text("b", "1")], parents: [one] })?
+        assert r.leaves("")?.len() == 2
+        let _ = r.merge(Merge { from: "trunk", author: "ada" })?
+        assert r.leaves("")?.len() == 1
+        assert all_text(mut r)? == "a=1;b=1;k=0"
+        check_all(mut r)?
+    }
+}
+
+test "branches that never were one can be merged" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let _ = put(mut r, "a", "1")?
+        let _ = r.snapshot(Snapshot { author: "bob", message: "", files: [File.text("b", "1")], branch: .Some("side") })?
+        let m = r.merge(merge_side(.Fail))?
+        assert m.base is .None && all_text(mut r)? == "a=1;b=1"
+        assert (try r.merge(Merge { from: "nope", author: "ada" })) is .Err(.NotFound(_))
+    }
+}
+
+test "what a commit changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "", put: [File.text("edit", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"), File.text("old name", "moved"), File.text("gone", "x\ny"), File.text("same", "s")] })?
+        let two = r.change(Change { author: "ada", message: "", put: [File.text("edit", "1\n2\n3\n4\nfive\n6\n7\n8\n9\n"), File.text("new name", "moved"), File.text("fresh", "a\nb\n")], remove: ["old name", "gone"] })?
+        let all = r.changes(two, DiffOptions { context: 1 })?
+        assert [c.path.clone() for c in all] == ["edit", "fresh", "gone", "new name"]
+        assert [c.status for c in all] == [.Modified, .Added, .Deleted, .Renamed]
+        assert all[3].old_path == .Some("old name") && all[3].hunks.len() == 0 && all[3].new_size == 5
+        assert all[1].added == 2 && all[1].deleted == 0 && all[1].hunks[0].header() == "@@ -0,0 +1,2 @@"
+        assert all[2].added == 0 && all[2].deleted == 2 && all[2].old_size == 3 && all[2].new_size == 0
+        assert all[0].hunks == [Hunk { old_start: 4, old_lines: 3, new_start: 4, new_lines: 3, lines: [
+            Line { kind: .Same, old: .Some(4), new: .Some(4), text: "4" },
+            Line { kind: .Delete, old: .Some(5), new: .None, text: "5" },
+            Line { kind: .Add, old: .None, new: .Some(5), text: "five" },
+            Line { kind: .Same, old: .Some(6), new: .Some(6), text: "6" },
+        ] }]
+        assert r.changes(one, DiffOptions {})?.len() == 4
+        assert r.diff(two, two, DiffOptions {})?.len() == 0
+        let counts = r.changes(two, DiffOptions { lines: false })?
+        assert counts[0].added == 1 && counts[0].deleted == 1 && counts[0].hunks.len() == 0
+    }
+}
+
+test "changes that are not told by line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let long: str = ""
+        for i in 0..3000u64 { long.push("line $i\n") }
+        let huge: Vec<u8> = Vec.filled<u8>(MAX_COMPARED + 1, 'x')
+        let one = r.change(Change { author: "ada", message: "", put: [File.text("bin", "\u{0}"), File.text("long", long), File { path: "huge", data: move huge }, File.text("mode", "m")] })?
+        let all = r.changes(one, DiffOptions {})?
+        assert all[0].binary && all[0].hunks.len() == 0
+        assert all[1].cut && all[1].added == 0 && all[1].new_size == MAX_COMPARED + 1
+        assert all[2].cut && all[2].added == 3000 && all[2].hunks[0].lines.len() == MAX_LINES
+        let two = r.change(Change { author: "ada", message: "", put: [File { path: "mode", data: bytes("m"), mode: .Some("x") }] })?
+        let only = r.changes(two, DiffOptions {})?
+        assert only.len() == 1 && only[0].status == .Modified && only[0].added == 0
+    }
+}
+
+/// Any run of commits, branches, merges and tags against a plain model of what each branch holds.
+test "any history holds together" (seed: u64) {
+    let t = std.rand.seeded(seed)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let names = ["trunk", "b1", "b2"]
+        let model: Vec<Map<str, str>> = [Map.new(), Map.new(), Map.new()]
+        let live = [true, false, false]
+        let _ = put(mut r, "p0", "start\n")?
+        model[0].insert("p0", "start\n")
+        for step in 0..t.below(14) {
+            let b = t.below(3)
+            let path = "p${t.below(5)}"
+            if !live[b] {
+                let _ = r.create_branch(names[b], r.tip("trunk")?, "ada")?
+                model[b] = model[0].clone()
+                live[b] = true
+                continue
+            }
+            match t.below(4) {
+                0 => {
+                    if model[b].contains(path) {
+                        let _ = r.change(Change { branch: names[b].clone(), author: "ada", message: "rm", remove: [path.clone()] })?
+                        let _ = model[b].remove(path)
+                    }
+                }
+                1 => { let _ = r.add_tag("t$step", r.tip(names[b])?, "ada")? }
+                2 => {
+                    if b != 0 {
+                        // All of theirs goes where the two do not fit, so nothing is left to decide.
+                        let _ = r.merge(Merge { from: names[b].clone(), author: "ada", on_conflict: .Theirs })?
+                        let tip = r.tip("trunk")?
+                        model[0] = Map.new()
+                        for e in r.tree(tip)? { model[0].insert(e.path.clone(), text_of(mut r, tip, e.path)?) }
+                    }
+                }
+                _ => {
+                    let text = "v$step\nx${t.below(3)}\n"
+                    let _ = put_on(mut r, names[b], path, text)?
+                    model[b].insert(path.clone(), move text)
+                }
+            }
+        }
+        for b in 0..3u64 {
+            if !live[b] { continue }
+            let tip = r.tip(names[b])?
+            let tree = r.tree(tip)?
+            assert tree.len() == model[b].len()
+            for e in tree { assert model[b].get_cloned(e.path) == .Some(text_of(mut r, tip, e.path)?) }
+        }
+        let index = index_text(mut r)?
+        let _ = r.rebuild_all()?
+        assert index_text(mut r)? == index
+        check_all(mut r)?
+    }
+}

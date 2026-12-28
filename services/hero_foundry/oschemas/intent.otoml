@@ -1,0 +1,29 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_foundry"
+summary = "OpenRPC JSON-RPC server and WebDAV endpoint for HeroFoundry repositories — read-write, per-repo on-disk layout under HERO_FOUNDRY_DIR"
+source_hash = "sha256:5ad286b23acb25df5f3552047a6aab59606124c55b932ac8419f170227690a4a"
+
+purposes = [
+  "restart hero_foundry service",
+  "create a new repository in hero_foundry",
+  "sync my project files with websync",
+  "add a milestone to the project board",
+  "how do I see the history of a file in foundry?",
+  "what issues are assigned to me on this project?",
+  "which repositories are on this server?",
+  "why is the project milestone hidden from team members?",
+  "websync is not transferring any files",
+  "the issue board is missing my recent updates",
+  "rename the release tag from v1.0 to v1.1 in my project repo",
+  "configure websync filters to exclude temp files",
+  "what is hero_foundry used for?",
+  "how to start using hero_foundry?",
+  "monitor the health of all foundry repositories",
+  "back up hero_foundry data to another location",
+  "remove a stale label from the issue tracker",
+  "export the issue board as CSV",
+  "automatically sync my working directory to foundry on save",
+  "trigger a backup of all repos every night",
+]

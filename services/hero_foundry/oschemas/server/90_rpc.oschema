@@ -1,0 +1,57 @@
+# hero_foundry.server — RPCs (/api/server/rpc on rpc.sock)
+
+service ServerService {
+  version:     "1.0.0"
+  description: "In-memory repository fleet management for hero_foundry."
+
+  # ── fleet ──
+  server_list_repositories()                               -> [RepositoryInfo]
+    error: Refused | Forbidden | NotFound @readonly
+  server_register_repository(req: RegisterRepositoryInput) -> RepoRegistration
+    error: Refused | Forbidden | NotFound
+  # drops from cache; keeps files
+  server_unregister_repository(repo_name: str)             -> bool
+    error: Refused | Forbidden | NotFound
+  # opens read-write
+  server_open_repository(path: str)                        -> RepoOpenRegistration
+    error: Refused | Forbidden | NotFound
+  # drops from cache
+  server_close_repository(path: str)                       -> bool
+    error: Refused | Forbidden | NotFound
+  server_create_repository(req: CreateRepositoryInput)     -> RepoCreateResult
+    error: Refused | Forbidden | NotFound
+  # admin/owner; deletes dir and policy
+  server_delete_repository(repo_name: str)                 -> bool
+    error: Refused | Forbidden | NotFound
+  # admin; keeps it (files, history, policy) as <name>_local_<yyyymmdd>, frees the name
+  server_set_repository_aside(repo_name: str)              -> str
+    error: Refused | Forbidden | NotFound
+  # SLOW; idempotent join + first pull via router
+  server_join_repository(invite: JoinInvite)               -> RepoCreateResult
+    error: Refused | Forbidden | NotFound
+  # rescan foundry dir
+  server_discover_repositories()                           -> DiscoverResult
+    error: Refused | Forbidden | NotFound
+
+  # ── liveness ──
+  server_get_storage_stats() -> StorageStats
+    error: Refused | Forbidden | NotFound @readonly
+  server_ping()              -> PingResult
+    error: Refused | Forbidden | NotFound
+
+  # ── identity ──
+  server_get_sync_identity()    -> SyncIdentityInfo
+    error: Refused | Forbidden | NotFound
+  server_get_signing_identity() -> SigningIdentityInfo
+    error: Refused | Forbidden | NotFound
+
+  # ── remotes (node-local remote foundry registry) ──
+  server_list_remotes()                         -> [RemoteFoundry]
+    error: Refused | Forbidden | NotFound @readonly
+  server_set_remote(req: SetRemoteFoundryInput) -> RemoteFoundry
+    error: Refused | Forbidden | NotFound
+  server_remove_remote(name: str)               -> bool
+    error: Refused | Forbidden | NotFound
+  server_probe_remote(name: str)                -> RemoteFoundryProbeResult
+    error: Refused | Forbidden | NotFound
+}

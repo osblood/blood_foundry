@@ -1,0 +1,35 @@
+# hero_foundry.websync — RPCs (/api/websync/rpc on rpc.sock)
+
+service WebSyncService {
+  version:     "1.0.0"
+  description: "Selective PCRE-filtered rsync-style file sync over Mycelium messages."
+
+  # ── admin configuration ───────────────────────────────────────────────────
+  # admin; compiles & validates PCRE patterns before persisting
+  websync_config_set(cfg: WebSyncConfig)                 -> WebSyncConfig
+    error: Refused | Forbidden | NotFound
+  # admin; returns current config (enabled=false if unconfigured)
+  websync_config_get(repo_name: str)                     -> WebSyncConfig
+    error: Refused | Forbidden | NotFound @readonly
+  # admin; disables websync and clears policy for repo
+  websync_config_delete(repo_name: str)                  -> bool
+    error: Refused | Forbidden | NotFound
+  # admin; dry-run PCRE includes/excludes against a repo tree
+  websync_filter_preview(req: WebSyncFilterPreviewInput) -> WebSyncFilterPreviewResult
+    error: Refused | Forbidden | NotFound @readonly
+  # admin; safely exposes one directory read-only via WebSync and returns pinned commit
+  websync_expose_path(req: WebSyncExposePathInput)       -> WebSyncExposePathResult
+    error: Refused | Forbidden | NotFound
+
+  # ── discovery & browsing (enabled repos only) ─────────────────────────────
+  websync_list_repos()                                   -> [WebSyncRepoSummary]
+    error: Refused | Forbidden | NotFound @readonly
+  websync_list_tree(req: WebSyncTreeInput)               -> [WebSyncTreeEntry]
+    error: Refused | Forbidden | NotFound @readonly
+
+  # ── observability ─────────────────────────────────────────────────────────
+  websync_sessions_list()                                -> [WebSyncSessionInfo]
+    error: Refused | Forbidden | NotFound @readonly
+  websync_stats()                                        -> WebSyncStats
+    error: Refused | Forbidden | NotFound @readonly
+}

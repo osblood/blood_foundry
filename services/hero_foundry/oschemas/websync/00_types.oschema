@@ -1,0 +1,115 @@
+# hero_foundry.websync — selective rsync-style sync policy, listing, and stats
+
+WebSyncMode = "read_only" | "read_write"
+
+WebSyncConfig = {
+  repo_name:         str @nonblank
+  enabled:           bool        = false
+  mode:              WebSyncMode = "read_only"
+  allowed_branches:  [str]       # []=default branch only; ["*"]=all
+  includes:          [str]       # PCRE; []=all (except excludes/.foundry)
+  excludes:          [str]       # PCRE; overrides includes
+  require_commit:    bool        = true
+  allow_delete:      bool        = false
+  public_read:       bool        = false
+  read_pubkeys:      [str]       # 64-hex router pubkeys
+  read_persons:      [str]       # uppercase master fingerprints
+  write_pubkeys:     [str]       # 64-hex router pubkeys (needs read_write)
+  write_persons:     [str]       # uppercase master fingerprints (needs read_write)
+  max_file_bytes:    u64         = 0 # bytes; 0=server default (64 MiB)
+  max_session_bytes: u64         = 0 # bytes; 0=server default (512 MiB)
+}
+
+WebSyncBranchInfo = {
+  name:                str
+  head_commit:         str   # commit hash; ""=empty
+  last_commit_at?:     otime
+  last_commit_author:  str   # ""=none
+  last_commit_summary: str   # ""=none
+}
+
+WebSyncRepoSummary = {
+  repo_name:       str
+  description:     str
+  mode:            WebSyncMode
+  default_branch:  str
+  branches:        [WebSyncBranchInfo]
+  last_commit_at?: otime
+  includes:        [str]
+  excludes:        [str]
+  allow_delete:    bool
+  require_commit:  bool
+}
+
+WebSyncTreeEntry = {
+  rel_path:  str   # rel: repo root
+  is_dir:    bool
+  size:      u64   # bytes; 0 for dirs
+  blake3:    str   # 64-hex; "" for dirs
+  mode:      u32   # POSIX file mode (0o644, 0o755)
+  mtime_at?: otime
+}
+
+WebSyncFilterPreviewInput = {
+  repo_name: str @nonblank
+  branch?:   str   # ?=default branch
+  rel_path:  str   # ""=repo root
+  includes:  [str] # PCRE
+  excludes:  [str] # PCRE
+  limit:     u32   = 200
+}
+
+WebSyncFilterPreviewResult = {
+  matched_count:  u64
+  excluded_count: u64
+  total_bytes:    u64
+  sample_paths:   [str]
+  truncated:      bool
+}
+
+WebSyncTreeInput = {
+  repo_name: str @nonblank
+  branch?:   str  # ?=default branch
+  rel_path:  str  # ""=repo root
+  recursive: bool = false
+}
+
+WebSyncSessionInfo = {
+  session_id:   str
+  peer_pubkey:  str # 64-hex
+  peer_person?: str
+  repo_name:    str
+  branch:       str
+  rel_path:     str
+  direction:    str # "pull" | "push" | "two_way"
+  bytes_raw:    u64
+  bytes_wire:   u64
+  started_at:   otime
+}
+
+WebSyncStats = {
+  enabled_repos:    u32
+  active_sessions:  u32
+  total_sessions:   u64
+  total_raw_bytes:  u64
+  total_wire_bytes: u64
+}
+
+WebSyncExposePathInput = {
+  repo_name:    str @nonblank
+  branch?:      str   # ?=default branch
+  rel_path:     str   # ""=repo root
+  public_read:  bool  = true
+  read_persons: [str] # uppercase 40-hex master fingerprints
+  read_pubkeys: [str] # 64-hex router pubkeys
+}
+
+WebSyncExposePathResult = {
+  repo_name:       str
+  branch:          str
+  rel_path:        str
+  commit_hash:     str   # ""=empty branch
+  include_pattern: str
+  matched_count:   u64
+  config:          WebSyncConfig
+}

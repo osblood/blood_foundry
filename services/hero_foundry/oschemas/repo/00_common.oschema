@@ -1,0 +1,50 @@
+# hero_foundry.repo — shared enums (no [rootobject]; repos are name-keyed on disk)
+
+# base64=binary bytes
+WriteEncoding = "utf-8" | "base64"
+
+# binary=content absent
+FileEncoding = "utf-8" | "binary"
+
+# dry_run=false only; fail=abort, ours=into, theirs=from, markers=diff3
+MergePolicy = "fail" | "ours" | "theirs" | "markers"
+
+MergeFileStatus = "clean" | "took_ours" | "took_theirs" | "auto_merged" | "add_add_conflict" | "delete_modify_conflict" | "text_conflict" | "binary_conflict"
+
+# unobserved=no drain yet in process (not healthy), failing-drains=threshold reached
+DrainState = "unobserved" | "healthy" | "failing-drains"
+
+# unobserved=no block store or no live branch tips
+CompletenessState = "unobserved" | "complete" | "incomplete"
+
+# unobserved=no outbound peers, unknown=peer never applied, stale wins over unknown
+RepoSyncHealthState = "unobserved" | "unknown" | "healthy" | "stale"
+
+# fresh=required round applied & announced heads <= local applied
+SyncFreshnessState = "unknown" | "fresh" | "stale"
+
+# unobserved=no attempt, stale-head=peer older than applied, transport-off=mycelium off, unverified=sig refused
+SyncAttemptStatus = "unobserved" | "validated" | "incomplete" | "unreachable" | "refused" | "incompatible" | "peer-mismatch" | "stale-head" | "failed" | "unverified" | "transport-off"
+
+# self-healed-wiped=corrupt staging rebuilt, staged-not-drainable=deferred, committed-unsigned=advisory sig failed
+DrainOutcome = "committed" | "drained-nothing-to-commit" | "clean" | "self-healed-wiped" | "staged-not-drainable" | "failed" | "committed-unsigned"
+
+# advisory=sign when reachable (non-fatal), required=refuse unsigned/unverified
+SigningMode = "off" | "advisory" | "required"
+
+SyncOperation = "push" | "pull"
+
+# degraded-legacy=unverified legacy peer, unverified=required sig check refused
+SyncOutcome = "degraded-legacy" | "incomplete" | "validated" | "unverified"
+
+SyncMode = "push" | "pull" | "both"
+
+# repo-file=.foundry/replication.toml on trunk (authoritative), policy-record=node sync-peers
+ReplicationSource = "repo-file" | "policy-record" | "none"
+
+# what restore does when the original path is taken: refuse (default) or restore as "name (2).ext"
+TrashClash = "refuse" | "keep_both"
+
+DiffFileStatus = "added" | "modified" | "deleted" | "renamed"
+
+DiffLineKind = "context" | "add" | "delete"

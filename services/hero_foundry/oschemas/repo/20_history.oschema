@@ -1,0 +1,92 @@
+# hero_foundry.repo — commit history
+
+CommitSummary = {
+  hash:      str
+  timestamp: str # ISO-ish string (not epoch)
+  author:    str
+  message:   str
+}
+
+ListCommitsInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  limit:     u32 # max results
+}
+
+Commit = {
+  hash:      str
+  timestamp: str   # ISO-ish string (not epoch)
+  author:    str
+  message:   str
+  branch:    str   # ""=inherited from parent
+  parents:   [str] # []=root commit
+}
+
+GetCommitInput = {
+  repo_name: str # repository name (required)
+  hash:      str
+}
+
+DiffLine = {
+  kind:      DiffLineKind
+  old_line?: u32          # 1-based; ?=add line
+  new_line?: u32          # 1-based; ?=delete line
+  content:   str          # line text without trailing newline
+}
+
+DiffHunk = {
+  old_start: u32
+  old_lines: u32
+  new_start: u32
+  new_lines: u32
+  header:    str          # e.g. "@@ -10,6 +10,9 @@"
+  lines:     [DiffLine]
+}
+
+CommitFileChange = {
+  path:      str            # rel: repo root (new path for rename)
+  old_path?: str            # ?=not renamed
+  status:    DiffFileStatus
+  additions: u32
+  deletions: u32
+  is_binary: bool
+  truncated: bool           # true=diff cut or omitted for size
+  old_size:  u64            # bytes; 0=added
+  new_size:  u64            # bytes; 0=deleted
+  hunks:     [DiffHunk]     # []=binary, rename-only, or include_hunks=false
+}
+
+GetCommitDiffInput = {
+  repo_name:      str  # repository name (required)
+  hash:           str  # full or unique prefix
+  base_hash?:     str  # ?=first parent (empty tree for root)
+  path?:          str  # ?=all files; single file path filter
+  include_hunks?: bool # ?=true; false=stat-only
+  context_lines?: u32  # ?=3
+}
+
+CommitDiff = {
+  hash:            str
+  timestamp:       str
+  author:          str
+  message:         str
+  branch:          str                # ""=unknown
+  parents:         [str]              # []=root commit
+  base_hash:       str                # ""=root commit (empty tree)
+  files_changed:   u32
+  total_additions: u32
+  total_deletions: u32
+  files:           [CommitFileChange]
+}
+
+ListFilesAtCommitInput = {
+  repo_name: str # repository name (required)
+  commit:    str # full or unique prefix
+  directory: str # ""=root
+}
+
+ReadFileAtCommitInput = {
+  repo_name: str # repository name (required)
+  commit:    str # full or unique prefix
+  path:      str # rel: repo root
+}

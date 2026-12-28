@@ -1,0 +1,146 @@
+/// The files of a commit.
+namespace foundry
+
+@derive(Eq, Show)
+pub struct FileInfo {
+    pub path: str
+    pub hash: str
+    pub mode: Option<str>
+    /// `.None`: the content is not in this copy.
+    pub size: Option<u64>
+}
+
+/// Every file of the commit at `rid`, by path. A manifest with a baseline only holds what differs.
+priv fn entries_of(mut r: Repo, rid: i64) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
+    let layers: Vec<Vec<FileCard>> = []
+    let seen: Set<i64> = Set.new()
+    let at = rid
+    while true {
+        if !seen.insert(at) { fail .Damaged("a manifest that is its own baseline") }
+        let content = content_of(mut r, at)?
+        let m = Manifest.parse(content)?
+        let base = m.baseline.clone()
+        layers.push(m.files.clone())
+        let .Some(hash) = base else { break }
+        at = rid_of(mut r, hash)?
+    }
+    let files: Map<str, Entry> = Map.new()
+    for k in 0..layers.len() {
+        for card in layers[layers.len() - 1 - k] {
+            match card.hash {
+                .Some(h) => files.insert(card.path.clone(), Entry { path: card.path.clone(), hash: h.clone(), mode: card.mode.clone() }),
+                .None => { let _ = files.remove(card.path) }
+            }
+        }
+    }
+    let out = files.values()
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// Has the files of `commit` ready in `r.entries`.
+priv fn list(mut r: Repo, commit: str) needs { std.sys.Fs } fails { Error } {
+    if r.listed.len() > 0 && r.listed == commit { return }
+    let rid = rid_of(mut r, commit)?
+    let full = hash_of(mut r, rid)?
+    if r.listed == full { return }
+    let entries = entries_of(mut r, rid)?
+    r.entries = move entries
+    r.listed = move full
+}
+
+/// The place of the first path that does not come before `path`.
+priv fn place_of(entries: Vec<Entry>, path: str) -> u64 {
+    let low: u64 = 0
+    let high = entries.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if std.text.cmp(entries[mid].path, path) is .Less { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn entry_of(entries: Vec<Entry>, path: str) -> Option<Entry> {
+    let i = place_of(entries, path)
+    if i < entries.len() && entries[i].path == path { .Some(entries[i].clone()) } else { .None }
+}
+
+priv fn info_of(mut r: Repo, e: Entry) -> FileInfo needs { std.sys.Fs } fails { Error } {
+    let size = number(mut r, "SELECT size FROM blob WHERE uuid = ?1", [txt(e.hash)])?
+    FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: e.mode.clone(), size: match size { .Some(n) => .Some(std.num.max(n, 0).to_u64()), .None => .None } }
+}
+
+/// Path, hash and mode of every file of a commit, by path: no sizes, so one read.
+pub fn Repo.tree(mut r: Repo, commit: str) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    r.entries.clone()
+}
+
+/// Every file of a commit, by path.
+pub fn Repo.files(mut r: Repo, commit: str) -> Vec<FileInfo> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<FileInfo> = []
+    for e in r.tree(commit)? { out.push(info_of(mut r, e)?) }
+    out
+}
+
+/// The files whose path fits `pattern`: see `matches`.
+pub fn Repo.find(mut r: Repo, commit: str, pattern: str) -> Vec<FileInfo> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<FileInfo> = []
+    for e in r.tree(commit)? { if matches(pattern, e.path) { out.push(info_of(mut r, e)?) } }
+    out
+}
+
+/// What is right inside a folder.
+@derive(Eq, Show)
+pub struct Folder {
+    /// Names of the folders in it, by name.
+    pub folders: Vec<str> = []
+    pub files: Vec<FileInfo> = []
+}
+
+/// One folder of a commit; an empty path is the top. A folder that is not there is empty: a
+/// repository holds files, and a folder is there as long as a file is in it.
+pub fn Repo.folder(mut r: Repo, commit: str, path: str) -> Folder needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    let start = std.text.trim_matches(path, "/")
+    if start.len() > 0 { start.push("/") }
+    let out = Folder {}
+    let inside: Vec<Entry> = []
+    for i in place_of(r.entries, start)..r.entries.len() {
+        let at = r.entries[i].path.clone()
+        if !at.starts_with(start) { break }
+        let slash = std.bytes.find_byte(at, start.len(), at.len(), '/')
+        if slash == at.len() { inside.push(r.entries[i].clone()); continue }
+        // `a.b/x` sorts between `a/x` and `a0`, so the same folder is always one run.
+        let name = at[start.len()..slash].clone()
+        if out.folders.len() == 0 || out.folders[out.folders.len() - 1] != name { out.folders.push(move name) }
+    }
+    for e in inside { out.files.push(info_of(mut r, e)?) }
+    out.folders.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+pub fn Repo.stat(mut r: Repo, commit: str, path: str) -> Option<FileInfo> needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    let .Some(e) = entry_of(r.entries, path) else { return .None }
+    .Some(info_of(mut r, e)?)
+}
+
+/// The content of a file as it was at a commit.
+pub fn Repo.read(mut r: Repo, commit: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    r.read_at_most(commit, path, MAX_ARTIFACT)?
+}
+
+/// The same, and fails `.TooLarge` when it has more than `max` bytes, before it is read.
+pub fn Repo.read_at_most(mut r: Repo, commit: str, path: str, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let .Some(info) = r.stat(commit, path)? else { fail .NotFound("file $path") }
+    if (info.size ?? 0) > max { fail .TooLarge { max } }
+    let content = r.artifact(info.hash)?
+    if content.len() > max { fail .TooLarge { max } }
+    content
+}
+
+/// The files of a commit whose content is not in this copy.
+pub fn Repo.missing(mut r: Repo, commit: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    [f.path.clone() for f in r.files(commit)? if f.size is .None]
+}

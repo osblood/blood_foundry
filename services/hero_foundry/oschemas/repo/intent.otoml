@@ -1,0 +1,810 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_foundry"
+domain  = "repo"
+summary = "Content operations (files, history, branches, tags, access, signing, sync) on one Fossil-style repo."
+source_hash = "sha256:d6a71f164c78cb022790c9c23648c0dc544f8788c01055a9b4cb53dea6188505"
+
+purposes = [
+  "list files in the hero_foundry repo",
+  "what files changed recently in my repo",
+  "can I read the config.yaml file from the repo",
+  "get the base64 content of a large binary in the repo",
+  "I want the commit count for the dev branch in the repo",
+  "show the commit details for hash abc123 in the repo",
+  "find the files changed in the last commit of the repo",
+  "need the file tree from commit def456 in the repo",
+  "retrieve the old main.c from commit ghi789 in the repo",
+  "download a binary asset from an old commit in the repo as base64",
+  "the repo seems to have no branches",
+  "where is the tag v1.0 in the repo",
+  "write a new config file to the repo",
+  "delete the obsolete temp file from the repo",
+  "make an empty folder named assets in the repo",
+  "erase the unused old-stuff folder from the repo",
+  "relocate the report file into the docs folder of the repo",
+  "duplicate the template file to a different path in the repo",
+  "start a branch named feature-x from trunk in the repo",
+  "remove the hotfix-1 branch from the repo",
+]
+
+[[method]]
+name    = "repo_list_files"
+summary = "── files ──"
+purposes = [
+  "check the permissions of files in the root directory of the repo",
+  "list the contents of the src directory in the repo",
+  "the file listing for the assets folder in the repo shows nothing",
+  "display the files in the repo at the current head",
+  "retrieve the names of files in the config directory of the repo",
+]
+
+[[method]]
+name    = "repo_recent_files"
+summary = "Newest changed files first (staged, then committed), each with `modified`"
+purposes = [
+  "show the most recently changed files",
+  "give me the files modified in the last hour in the repo",
+  "get the most recent file changes in the repo",
+  "list documents updated today in the repo",
+  "get the ten most recent additions to the repo",
+]
+
+[[method]]
+name    = "repo_read_file"
+summary = ""
+purposes = [
+  "can you fetch the text of index.html from the repo",
+  "display the content of the config file in the repo",
+  "read the content of the Makefile from the repo",
+  "view the text of the nginx.conf file in the repo",
+  "get the content of /docs/guide.txt from the repo",
+]
+
+[[method]]
+name    = "repo_read_file_b64"
+summary = "Raw bytes as base64, up to 25 MiB"
+purposes = [
+  "obtain the base64 encoded content of logo.png from the repo's trunk",
+  "can I read a binary file from the repo",
+  "when the text read fails get the binary file as base64 from the repo",
+  "need to download the binary asset from the repo",
+  "download the image at /images/photo.jpg as base64 from the repo",
+]
+
+[[method]]
+name    = "repo_list_commits"
+summary = "── history ──"
+purposes = [
+  "show the recent commits on the main branch",
+  "count the commits on the dev branch of the repo",
+  "display the sequence of commits in the repo",
+  "obtain the change log for the default branch",
+]
+
+[[method]]
+name    = "repo_get_commit"
+summary = ""
+purposes = [
+  "show me the details of commit 4a5b6c",
+  "can I see the author and message of a commit",
+  "can you show me all the details of commit abc123?",
+  "tell me the author of commit def789",
+  "I need the metadata of commit abc123",
+]
+
+[[method]]
+name    = "repo_get_commit_diff"
+summary = ""
+purposes = [
+  "show the diff for commit 123abc",
+  "list the differences introduced in the latest commit",
+  "I need to see the code changes in commit def456",
+  "show the diff for commit ghi789 in the repo",
+  "display the changes in commit abc123",
+]
+
+[[method]]
+name    = "repo_list_files_at_commit"
+summary = ""
+purposes = [
+  "what files existed in the repo at commit abc123",
+  "what files were present at commit def456?",
+  "what files were present at the commit before the last release",
+  "list the files that existed at the time of commit abc123",
+]
+
+[[method]]
+name    = "repo_read_file_at_commit"
+summary = ""
+purposes = [
+  "obtain the readme content from commit abc123 in the repo",
+  "fetch the content of a file as it was in a previous commit",
+  "verify the file content at commit abc123",
+  "reveal the state of a file at an earlier commit",
+  "fetch the contents of /src/main.c from commit def456",
+]
+
+[[method]]
+name    = "repo_read_file_at_commit_b64"
+summary = "Raw bytes at a commit as base64, up to 25 MiB"
+purposes = [
+  "get the base64 content of image.png from commit abc123",
+  "how to retrieve binary file from a specific revision",
+  "obtain the base64 of the binary asset from an old commit in the repo",
+  "download the base64 of a binary file from commit abc123",
+  "need the base64 encoded version of /assets/logo.png from commit ghi789",
+]
+
+[[method]]
+name    = "repo_list_branches"
+summary = "── branches ──"
+purposes = [
+  "enumerate all branches in the repo",
+  "how many branches are there",
+  "I only see the trunk branch, where are the others",
+  "need to see all available branches",
+  "ask for the branch list of the repo",
+]
+
+[[method]]
+name    = "repo_get_branch"
+summary = ""
+purposes = [
+  "what is the head commit of the dev branch in the repo",
+  "determine the current head of the release branch in the repo",
+]
+
+[[method]]
+name    = "repo_create_branch"
+summary = ""
+purposes = [
+  "create a new branch called feature-login",
+  "how do I start a new branch from trunk",
+  "what caused creating a branch named bugfix from trunk to fail",
+  "make a new branch named experiments from the latest commit",
+  "create a branch release-2.0 based on the trunk",
+]
+
+[[method]]
+name    = "repo_delete_branch"
+summary = ""
+purposes = [
+  "remove the branch old-feature from the repo",
+  "want to delete a branch from the repo",
+  "I cannot delete the branch because it is not merged",
+  "delete the branch stale-branch from the repo",
+  "need to delete the branch temp-work",
+]
+
+[[method]]
+name    = "repo_list_tags"
+summary = "── tags ──"
+purposes = [
+  "why does the tag list only show three tags?",
+  "added a tag but it doesn't appear in the tag list",
+  "there are no tags shown but I know there are some",
+  "some tags are not showing up in the tag listing",
+]
+
+[[method]]
+name    = "repo_get_tag"
+summary = ""
+purposes = [
+  "which commit does the tag v3.0 refer to",
+  "what commit does the tag v1.5 point to",
+  "confirm the commit that the tag v1.0 points at",
+  "give me the commit hash for the tag release-2",
+]
+
+[[method]]
+name    = "repo_create_tag"
+summary = ""
+purposes = [
+  "tag the current commit as v1.2",
+  "make a tag called v2.0 at the trunk head",
+  "tag the current head as v1.3",
+  "place a version label on the current commit",
+  "label the latest commit as v1.0-beta",
+]
+
+[[method]]
+name    = "repo_delete_tag"
+summary = ""
+purposes = [
+  "remove the tag v1.0 from the repo",
+  "I want to get rid of the tag v0.9",
+  "the tag deletion failed, says tag does not exist",
+  "deleting the tag v2.1 gave an error",
+  "want to erase the tag deprecated-1",
+]
+
+[[method]]
+name    = "repo_write_file"
+summary = "── file mutations (read-write repos only) ──"
+purposes = [
+  "store the new config.json file on the trunk",
+  "explain why writing config.json to trunk fails because the path exists",
+  "put the asset file onto the trunk branch",
+  "overwrite the old settings.json with the new version on trunk",
+  "add a file called readme.txt to the trunk",
+]
+
+[[method]]
+name    = "repo_delete_file"
+summary = ""
+purposes = [
+  "I want to remove the old config from the repository",
+  "need to remove the old configuration file",
+  "delete the config.old file from the repo",
+]
+
+[[method]]
+name    = "repo_create_directory"
+summary = "Creates .gitkeep"
+purposes = [
+  "make a temporary directory called tmp in the repo",
+  "create an empty directory called output in the repo",
+  "attempted to create a directory named /tmp in the repo but it was refused",
+]
+
+[[method]]
+name    = "repo_delete_directory"
+summary = "Recursive"
+purposes = [
+  "the delete directory operation for /old returned forbidden",
+  "can I delete a directory with all its contents",
+  "why can't I delete the folder if it has files inside?",
+  "remove the obsolete backups directory completely",
+  "delete the logs directory and all its contents",
+]
+
+[[method]]
+name    = "repo_move_file"
+summary = ""
+purposes = [
+  "move the file from old/path to new/path in the repo",
+  "relocate the config file from /old-path/config.json to /new-path/config.json",
+  "the move file command for /tmp/data to /data failed",
+  "shift the image from the staging directory to the public directory",
+  "file relocation returned a not found error",
+]
+
+[[method]]
+name    = "repo_copy_file"
+summary = ""
+purposes = [
+  "explain why copying deploy.sh to deploy-backup.sh fails due to a path conflict",
+  "create a duplicate of the license file right next to the original",
+  "duplicate the logo.png file and put the copy in the images directory",
+]
+
+[[method]]
+name    = "repo_find_files"
+summary = ""
+purposes = [
+  "what files match the pattern *.yaml in the config branch?",
+  "why did the pattern *.log not find any files in the repo",
+  "search for pattern *.config in the entire repo",
+]
+
+[[method]]
+name    = "repo_stat_file"
+summary = ""
+purposes = [
+  "what is the hash value of the file package.json in the repository",
+  "what is the hash of the file deploy.sh on the main branch",
+]
+
+[[method]]
+name    = "repo_create_commit"
+summary = ""
+purposes = [
+  "commit the updated config files to trunk",
+  "I need to commit the staged changes to the trunk",
+  "the commit creation failed due to a missing message",
+  "make a new commit on the dev branch with the config update",
+  "the attempt to record a new commit was rejected as forbidden",
+]
+
+[[method]]
+name    = "repo_merge_branches"
+summary = "Dry_run=true previews only"
+purposes = [
+  "run a test merge of the hotfix branch into the release branch to see conflicts",
+  "what happens if I merge 'dev' into 'trunk' with dry run?",
+  "dry run of merge for 'feature' into 'trunk' completed",
+  "test the integration of the experimental branch into the stable one and report conflicts",
+  "the dry run merge failed with a refusal error",
+]
+
+[[method]]
+name    = "repo_stage"
+summary = "── staged writes (trunk"
+purposes = [
+  "add the updated files to staging on trunk",
+  "I need to stage the new config files on trunk",
+  "staging files on the feature branch was rejected, only trunk is allowed",
+  "add the updated files to the staging area without committing",
+]
+
+[[method]]
+name    = "repo_flush"
+summary = "Commit what is staged now"
+purposes = [
+  "the staging policy is not auto-committing, please flush manually",
+  "force the system to commit all pending staged files now",
+  "my staged changes are not being committed automatically, please flush them",
+  "I need to force a commit of everything in staging right now",
+  "set a custom commit message for the upcoming flush of staged changes",
+]
+
+[[method]]
+name    = "repo_staging_info"
+summary = ""
+purposes = [
+  "what are the auto-commit rules for the staging area on the main branch",
+  "how long has the oldest staged change been waiting",
+  "how many bytes of staged changes are currently pending before auto-commit triggers",
+  "what is the timestamp of the most recent staged change on trunk",
+]
+
+[[method]]
+name    = "repo_staged_paths"
+summary = "Staged paths and staged deletes, no content read"
+purposes = [
+  "list all staged paths in trunk",
+  "what is the current staging sequence number for trunk",
+  "the staged paths list shows a file I didn't stage",
+  "verify that no files are currently staged for commit on trunk",
+  "get staged paths for repo 'myapp'",
+]
+
+[[method]]
+name    = "repo_get_users"
+summary = "── users (.foundry/users.toml on trunk) ──"
+purposes = [
+  "show the user access list for my repo",
+  "which groups are listed as admins in the repo's users file",
+  "the user list for the repo is missing",
+  "check whether the repository allows public read access",
+  "I need to see the full user configuration for the design repo",
+]
+
+[[method]]
+name    = "repo_set_users"
+summary = "Admin"
+purposes = [
+  "I need to replace the readers list with a single public key",
+  "update the list of writers in the repository's user configuration",
+  "why can't I change the repository's users",
+  "add Alice's public key to the writers list",
+  "set users: admins=[pubkeyA], writers=[pubkeyB] for repo 'myrepo'",
+]
+
+[[method]]
+name    = "repo_access_set"
+summary = "Admin"
+purposes = [
+  "I need to add a group that can write to the repo",
+  "make the repository visible in public listings",
+  "the public read setting for the repository is not taking effect",
+  "set the admin groups for the repository to include the ops team",
+  "update the repo's access settings to make it listable and grant the dev group write access",
+]
+
+[[method]]
+name    = "repo_get_settings"
+summary = "── settings (.foundry/settings.toml on trunk) ──"
+purposes = [
+  "what is the default branch configured for this repository",
+  "obtain the repository's description setting",
+  "does the repository have a settings configuration file on trunk",
+  "show the current repository settings for description and default branch",
+  "get settings for repo 'project-alpha'",
+]
+
+[[method]]
+name    = "repo_set_settings"
+summary = "Admin"
+purposes = [
+  "update the repo settings with new description",
+  "I need to update both the description and default branch of the repository",
+  "give me the reason updating the repo settings fails due to a conflict",
+  "change the description of the repository to a new value",
+  "set the repository description to 'Project X' and the default branch to 'main'",
+]
+
+[[method]]
+name    = "repo_list_signatures"
+summary = "── signing (policy is node-local) ──"
+purposes = [
+  "list the signatures on the latest commit in the secure project",
+  "how many signatures does commit xyz have?",
+  "why does commit abcdef have no signatures listed when it was supposed to be signed",
+  "which fingerprints signed the commit on trunk",
+  "show me the signers of commit abc in the secure project",
+]
+
+[[method]]
+name    = "repo_get_signing_policy"
+summary = ""
+purposes = [
+  "check the signing policy for my repo",
+  "what is the signing mode set to?",
+  "the signing policy is missing, returns 'off'",
+  "which public keys are trusted as root signers for commits in this repo",
+  "I need to see the signing policy configuration for my project",
+]
+
+[[method]]
+name    = "repo_set_signing_policy"
+summary = "Admin"
+purposes = [
+  "change the signing policy to required",
+  "how do I change the signing mode to advisory?",
+  "why was my signing policy update rejected",
+  "enable required signing mode so that every commit must be signed",
+  "switch the commit signing policy to advisory and register a new trusted key",
+]
+
+[[method]]
+name    = "repo_get_signing_health"
+summary = ""
+purposes = [
+  "show the signing health status for my repo",
+  "is the signer reachable for this repo",
+  "check if the signing health is okay for the repo",
+  "retrieve the signing health report for the production repo including unsigned tips",
+]
+
+[[method]]
+name    = "repo_verify_commit"
+summary = "Against roster as of parent commit"
+purposes = [
+  "check the signature validity of commit abc123",
+  "is commit xyz properly signed and valid?",
+  "the commit verification returns invalid signature",
+  "does commit abc have a valid cryptographic signature according to the policy",
+  "perform a complete signature check on commit 12345 including identity and expiry",
+]
+
+[[method]]
+name    = "repo_get_commit_manifest"
+summary = "Raw signed payload"
+purposes = [
+  "extract the exact signed manifest for commit abc123 for offline verification",
+  "retrieve the raw signed data of commit xyz to verify it independently",
+  "the signed payload for commit deadbeef does not match the expected content, display it",
+  "dump the signed payload of commit a1b2c3 for audit log",
+  "fetch the exact UTF-8 signed text of the latest commit on trunk",
+]
+
+[[method]]
+name    = "repo_sync_push"
+summary = "── sync (mycelium bus) ──"
+purposes = [
+  "send commits to the remote peer",
+  "the push to the sync peer failed because the peer was in stale-head state",
+  "why did the push to the sync peer get a transport-off error",
+  "I want to send my latest commits to the mirror",
+]
+
+[[method]]
+name    = "repo_sync_pull"
+summary = ""
+purposes = [
+  "the pull from the sync peer returned no new commits even though there should be",
+  "fetch the new commits from the remote repo using the sync peer connection",
+  "retrieve the remaining commits from the mirror peer after a failed pull",
+  "what caused the incomplete pull from the sync peer",
+  "connect to the sync peer using the provided credentials to pull updates",
+]
+
+[[method]]
+name    = "repo_get_sync_keys"
+summary = "── sync admission & routing ──"
+purposes = [
+  "show me the allowed sync fingerprints for this repo",
+  "are there any write-enabled peers in the sync keys",
+  "the sync keys are not configured, what is the default",
+  "list the sync keys that grant write access to a peer",
+  "check which fingerprints are in the sync allow list for the repo",
+]
+
+[[method]]
+name    = "repo_set_sync_keys"
+summary = ""
+purposes = [
+  "update the sync allow list to include fingerprint C",
+  "set the sync keys to allow only fingerprint A and B",
+  "make peer X read-only in the sync keys",
+  "the sync keys update was refused because the fingerprint is invalid",
+  "remove a peer's fingerprint from the sync write list",
+]
+
+[[method]]
+name    = "repo_get_sync_peers"
+summary = ""
+purposes = [
+  "show the outbound sync peers for my repo",
+  "what peers are configured for outgoing sync?",
+  "the peer list is empty, no outbound sync configured",
+  "get the outbound sync peers with their modes",
+  "view the sync peers for the main repository",
+]
+
+[[method]]
+name    = "repo_set_sync_peers"
+summary = ""
+purposes = [
+  "add a new sync peer to the repo",
+  "configure a new outbound sync peer for the repo",
+  "my repo isn't syncing to the remote peer",
+  "the repo is not sending updates to the other node",
+  "update the sync peer list to change the fingerprint for the outbound peer",
+]
+
+[[method]]
+name    = "repo_get_replication_targets"
+summary = ""
+purposes = [
+  "show me the replication targets for this repo",
+  "where is this repo configured to replicate to?",
+  "the repo has no replication destinations set",
+  "i want to see what replication targets are set up",
+  "what other foundries is this repo set to copy to?",
+]
+
+[[method]]
+name    = "repo_set_replication_targets"
+summary = "Admin"
+purposes = [
+  "set up replication to a new foundry",
+  "how do i add a replication target?",
+  "configure a replication target to a new foundry",
+  "change the replication target's sync mode from push to both",
+  "add a new foundry destination for the config repo",
+]
+
+[[method]]
+name    = "repo_share_grant"
+summary = "── sharing (node-local grants) ── resolves person via hero_router users.user_of"
+purposes = [
+  "grant access to this repo for a person",
+  "how do i share this repo with someone?",
+  "a collaborator can't access the repo",
+  "the new developer needs to be added to the repo's access list",
+  "share repo 'alpha' with person 0xABCD",
+]
+
+[[method]]
+name    = "repo_share_join"
+summary = "Remote router call by joiner"
+purposes = [
+  "join a shared repo using an invite",
+  "how do i accept a repo share invitation?",
+  "use the project code to link my foundry to the shared repo",
+  "accept the repo share invitation by providing the project code",
+  "activate the foundry repo using the code and fingerprint I received",
+]
+
+[[method]]
+name    = "repo_share_revoke"
+summary = "False if no live grant"
+purposes = [
+  "revoke a person's access to the repo",
+  "how do i remove someone from the repo share?",
+  "stop a specific person from reading the repo",
+  "remove the former developer's ability to see the repo",
+  "take back the repo access from person 0xEFGH",
+]
+
+[[method]]
+name    = "repo_share_set_edit"
+summary = "Can view / Can edit: writers of .foundry/users.toml"
+purposes = [
+  "change a person's edit permission on the repo",
+  "how do i make a shared user a writer?",
+  "a collaborator can view but can't edit the repo",
+  "grant write access to a collaborator on the shared repo",
+  "allow person 0xIJKL to push changes to the repo",
+]
+
+[[method]]
+name    = "repo_share_list"
+summary = "Live and revoked"
+purposes = [
+  "list all people who have access to this repo",
+  "who has access to the repo?",
+  "get the share grants for the repo",
+  "view the share grants including revoked ones",
+  "display the access list for the delta repo",
+]
+
+[[method]]
+name    = "repo_sync_with_hero"
+summary = "A two-way copy on another Hero of the same person"
+purposes = [
+  "sync this repo with another hero",
+  "set up a two-way copy of the repo between my heroes",
+  "the repo is not syncing with the other hero",
+  "configure a two-way sync with another hero",
+  "link the repo to another hero for continuous sync",
+]
+
+[[method]]
+name    = "repo_stop_sync_with_hero"
+summary = "Removes that Hero's peer and admission"
+purposes = [
+  "stop syncing this repo with another hero",
+  "how do i remove a hero sync?",
+  "sync is stuck or unwanted with a hero",
+  "end the sync relationship with a hero",
+  "remove the hero from the repo's sync peers",
+]
+
+[[method]]
+name    = "repo_trash_file"
+summary = "── trash ── files move to the hidden .trash folder on trunk, named as Navigator Files names them"
+purposes = [
+  "move a file to the trash in the repo",
+  "how do i delete a file to trash instead of permanent?",
+  "i accidentally committed a file i want to trash",
+  "send the file to the trash folder of the repo",
+]
+
+[[method]]
+name    = "repo_trash_restore"
+summary = "Refuses a taken path unless on_clash=keep_both"
+purposes = [
+  "restore a trashed file back to its original location",
+  "how do i recover a file from the trash?",
+  "i deleted a file by mistake and need it back",
+  "bring back the trashed file to its original path",
+  "restore the trashed file report.pdf to its original location despite a naming clash",
+]
+
+[[method]]
+name    = "repo_trash_list"
+summary = "The UI counts with .count"
+purposes = [
+  "show me the contents of the repo trash",
+  "display the items in the repo's .trash directory",
+  "list the items in the repo trash even if the count is zero",
+  "check what files are currently in the repo's trash",
+  "what is in the recycling folder of the iota repo?",
+]
+
+[[method]]
+name    = "repo_trash_empty"
+summary = "Forgets the named items, or all of them"
+purposes = [
+  "empty the trash for this repo",
+  "purge all items from the repo's trash",
+  "remove all files from the repo's recycling bin",
+  "delete all items from the repo's wastebasket",
+  "wipe the .trash folder of the kappa repo",
+]
+
+[[method]]
+name    = "repo_get_info"
+summary = "── health & locks ──"
+purposes = [
+  "show me info about this repo",
+  "what is the status of the repo?",
+  "the repo info seems outdated",
+  "i need to check the repo's current details",
+  "get info for repo 'lambda'",
+]
+
+[[method]]
+name    = "repo_rebuild_metadata"
+summary = ""
+purposes = [
+  "rebuild the metadata for this repo",
+  "how do i fix corrupt repo metadata?",
+  "repo metadata is corrupted or inconsistent",
+  "repair the repo's information cache",
+  "refresh the repo's system data for repo mu",
+]
+
+[[method]]
+name    = "repo_get_health"
+summary = ""
+purposes = [
+  "check the drain health of the repo",
+  "is the repo drain healthy?",
+  "the repo drain keeps failing",
+  "i want to see the health state of the repo",
+  "get health for repo 'nu'",
+]
+
+[[method]]
+name    = "repo_get_sync_completeness"
+summary = ""
+purposes = [
+  "show the sync completeness of the repo",
+  "is the repo fully synced?",
+  "some blocks are missing from the repo sync",
+  "are there any missing chunks in the repo's storage?",
+  "verify the repo xi has all its blocks",
+]
+
+[[method]]
+name    = "repo_get_sync_health"
+summary = ""
+purposes = [
+  "inspect the sync health of the repo",
+  "how healthy is the repo sync?",
+  "the repo sync health shows stale",
+  "check the status of the repo's connection to peers",
+  "see the sync health details for the omicron repo including peer freshness",
+]
+
+[[method]]
+name    = "repo_list_write_locks"
+summary = ""
+purposes = [
+  "show me the write locks on this repo",
+  "who has locked the repo for writing?",
+  "i can't write to the repo, maybe a lock",
+  "list the active write locks on the repo",
+  "display the active locks on repo pi",
+]
+
+[[method]]
+name    = "repo_export"
+summary = "The whole repository as one compressed, checked file"
+purposes = [
+  "export the repo as one file",
+  "make a backup file of the whole repo with its history",
+  "download the entire repository to carry it to another machine",
+  "how do i back up a repo without a sync?",
+  "give me one compressed file with everything in the repo",
+]
+
+[[method]]
+name    = "repo_import"
+summary = "Restore or merge a repository from a file made by repo_export"
+purposes = [
+  "import a repository from a backup file",
+  "restore the repo from the file I exported",
+  "merge an exported repo file into my existing repo",
+  "bring in a repo from a Hero that cannot be reached",
+  "the repo file is refused on import",
+]
+
+[[method]]
+name    = "repo_init"
+summary = "── raw lifecycle (bypasses server cache) ──"
+purposes = [
+  "create a new repo from scratch",
+  "how do i initialize a new repo?",
+  "initialize a new repository in an empty directory",
+  "make a new foundry repository in an empty folder",
+  "init repo at path '/data/repos/my-repo'",
+]
+
+[[method]]
+name    = "repo_open"
+summary = ""
+purposes = [
+  "open an existing repo for reading",
+  "how do i open a repo by its path?",
+  "the repo is not loading, maybe not opened",
+  "load the repo from its database path",
+  "access the repo at path /data/repos/rho in read-only mode",
+]
+
+[[method]]
+name    = "repo_reset"
+summary = "Flushes staged"
+purposes = [
+  "reset the repo to a fresh state",
+  "how do i reset the repo to its initial commit?",
+  "wipe the repo's history and start with a clean slate",
+  "i want to reset the repo and start over",
+  "replace the repo sigma's entire commit history with a single fresh commit",
+]

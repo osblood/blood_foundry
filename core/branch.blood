@@ -1,0 +1,124 @@
+/// Branches and tags: names for commits.
+namespace foundry
+
+/// The hash of the newest commit of a branch. `.None`: there is no such branch, or it is closed.
+priv fn tip_of(mut r: Repo, branch: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT b.uuid, e.objid FROM tagxref x JOIN tag t ON t.tagid = x.tagid JOIN event e ON e.objid = x.rid JOIN blob b ON b.rid = x.rid WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value = ?1 AND e.type = 'ci' ORDER BY e.mtime DESC, b.uuid DESC LIMIT 1", [txt(branch)])?
+    if set.len() == 0 { return .None }
+    if is_closed(mut r, int_at(set, 0, 1)?)? { return .None }
+    .Some(text_at(set, 0, 0)?)
+}
+
+/// Closing is a tag on the tip: a later commit is a new tip, and opens the branch again.
+priv fn is_closed(mut r: Repo, rid: i64) -> bool needs { std.sys.Fs } fails { Error } {
+    number(mut r, "SELECT x.rid FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE x.rid = ?1 AND t.tagname = 'closed' AND x.tagtype > 0", [num(rid)])? is .Some(_)
+}
+
+/// The hash of the newest commit of a branch; an empty name is trunk.
+pub fn Repo.tip(mut r: Repo, branch: str) -> str needs { std.sys.Fs } fails { Error } {
+    let name = or_trunk(branch)
+    let .Some(tip) = tip_of(mut r, name)? else { fail .NotFound("branch $name") }
+    tip
+}
+
+@derive(Eq, Show)
+pub struct Branch { pub name: str, pub tip: str }
+
+/// The open branches, by name.
+pub fn Repo.branches(mut r: Repo) -> Vec<Branch> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT DISTINCT x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value IS NOT NULL ORDER BY x.value", [])?
+    let out: Vec<Branch> = []
+    for i in 0..set.len() {
+        let name = text_at(set, i, 0)?
+        if tip_of(mut r, name)? is .Some(tip) { out.push(Branch { name: move name, tip: tip.clone() }) }
+    }
+    out
+}
+
+/// The commits of a branch that nothing follows, newest first. More than one: two copies went on
+/// by themselves, and `merge` of the branch into itself brings them together.
+pub fn Repo.leaves(mut r: Repo, branch: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT b.uuid, l.rid FROM leaf l JOIN event e ON e.objid = l.rid JOIN blob b ON b.rid = l.rid JOIN tagxref x ON x.rid = l.rid JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value = ?1 AND e.type = 'ci' ORDER BY e.mtime DESC, b.uuid DESC", [txt(or_trunk(branch))])?
+    let out: Vec<str> = []
+    for i in 0..set.len() { if !is_closed(mut r, int_at(set, i, 1)?)? { out.push(text_at(set, i, 0)?) } }
+    out
+}
+
+/// Starts a branch at a commit, with the same files, and gives the hash of its first commit.
+pub fn Repo.create_branch(mut r: Repo, name: str, from: str, author: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    check_name("branch", name)?
+    atomic(mut r) { mut r =>
+        if tip_of(mut r, name)? is .Some(_) { fail .Exists("branch $name") }
+        if tag_rid(mut r, name)? is .Some(_) { fail .Exists("a tag with the name $name") }
+        let about = About { author: author.clone(), message: "Create new branch named \"$name\"", parents: [from.clone()], branch: .Some(name.clone()), at: .None }
+        add_commit(mut r, Tree { fresh: [], kept: r.tree(from)? }, about)?
+    }?
+}
+
+/// Closes a branch: it is in no list, and its commits stay. A later commit on it opens it again.
+pub fn Repo.close_branch(mut r: Repo, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if name.trim().len() == 0 { fail .Invalid("a branch needs a name") }
+    let now = julian(now_ms())
+    atomic(mut r) { mut r =>
+        let tip = r.tip(name)?
+        let rid = rid_of(mut r, tip)?
+        put_tag(mut r, "closed", .Passed, rid, rid, now, .None)?
+    }?
+}
+
+/// The commit that a tag is on. A branch has the same kind of row, but passed on (`tagtype` 2).
+priv fn tag_rid(mut r: Repo, name: str) -> Option<i64> needs { std.sys.Fs } fails { Error } {
+    number(mut r, "SELECT x.rid FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = ?1 AND x.tagtype = 1 ORDER BY x.mtime DESC, x.rid DESC LIMIT 1", [txt("sym-$name")])?
+}
+
+pub fn Repo.tagged(mut r: Repo, name: str) -> str needs { std.sys.Fs } fails { Error } {
+    let .Some(rid) = tag_rid(mut r, name)? else { fail .NotFound("tag $name") }
+    hash_of(mut r, rid)?
+}
+
+/// The names of the tags, in order.
+pub fn Repo.tags(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT DISTINCT t.tagname FROM tag t JOIN tagxref x ON x.tagid = t.tagid WHERE x.tagtype = 1 AND t.tagname >= 'sym-' AND t.tagname < 'sym.' ORDER BY t.tagname", [])?
+    let out: Vec<str> = []
+    for i in 0..set.len() {
+        let name = text_at(set, i, 0)?
+        out.push(name[4..name.len()].clone())
+    }
+    out
+}
+
+/// Puts a tag on a commit, and gives the hash of the artifact that says so. A name that is a tag
+/// already moves to this commit.
+pub fn Repo.add_tag(mut r: Repo, name: str, commit: str, author: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    check_name("tag", name)?
+    if author.trim().len() == 0 { fail .Invalid("a tag needs an author") }
+    let now = now_ms()
+    atomic(mut r) { mut r =>
+        if number(mut r, "SELECT x.rid FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = 'branch' AND x.value = ?1 LIMIT 1", [txt(name)])? is .Some(_) { fail .Exists("a branch with the name $name") }
+        let rid = rid_of(mut r, commit)?
+        if number(mut r, "SELECT objid FROM event WHERE objid = ?1 AND type = 'ci'", [num(rid)])? is .None { fail .Invalid("a tag goes on a commit, and this is none: $commit") }
+        // The newest place of a tag counts, so it must be newer than the last.
+        let last = rows(mut r, "SELECT max(x.mtime) FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = ?1", [txt("sym-$name")])?
+        let ms = now
+        while real_at(last, 0, 0)? >= julian(ms) { ms += 1 + ((real_at(last, 0, 0)? - julian(ms)) * 86_400_000.0).to_i64() }
+        let text: str = ""
+        push_card(mut text, "D", time_text(ms))
+        push_card(mut text, "T", "+sym-$name ${hash_of(mut r, rid)?}")
+        push_card(mut text, "U", escape(author))
+        let sum = md5_hex(text)
+        push_card(mut text, "Z", sum)
+        let hash = sha3_hex(text)
+        let said = put_artifact(mut r, text, hash, false)?
+        add_event(mut r, "g", said, julian(ms), author, "Add tag $name")?
+        put_tag(mut r, "sym-$name", .Single, rid, said, julian(ms), .None)?
+        hash
+    }?
+}
+
+/// Takes a tag off every commit it was on.
+pub fn Repo.delete_tag(mut r: Repo, name: str) needs { std.sys.Fs } fails { Error } {
+    atomic(mut r) { mut r =>
+        if tag_rid(mut r, name)? is .None { fail .NotFound("tag $name") }
+        let _ = run(mut r, "DELETE FROM tagxref WHERE tagtype = 1 AND tagid IN (SELECT tagid FROM tag WHERE tagname = ?1)", [txt("sym-$name")])?
+    }?
+}

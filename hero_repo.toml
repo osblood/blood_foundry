@@ -1,0 +1,31 @@
+# hero_repo.toml — blood_foundry
+
+name        = "blood_foundry"
+display     = "Blood Foundry"
+description = "The backend of Hero Foundry in the language Blood: a repository with its whole history in one SQLite file."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_foundry"
+forge_repo_branch = "development"
+
+# The folders in services/ are the contracts of the Rust services, kept the same. Blood does not serve
+# them yet, so nothing is declared here.
+services = []
+
+[[content]]
+name         = "blood_foundry_docs"
+path         = "docs"
+display      = "blood_foundry Docs"
+description  = "Collection marker over the blood_foundry books."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_foundry_manual"
+path         = "docs/blood_foundry_manual"
+display      = "Foundry in Blood"
+description  = "What the library does, how to use it, and how it is checked against the Rust one."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

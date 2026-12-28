@@ -1,0 +1,52 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from intent.otoml.
+format      = "hero.sentences/1"
+module      = "hero_foundry"
+domain      = "server"
+source_hash = "sha256:dd57f2b2ac8ae54bdd4ea133e86cbb3715ea91ff9bb90b07303d74a34934c4a4"
+
+sentences = [
+  "Which git repositories are on this machine right now?",
+  "Can you add this new repo to the fleet?",
+  "Please take that repository off the list, we don't need it anymore",
+  "Open the project folder so I can start writing again",
+  "I'm done with the repo for today, close it up",
+  "Set up a brand new repository for our bakery recipes",
+  "Permanently remove the old archive repo, only the owner should decide that",
+  "Park the legacy repo for now, don't delete anything",
+  "Connect the shared project to the team's main repository, it might take a while",
+  "Scan the disk again, I copied some projects over from my laptop",
+  "How much space are the repositories taking up?",
+  "Is the sync server still alive?",
+  "What name does this machine use when it syncs with others?",
+  "What signing identity does this machine use for commits?",
+  "Which other servers are we linked to?",
+  "Add the office server as a remote so we can share work",
+  "Remove the old backup server from our links",
+  "Can you check whether the london server responds properly?",
+  "Nothing is loading, is the server up?",
+  "Repo is slow to open, why?",
+  "Add the Hamburg server, its address is hf.hamburg.local",
+  "The remote for the design team is gone, put it back",
+  "Which folders are being tracked for my client work?",
+  "We need a fresh copy of the design repo for the new client",
+  "Can you drop the old prototype repo, we moved on",
+  "how much space is left on the drive?",
+  "can you show me all the project folders we have?",
+  "please make a new project called budget-2025",
+  "I need to add the repo from my colleague's machine",
+  "delete the old website repo, we don't need it anymore",
+  "can you take the marketing repo offline for a while?",
+  "the archive repo should be available again",
+  "bring the shared repository on this computer up to date, it takes a while",
+  "look for any new projects in the folder",
+  "what identity does this machine use to sync?",
+  "what key signs our commits?",
+  "which other servers are we connected to?",
+  "add the office server as a remote",
+  "remove the backup server from our list",
+  "check whether the london server can be reached",
+  "open the design project so I can edit it",
+  "close the design project, I'm done for today",
+]

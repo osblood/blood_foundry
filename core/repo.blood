@@ -1,0 +1,145 @@
+/// `foundry`: a repository with its whole history in one SQLite file.
+///
+///     let r = foundry.Repo.create("/data/notes/db.foundry", .None)?
+///     defer foundry.Repo.close(move r)
+///     let first = r.change(foundry.Change { author: "ada", message: "first", put: [foundry.File.text("a.md", "hi")] })?
+///     let text = r.read(first, "a.md")?
+///
+/// The file is the one hero_foundry writes: either opens the other's.
+namespace foundry
+
+/// An open repository. One caller uses it at a time; another process can read the same file
+/// while this one writes, and writers wait for each other.
+pub linear struct Repo {
+    priv db: bsqlite.Database
+    priv file: str
+    priv writable: bool
+    /// The files of the last commit that was read, by path. A commit never changes, so this is
+    /// never stale: another commit has another hash.
+    priv listed: str = ""
+    priv entries: Vec<Entry> = []
+}
+
+priv const BUSY: i64 = 5_000
+
+pub fn Repo.path(r: Repo) -> str { r.file.clone() }
+pub fn Repo.is_writable(r: Repo) -> bool { r.writable }
+
+/// Closes the file, and folds what was logged beside it back into it.
+pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
+    let Repo { db, .. } = move r
+    bsqlite.Database.close(move db)
+}
+
+/// Opens a repository to read.
+pub fn Repo.open(path: str) -> Repo needs { std.sys.Fs } fails { Error } { opened(path, false)? }
+
+/// Opens a repository to read and write.
+pub fn Repo.open_rw(path: str) -> Repo needs { std.sys.Fs } fails { Error } { opened(path, true)? }
+
+priv fn opened(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails { Error } {
+    // Opening to write makes a file that is not there: a wrong path must not leave one.
+    let there = try { std.sys.Fs.exists(path)? } catch { e => fail .Io { path: path.clone(), why: "${e.kind}" } }
+    if !there { fail .NotFound("repository $path") }
+    let r = connected(path, writable)?
+    errdefer Repo.close(move r)
+    if !has_table(mut r, "blob")? { fail .NotARepository(path.clone()) }
+    if writable {
+        tune(mut r)?
+        script(mut r, ADDED)?
+        add_incomplete_table(mut r)?
+    }
+    r
+}
+
+priv fn connected(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails { Error } {
+    let db = try {
+        if writable { bsqlite.Database.open_rw(path)? } else { bsqlite.Database.open(path)? }
+    } catch {
+        bsqlite.Error.InvalidHeader | bsqlite.Error.Truncated => fail .NotARepository(path.clone()),
+        e => fail .Db(e),
+    }
+    db.set_busy_timeout(std.time.millis(BUSY))
+    Repo { db: move db, file: path.clone(), writable }
+}
+
+/// A commit that was told is on the disk: `FULL` waits for it.
+priv fn tune(mut r: Repo) needs { std.sys.Fs } fails { Error } {
+    script(mut r, "PRAGMA journal_mode = WAL")?
+    script(mut r, "PRAGMA synchronous = FULL")?
+}
+
+priv fn has_table(mut r: Repo, name: str) -> bool needs { std.sys.Fs } fails { Error } {
+    number(mut r, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [txt(name)])? != .Some(0)
+}
+
+/// Makes a new repository. `code` is the project it is a copy of: copies of one project have the
+/// same code. `.None` starts a new project.
+pub fn Repo.create(path: str, code: Option<str>) -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    if code is .Some(c) { check_code(c)? }
+    let there = try { std.sys.Fs.exists(path)? } catch { e => fail .Io { path: path.clone(), why: "${e.kind}" } }
+    if there { fail .Exists("repository $path") }
+    let r = connected(path, true)?
+    errdefer Repo.close(move r)
+    tune(mut r)?
+    let project = match code { .Some(c) => c.clone(), .None => random_code()? }
+    let server = random_code()?
+    let now = julian(now_ms())
+    atomic(mut r) { mut r =>
+        script(mut r, SCHEMA)?
+        for (name, value) in [("project-code", project.clone()), ("server-code", server.clone()), ("content-schema", "2"), ("aux-schema", "2015-01-24"), ("hash-policy", "2")] {
+            let _ = run(mut r, "INSERT INTO config(name, value, mtime) VALUES (?1, ?2, ?3)", [txt(name), txt(value), real(now)])?
+        }
+        for (login, cap) in [("anonymous", "cgjorz"), ("nobody", ""), ("developer", "deghijkmnorstvwz")] {
+            let _ = run(mut r, "INSERT INTO user(login, pw, cap, mtime) VALUES (?1, '', ?2, ?3)", [txt(login), txt(cap), real(now)])?
+        }
+    }?
+    r
+}
+
+priv fn random_code() -> str needs { std.sys.Random } fails { Error } {
+    let id = try { std.Uuid.v4()? } catch { e => fail .Io { path: "random", why: "$e" } }
+    sha3_hex(id.text())
+}
+
+pub fn Repo.project_code(mut r: Repo) -> str needs { std.sys.Fs } fails { Error } {
+    let .Some(code) = r.config("project-code")? else { fail .NotFound("project code") }
+    code
+}
+
+/// A setting that is kept in the file and not in the history.
+pub fn Repo.config(mut r: Repo, name: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    word(mut r, "SELECT value FROM config WHERE name = ?1", [txt(name)])?
+}
+
+pub fn Repo.set_config(mut r: Repo, name: str, value: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let now = julian(now_ms())
+    atomic(mut r) { mut r =>
+        let _ = run(mut r, "INSERT INTO config(name, value, mtime) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET value = ?2, mtime = ?3", [txt(name), txt(value), real(now)])?
+    }?
+}
+
+/// A row of the `user` table. Fossil's readers look at it; Foundry decides nothing by it.
+@derive(Eq, Show)
+pub struct User { pub login: str, pub cap: str }
+
+pub fn Repo.users(mut r: Repo) -> Vec<User> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT login, cap FROM user ORDER BY login", [])?
+    let out: Vec<User> = []
+    for i in 0..set.len() { out.push(User { login: text_at(set, i, 0)?, cap: text_at(set, i, 1)? }) }
+    out
+}
+
+/// Makes a user, or gives the one with this login other rights.
+pub fn Repo.set_user(mut r: Repo, login: str, cap: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if login.trim().len() == 0 { fail .Invalid("a user needs a login") }
+    let now = julian(now_ms())
+    atomic(mut r) { mut r =>
+        let _ = run(mut r, "INSERT INTO user(login, pw, cap, mtime) VALUES (?1, '', ?2, ?3) ON CONFLICT(login) DO UPDATE SET cap = ?2, mtime = ?3", [txt(login), txt(cap), real(now)])?
+    }?
+}
+
+/// False: it was not there.
+pub fn Repo.delete_user(mut r: Repo, login: str) -> bool needs { std.sys.Fs } fails { Error } {
+    atomic(mut r) { mut r => run(mut r, "DELETE FROM user WHERE login = ?1", [txt(login)])? > 0 }?
+}

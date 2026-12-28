@@ -1,0 +1,112 @@
+# hero_foundry.repo — file writes, path ops, search, stat, multi-file commit
+
+WriteFileInput = {
+  repo_name: str           # repository name (required)
+  branch:    str
+  path:      str           # rel: repo root
+  content:   str
+  encoding:  WriteEncoding
+  # Checked write. Absent: last writer wins. "": create only, refused if the
+  # path exists. Any other value: refused unless it equals the hash
+  # repo_list_files returns for this path on this branch (for a file over
+  # 64 KiB that is the manifest hash, not sha3_256 of the content).
+  # Refusals are Refused errors starting write_conflict: / path_exists: /
+  # write_staged: (an edit for the path is still staged after the flush, for
+  # example under .hfignore; reloading does not clear it, so it is not a conflict).
+  expected_hash?: str
+  # Checked write only: allow 0 bytes over a non-empty file (else empty_overwrite:).
+  allow_empty?:   bool
+}
+
+WriteResult = {
+  path:   str
+  size:   u64 # decoded bytes
+  commit: str
+  # The new hash of the path, as the next repo_list_files returns it, read
+  # under the same lock as the commit. Chain the next checked write from it.
+  hash?:  str
+}
+
+RepoPathOpInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  path:      str # rel: repo root
+}
+
+RepoDeleteDirInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  path:      str # rel: repo root
+  # true: the folder is deleted only if nothing is under it (its own marker
+  # excepted), else refused with not_empty: and kept. Absent or false: the
+  # whole tree goes.
+  if_empty?: bool
+}
+
+PathCommitResult = {
+  path:   str
+  commit: str
+}
+
+RepoPathPairOpInput = {
+  repo_name:   str # repository name (required)
+  branch:      str
+  source:      str
+  destination: str
+  # true: refused (path_exists:) when the destination is a file or a directory.
+  if_absent?:  bool
+}
+
+SourceDestCommitResult = {
+  source:      str
+  destination: str
+  commit:      str
+}
+
+FindFilesInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  pattern:   str # glob
+  max_depth: u32 # 0=∞
+  directory: str # ""=root
+}
+
+FoundFile = {
+  path:      str
+  hash:      str
+  size:      u64 # bytes
+  file_type: str # debug tag, e.g. "Regular"
+}
+
+FindFilesResult = {
+  pattern: str
+  count:   u64
+  files:   [FoundFile]
+}
+
+StatFileInput = {
+  repo_name: str # repository name (required)
+  path:      str # rel: repo root
+}
+
+StatResult = {
+  path:      str
+  exists:    bool
+  hash:      str  # "" if !exists
+  size:      u64  # bytes; 0 if !exists
+  file_type: str  # "" if !exists
+  modified?: u64  # unix s from core's file time; absent if !exists or an older server
+}
+
+CommitInput = {
+  repo_name: str        # repository name (required)
+  message:   str
+  author?:   str # deprecated, ignored: the author is the verified caller
+  branch:    str        # ""="trunk"
+  files:     {str: str} # path → UTF-8 text
+}
+
+CommitResult = {
+  hash:          str
+  files_changed: u32
+}

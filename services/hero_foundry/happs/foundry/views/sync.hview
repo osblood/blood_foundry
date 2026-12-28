@@ -1,0 +1,174 @@
+# Sync and sharing: who this repository stays in step with, as the web Foundry's Sync tab.
+# Syncing runs by itself, after every change and every minute. One row per Hero or person:
+# your own other Heroes, people it is shared with (waiting until they say yes), the owner of
+# a copy shared with you, Heroes set by hand, and Heroes the repository names itself
+# (.foundry/replication.toml); each with how its last sync went. Below: the people it is
+# shared with and what they may do, and web sync. This screen only shows: sharing and
+# syncing with a Hero are started and stopped in Files, where your contacts are.
+view sync "Sync and sharing"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use hero_foundry.server
+use hero_foundry.repo
+use hero_foundry.websync
+
+state repo: string = "" route
+# The web sync dialog: what is offered, to whom, and whether they may change it.
+state w_open: bool = false
+state w_anyone: bool = false
+state w_write: bool = false
+state w_readers: string = ""
+state w_writers: string = ""
+state w_in: string = ""
+state w_out: string = ""
+state w_branches: string = ""
+
+query repos = hero_foundry.server.server_list_repositories()
+query peers = hero_foundry.repo.repo_get_sync_peers(repo_name=repo)
+    when repo != ""
+query shares = hero_foundry.repo.repo_share_list(repo_name=repo)
+    when repo != ""
+query targets = hero_foundry.repo.repo_get_replication_targets(repo_name=repo)
+    when repo != ""
+query health = hero_foundry.repo.repo_get_sync_health(repo_name=repo)
+    when repo != ""
+    refresh every 30s
+query web = hero_foundry.websync.websync_config_get(repo_name=repo)
+    when repo != ""
+
+# A person known only by a key is "Unnamed person", the one wording every
+# app uses, never the key or a short key; a name is shown as it is.
+fn person(k: string) -> string = k.trim() == "" or k.trim().matches("^[0-9A-Fa-f]{32,}(@[0-9A-Fa-f]{32,})?$") ? "Unnamed person" : k
+fn short(k: string) -> string = k.size() > 8 ? k.substring(0, 8) : k
+let me = repos.?value.orValue([]).filter(r, r.name == repo)
+let is_system = me.exists(r, r.?is_system.orValue(false) || r.?is_default.orValue(false))
+let shared_to_me = me.exists(r, r.shared_from != "")
+let grants = shares.?value.orValue([]).filter(g, g.revoked_at == "")
+let grant_fps = grants.map(g, g.heroes.map(h, h.foundry_fingerprint.lowerAscii())).flatten()
+let from_file = string(targets.?value.?source.orValue("none")) == "repo-file"
+let hs = health.?value.?peers.orValue([]).map(p, {fp=p.fingerprint.lowerAscii(), st=string(p.last_attempt_state), at=p.last_attempt_at, detail=p.last_attempt_detail})
+let peer_rows = peers.?value.?peers.orValue([]).filter(p, !(p.fingerprint.lowerAscii() in grant_fps)).map(p, {key=p.fingerprint, who=(p.name == "hero" ? "Your Hero " + short(p.mycelium_pubkey) : p.name.startsWith("hero:") ? "Your Hero " + p.name.substring(5) : p.name.startsWith("share:") ? "The owner, Hero " + short(p.mycelium_pubkey) : p.name != "" ? p.name : "Hero " + short(p.mycelium_pubkey)), kind=(p.name == "hero" || p.name.startsWith("hero:") ? "Your Hero" : p.name.startsWith("share:") ? "Shared with you" : "Set by hand"), fps=[p.fingerprint.lowerAscii()], waiting=false})
+let grant_rows = grants.map(g, {key=g.person, who=person(g.person), kind="Shared with them", fps=g.heroes.map(h, h.foundry_fingerprint.lowerAscii()), waiting=(size(g.heroes) == 0)})
+let target_rows = targets.?value.?targets.orValue([]).filter(t, from_file).map(t, {key=t.foundry_fingerprint, who=t.name, kind="Named by the repository", fps=[t.foundry_fingerprint.lowerAscii()], waiting=false})
+let rows = peer_rows + grant_rows + target_rows
+# The best last sync of a row's Heroes: a person in step on one of their Heroes is in step.
+fn best(sts: [string]) -> string = "validated" in sts ? "validated" : "stale-head" in sts ? "stale-head" : "incomplete" in sts ? "incomplete" : sts.first().orValue("")
+fn state_word(waiting: bool, st: string) -> string = waiting ? "Waiting for them to say yes" : st == "validated" || st == "stale-head" ? "In step" : st == "unreachable" || st == "transport-off" ? "Can't reach it" : st == "refused" ? "Refused by the other side" : st == "" || st == "unobserved" ? "Not synced yet" : "Last sync did not finish"
+fn when_word(at: string) -> string = at == "" ? "" : at.substring(0, 16).replace("T", " ")
+
+# One entry per line.
+fn lines(s: string) -> [string] = s.split("\n").map(l, l.trim()).filter(l, l != "")
+fn key_ok(k: string) -> bool = k.matches("^[0-9a-fA-F]{64}$")
+let w_bad = (lines(w_readers) + lines(w_writers)).filter(k, !key_ok(k))
+let w_nobody = !w_anyone && size(lines(w_readers)) == 0 && size(lines(w_writers)) == 0 && web.?value.?read_persons.orValue([]) == [] && web.?value.?write_persons.orValue([]) == []
+
+# The people already allowed, and the limits, stay as they are.
+action save_web = call hero_foundry.websync.websync_config_set(cfg={repo_name=repo, enabled=true, mode=(w_write ? "read_write" : "read_only"), allowed_branches=lines(w_branches), includes=lines(w_in), excludes=lines(w_out), require_commit=web.?value.?require_commit.orValue(true), allow_delete=web.?value.?allow_delete.orValue(false), public_read=w_anyone, read_pubkeys=lines(w_readers), read_persons=web.?value.?read_persons.orValue([]), write_pubkeys=lines(w_writers), write_persons=web.?value.?write_persons.orValue([]), max_file_bytes=web.?value.?max_file_bytes.orValue(0), max_session_bytes=web.?value.?max_session_bytes.orValue(0)})
+    on ok
+        set w_open = false
+        toast success ("Web sync is on for " + repo)
+        reload web
+    on err: toast danger ("Could not save the web sync: " + err.message)
+
+action stop_web = call hero_foundry.websync.websync_config_delete(repo_name=repo)
+    confirm {title="Turn web sync off for “" + repo + "”?", effect="Nobody can list or fetch files of this repository by web sync any more, and the settings for it are forgotten. Files already fetched stay where they are.", verb="Turn off"}
+    on ok
+        toast success ("Web sync is off for " + repo)
+        reload web
+    on err: toast danger ("Could not turn web sync off: " + err.message)
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
+    RepoHead repo=repo tab="sync"
+    Card "Syncs with"
+        Note "Your changes reach each of them, and theirs reach you. It happens by itself: after every change, and every minute."
+        if is_system
+            Alert "This repository holds a service's own data on this Hero. It is not offered for syncing with people." tone=neutral
+        elif shared_to_me
+            Alert "This is your copy of a repository someone shared with you. It stays in step with theirs; only they decide who else gets it." tone=info
+        if from_file
+            Alert "The repository names Heroes of its own (.foundry/replication.toml). They decide here, in place of the ones set on this Hero by hand." tone=info
+        LoadError of=peers title="Could not read who this repository syncs with" method="hero_foundry.repo.repo_get_sync_peers" retry=true
+            on retry: reload peers
+        if repo != "" && (peers.?value.hasValue() || !has(peers.error))
+            Table rows as r key=r.key search=false page_size=50
+                Col "Who" by=r.who
+                    Text r.who weight=medium
+                Col "How" width="190px" filter=true by=r.kind
+                    Pill r.kind
+                Col "Last sync" width="240px" by=state_word(r.waiting, best(hs.filter(h, h.fp in r.fps).map(h, h.st)))
+                    Pill state_word(r.waiting, best(hs.filter(h, h.fp in r.fps).map(h, h.st))) tone=(r.waiting ? "warning" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["validated", "stale-head"] ? "success" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["unreachable", "transport-off", "refused"] ? "danger" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["", "unobserved"] ? "neutral" : "warning")
+                Col "Last tried" width="150px" align=right by=hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")
+                    Text when_word(hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")) tone=mut size=12
+                empty
+                    EmptyState "Not syncing with anyone yet" icon="refresh" loading=peers.loading sub=(is_system ? "" : "Share it from Files to sync it with one of your other Heroes, or with someone else.")
+        if !is_system && !shared_to_me
+            Row gap=2 align=center
+                Note "To sync it with one of your Heroes, or share it with someone, open the folder in Files and choose Share."
+                Button "Open Files" icon="files" size=sm
+                    on click: launch "hero.files"
+    Card "Shared with"
+        LoadError of=shares title="Could not read who it is shared with" method="hero_foundry.repo.repo_share_list" retry=true
+            on retry: reload shares
+        if repo != "" && (shares.?value.hasValue() || !has(shares.error))
+            Table shares.?value.orValue([]) as g key=(g.person + g.granted_at) search=false page_size=50
+                Col "Person" by=g.person
+                    Text person(g.person)
+                Col "May" width="110px" filter=true by=(g.can_edit ? "Change" : "View")
+                    Pill (g.can_edit ? "Can edit" : "Can view") tone=(g.can_edit ? "info" : "neutral")
+                Col "State" width="200px" filter=true by=(g.revoked_at != "" ? "Stopped" : size(g.heroes) == 0 ? "Waiting" : "In")
+                    Text (g.revoked_at != "" ? "Stopped " + when_word(g.revoked_at) : size(g.heroes) == 0 ? "Waiting for them to say yes" : "Joined with " + string(size(g.heroes)) + (size(g.heroes) == 1 ? " Hero" : " Heroes")) tone=mut
+                Col "Since" width="150px" align=right by=g.granted_at
+                    Text when_word(g.granted_at) tone=mut size=12
+                empty
+                    EmptyState "Not shared with anyone" icon="contacts" loading=shares.loading
+    Card "Web sync"
+        slot actions
+            if !is_system && web.?value.hasValue()
+                if web.?value.?enabled.orValue(false)
+                    Button "Turn off" size=sm tone=danger disabled=stop_web.running
+                        on click: stop_web()
+                Button (web.?value.?enabled.orValue(false) ? "Change" : "Turn on") size=sm tone=(web.?value.?enabled.orValue(false) ? "neutral" : "primary")
+                    on click
+                        set w_anyone = web.?value.?public_read.orValue(false)
+                        set w_write = string(web.?value.?mode.orValue("read_only")) == "read_write"
+                        set w_readers = web.?value.?read_pubkeys.orValue([]).join("\n")
+                        set w_writers = web.?value.?write_pubkeys.orValue([]).join("\n")
+                        set w_in = web.?value.?includes.orValue([]).join("\n")
+                        set w_out = web.?value.?excludes.orValue([]).join("\n")
+                        set w_branches = web.?value.?allowed_branches.orValue([]).join("\n")
+                        set w_open = true
+        match web
+            loading
+                Skeleton rows=3
+            err e
+                LoadError error=e title="Could not read the web sync" method="hero_foundry.websync.websync_config_get" retry=true
+                    on retry: reload web
+            ok w
+                if !w.enabled
+                    Note "Web sync is off: no part of this repository is offered for file-by-file sync."
+                else
+                    KeyValue [["Mode", string(w.mode) == "read_write" ? "Read and write" : "Read only"], ["Branches", size(w.allowed_branches) == 0 ? "The default branch" : w.allowed_branches.join(", ")], ["Included", size(w.includes) == 0 ? "Everything" : w.includes.join("  ")], ["Left out", size(w.excludes) == 0 ? "Nothing" : w.excludes.join("  ")], ["Anyone may read", w.public_read ? "Yes" : "No"], ["Who may read", string(size(w.read_persons) + size(w.read_pubkeys))], ["Who may write", string(size(w.write_persons) + size(w.write_pubkeys))]]
+    Modal "Web sync" open=w_open width=560
+        on close: set w_open = false
+        Switch "Anyone who knows this Hero may read it" value<=>w_anyone
+        Field "Heroes that may read" hint="Network keys, one per line. Not needed when anyone may read." error=(size(w_bad) > 0 ? "Not a network key (64 characters 0-9 a-f): " + short(w_bad.first().orValue("")) : "")
+            TextArea value<=>w_readers rows=3 mono=true
+        Switch "Some Heroes may also change it" value<=>w_write
+        if w_write
+            Field "Heroes that may change it" hint="Network keys, one per line. Each change becomes a commit here."
+                TextArea value<=>w_writers rows=3 mono=true
+        Field "Branches (optional)" hint="One per line; * for all. Empty: the default branch."
+            TextArea value<=>w_branches rows=2 mono=true
+        Field "Only these files (optional)" hint="Patterns (PCRE), one per line. Empty: every file."
+            TextArea value<=>w_in rows=2 mono=true placeholder="^docs/"
+        Field "Never these files (optional)" hint="Patterns (PCRE), one per line. These always win."
+            TextArea value<=>w_out rows=2 mono=true
+        if w_nobody
+            Alert "Nobody may read it yet: add a Hero, or let anyone read." tone=warning
+        slot actions
+            Button "Cancel"
+                on click: set w_open = false
+            Button "Save" tone=primary disabled=(size(w_bad) > 0 || save_web.running)
+                on click: save_web()

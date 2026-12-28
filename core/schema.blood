@@ -1,0 +1,193 @@
+/// The tables of `db.foundry`. They are those of a Fossil repository, with a few of Foundry's own
+/// (`mlink_incomplete`, `sigxref`). Many stay empty here: other readers of the file expect them.
+///
+///     blob      every artifact: its hash (`uuid`), its length, its packed content
+///     delta     the blobs that are told as a delta of another blob
+///     event     one row for each commit (`ci`) and each tag that was put (`g`)
+///     plink     parent and child commits
+///     tagxref   which tag (`branch`, `sym-<name>`, `closed`) is on which commit
+///     mlink     which files a commit has, all of them
+///
+/// Only `blob` and `delta` hold the truth: `Repo.rebuild` makes the rest again.
+namespace foundry
+
+priv const SCHEMA: str = r#"
+    CREATE TABLE blob(
+        rid INTEGER PRIMARY KEY,
+        rcvid INTEGER,
+        size INTEGER,
+        uuid TEXT UNIQUE NOT NULL,
+        content BLOB,
+        CHECK( length(uuid)>=40 AND rid>0 )
+    );
+    CREATE TABLE delta(
+        rid INTEGER PRIMARY KEY,
+        srcid INTEGER NOT NULL REFERENCES blob
+    );
+    CREATE TABLE config(
+        name TEXT PRIMARY KEY NOT NULL,
+        value CLOB,
+        mtime DATE
+    );
+    CREATE TABLE event(
+        type TEXT,
+        mtime DATETIME,
+        objid INTEGER PRIMARY KEY,
+        tagid INTEGER,
+        uid INTEGER,
+        bgcolor TEXT,
+        euser TEXT,
+        user TEXT,
+        ecomment TEXT,
+        comment TEXT,
+        brief TEXT,
+        omtime DATETIME
+    );
+    CREATE INDEX event_i1 ON event(mtime);
+    CREATE TABLE tag(
+        tagid INTEGER PRIMARY KEY,
+        tagname TEXT UNIQUE
+    );
+    CREATE TABLE tagxref(
+        tagid INTEGER REFERENCES tag,
+        tagtype INTEGER,
+        srcid INTEGER REFERENCES blob,
+        origid INTEGER REFERENCES blob,
+        value TEXT,
+        mtime TIMESTAMP,
+        rid INTEGER REFERENCES blob,
+        UNIQUE(rid, tagid)
+    );
+    CREATE INDEX tagxref_i1 ON tagxref(tagid, mtime);
+    CREATE INDEX tagxref_branch ON tagxref(tagid, value, rid);
+    CREATE TABLE plink(
+        pid INTEGER REFERENCES blob,
+        cid INTEGER REFERENCES blob,
+        isprim BOOLEAN,
+        mtime DATETIME,
+        baseid INTEGER REFERENCES blob,
+        UNIQUE(pid, cid)
+    );
+    CREATE INDEX plink_i2 ON plink(cid,pid);
+    CREATE TABLE filename(
+        fnid INTEGER PRIMARY KEY,
+        name TEXT UNIQUE
+    );
+    CREATE TABLE mlink(
+        mid INTEGER,
+        fid INTEGER,
+        pmid INTEGER,
+        pid INTEGER,
+        fnid INTEGER REFERENCES filename,
+        pfnid INTEGER,
+        mperm INTEGER,
+        isaux BOOLEAN DEFAULT 0
+    );
+    CREATE TABLE mlink_incomplete(
+        mid INTEGER PRIMARY KEY
+    );
+    CREATE INDEX mlink_i1 ON mlink(mid);
+    CREATE INDEX mlink_i2 ON mlink(fnid);
+    CREATE INDEX mlink_i3 ON mlink(fid);
+    CREATE INDEX mlink_i4 ON mlink(pid);
+    CREATE INDEX blob_uuid ON blob(uuid);
+    CREATE TABLE rcvfrom(
+        rcvid INTEGER PRIMARY KEY,
+        uid INTEGER,
+        mtime DATETIME,
+        nonce TEXT UNIQUE,
+        ipaddr TEXT
+    );
+    CREATE TABLE user(
+        uid INTEGER PRIMARY KEY,
+        login TEXT UNIQUE,
+        pw TEXT,
+        cap TEXT,
+        cookie TEXT,
+        ipaddr TEXT,
+        cexpire DATETIME,
+        info TEXT,
+        mtime DATE,
+        photo BLOB
+    );
+    CREATE TABLE leaf(
+        rid INTEGER PRIMARY KEY
+    );
+    CREATE TABLE phantom(
+        rid INTEGER PRIMARY KEY
+    );
+    CREATE TABLE orphan(
+        rid INTEGER PRIMARY KEY,
+        baseline INTEGER
+    );
+    CREATE TABLE unclustered(
+        rid INTEGER PRIMARY KEY
+    );
+    CREATE TABLE unsent(
+        rid INTEGER PRIMARY KEY
+    );
+    CREATE TABLE private(
+        rid INTEGER PRIMARY KEY
+    );
+    CREATE TABLE shun(
+        uuid UNIQUE,
+        mtime DATE,
+        scom TEXT
+    );
+    CREATE TABLE reportfmt(
+        rn INTEGER PRIMARY KEY,
+        owner TEXT,
+        title TEXT UNIQUE,
+        mtime DATE,
+        cols TEXT,
+        sqlcode TEXT
+    );
+    CREATE TABLE concealed(
+        hash TEXT PRIMARY KEY,
+        content TEXT
+    );
+    CREATE TABLE cherrypick(
+        parentid INT,
+        childid INT,
+        isExclude BOOLEAN DEFAULT false,
+        PRIMARY KEY(parentid, childid)
+    ) WITHOUT ROWID;
+    CREATE TABLE backlink(
+        target TEXT,
+        srctype INT,
+        srcid INT,
+        mtime TIMESTAMP,
+        UNIQUE(target, srctype, srcid)
+    );
+    CREATE TABLE attachment(
+        attachid INTEGER PRIMARY KEY,
+        isLatest BOOLEAN DEFAULT 0,
+        mtime TIMESTAMP,
+        src TEXT,
+        target TEXT,
+        filename TEXT,
+        comment TEXT,
+        user TEXT
+    );
+    CREATE TABLE ticket(tkt_id INTEGER PRIMARY KEY, tkt_uuid TEXT UNIQUE, tkt_mtime DATE, tkt_ctime DATE);
+    CREATE TABLE ticketchng(tkt_id INTEGER PRIMARY KEY, tkt_rid INT, tkt_mtime DATE, tkt_user TEXT);
+    CREATE TABLE sigxref(
+        rid INTEGER PRIMARY KEY,
+        target_uuid TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        purpose TEXT NOT NULL
+    );
+    CREATE INDEX sigxref_target ON sigxref(target_uuid);
+"#
+
+/// Tables and indexes that a file made by an older writer can miss.
+priv const ADDED: str = r#"
+    CREATE INDEX IF NOT EXISTS tagxref_branch ON tagxref(tagid, value, rid);
+    CREATE TABLE IF NOT EXISTS sigxref(
+        rid INTEGER PRIMARY KEY,
+        target_uuid TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        purpose TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sigxref_target ON sigxref(target_uuid);
+"#

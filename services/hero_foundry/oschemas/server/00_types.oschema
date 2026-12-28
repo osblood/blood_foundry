@@ -1,0 +1,118 @@
+# hero_foundry.server — in-memory repository fleet, storage, sync/signing identity types
+
+RepositoryInfo = {
+  name:               str
+  path:               str  # db.foundry path
+  read_write:         bool
+  last_accessed_secs: u64  # s
+  shared_from:        str  # owner's foundry fingerprint when joined; ""=my own repo
+  shared_by:          str  # label of who shared it, as the join gave it; ""=unknown or own
+  last_change_unix?:  u64  # unix s of the trunk head; 0=no commit yet; absent from an older server
+  is_default?:        bool # this node's default repo (default); the navigator hides it from My files; absent=false
+  is_system?:         bool # made by a service on this node (hero_planner, hero_communicator), not by a person; the navigator hides it from My files; absent=false
+}
+
+# A RepoShareInvite as the communicator carries it, plus the sharer's label. An
+# old caller sends the invite fields alone: shared_by is then absent.
+JoinInvite = {
+  repo_name:                 str
+  project_code:              str
+  owner_foundry_fingerprint: str # 64-hex
+  owner_router_key:          str # 64-hex
+  to_person:                 str # master fingerprint, uppercase hex
+  description:               str # ""=none
+  shared_by?:                str # display label of who shared it; own=true: the owner Hero's name
+  own?:                      bool # true = the owner is another Hero of the same person (repo_sync_with_hero): a two-way copy, not a share
+}
+
+RegisterRepositoryInput = {
+  path:       str  # db.foundry path
+  name:       str  # ""=derive from path
+  read_write: bool
+}
+
+RepoRegistration = {
+  name:       str
+  path:       str  # db.foundry path
+  read_write: bool
+}
+
+RepoOpenRegistration = {
+  path:               str
+  name:               str
+  read_write:         bool # always true
+  last_accessed_secs: u64  # always 0
+}
+
+CreateRepositoryInput = {
+  name:        str # normalized; non-empty after normalization
+  description: str # ""=none
+}
+
+RepoCreateResult = {
+  name:        str
+  path:        str  # db.foundry path
+  description: str
+  read_write:  bool # always true
+  pulling?:    bool # server_join_repository only: true = joined, the first pull still runs in the background
+}
+
+DiscoverResult = {
+  repositories:     [RepositoryInfo]
+  newly_registered: u32
+}
+
+PingResult = {
+  ok:      bool # always true on response
+  service: str  # e.g. "hero_foundry_server"
+  version: str
+  build_sha?: str # the server's own build stamp (full sha); absent from an older server
+}
+
+StorageStats = {
+  storage_bytes:   u64 # bytes under foundry dir
+  storage_mb:      u64 # whole MB
+  fossils_on_disk: u32 # subdirs with db.foundry
+  foundry_dir:     str # ""=unconfigured
+  capacity_bytes:  u64 # total bytes of the disk holding foundry_dir; 0=unknown
+  missing_repositories?: [str] # db.foundry paths the block store still lists but are gone from disk; while any, no unused block is freed; absent from an older server
+}
+
+SyncIdentityInfo = {
+  fingerprint:     str  # ""=none configured
+  configured:      bool # false if no foundry dir
+  mycelium_pubkey: str  # X25519; "" until router overlay reachable
+}
+
+SigningIdentityInfo = {
+  profile:   str  # hero_router signing profile
+  reachable: bool # hero_router signing domain
+  detail:    str  # ""=reachable; else error
+}
+
+# A registered remote Hero Foundry peer (node-local registry).
+RemoteFoundry = {
+  name:                 str   # unique local name ([a-z0-9_-])
+  mycelium_pubkey:      str   # 64-hex lowercase X25519 router/overlay pubkey
+  foundry_fingerprint?: str   # optional 64-hex lowercase SHA3-256 sync fingerprint
+  description?:         str   # optional free text
+  router_registered?:   bool  # true when ensured on local hero_router remoting domain
+  router_warning?:      str   # non-fatal warning if local hero_router peer registration failed
+}
+
+SetRemoteFoundryInput = {
+  name:                 str   # unique local name ([a-z0-9_-])
+  mycelium_pubkey:      str   # 64-hex router/overlay pubkey
+  foundry_fingerprint?: str   # optional 64-hex sync fingerprint (""=clear/auto)
+  description?:         str   # optional free text
+}
+
+RemoteFoundryProbeResult = {
+  name:                str
+  mycelium_pubkey:     str
+  reachable:           bool
+  service:             str    # e.g. "hero_foundry_server"; "" if unreachable
+  version:             str    # remote version; "" if unreachable
+  foundry_fingerprint: str    # fetched 64-hex fingerprint; "" if unavailable
+  error:               str    # "" when reachable
+}

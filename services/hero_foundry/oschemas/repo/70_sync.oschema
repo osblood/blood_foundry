@@ -1,0 +1,89 @@
+# hero_foundry.repo — sync, allow-lists, outbound peers, locks, replication targets
+
+RepoSyncInput = {
+  repo_name:        str # repository name (required)
+  url:              str
+  peer_fingerprint: str # SHA3-256
+  username:         str # ""=anon
+  password:         str # ""=anon
+}
+
+SyncResult = {
+  repo_name:          str
+  operation:          SyncOperation
+  artifacts_sent:     u64
+  artifacts_received: u64
+  blobs_sent:         u64
+  blobs_received:     u64
+  protocol:           str
+  outcome:            SyncOutcome
+}
+
+# configured=false: open; configured=true + allow=[]: admits nobody
+SyncKeysInfo = {
+  repo_name:  str
+  configured: bool
+  allow:      [str]  # admitted peer fingerprints
+  write?:     [str]  # ?=all admitted write; []=all read-only
+}
+
+# Full replacement; allow=[] admits nobody.
+SetSyncKeysInput = {
+  repo_name: str    # repository name (required)
+  allow:     [str]
+  write?:    [str]  # ?=all admitted write; []=all read-only
+}
+
+# Node-local outbound routing target (never replicated; never grants inbound access).
+SyncPeer = {
+  fingerprint:     str       # 64-hex SHA3-256
+  mycelium_pubkey: str       # 64-hex X25519
+  name:            str       # ""=none
+  mode?:           SyncMode  # ?=both on input; always set on output
+}
+
+SyncPeersInfo = {
+  repo_name: str
+  peers:     [SyncPeer]
+}
+
+# Full replacement.
+SetSyncPeersInput = {
+  repo_name: str        # repository name (required)
+  peers:     [SyncPeer]
+}
+
+RepoWriteLock = {
+  path:             str  # rel: repo root (DAV)
+  holder:           str
+  acquired_at:      str  # RFC 3339
+  expires_at:       str  # RFC 3339
+  peer_fingerprint: str  # ""=local lock
+  collision:        bool # local/remote overlap in announce window
+}
+
+RepoWriteLocks = {
+  repo_name:                     str
+  announcement_interval_seconds: u64             # s
+  locks:                         [RepoWriteLock]
+}
+
+# .foundry/replication.toml entry
+ReplicationTarget = {
+  name:                str      # unique in file
+  foundry_fingerprint: str      # 64-hex lowercase SHA3-256
+  mycelium_pubkey:     str      # 64-hex lowercase X25519
+  mode:                SyncMode
+}
+
+ReplicationTargetsInfo = {
+  repo_name: str
+  source:    ReplicationSource
+  targets:   [ReplicationTarget] # [] unless source="repo-file"
+}
+
+# Full replacement of .foundry/replication.toml on trunk (admin).
+SetReplicationTargetsInput = {
+  repo_name: str                 # repository name (required)
+  targets:   [ReplicationTarget]
+}

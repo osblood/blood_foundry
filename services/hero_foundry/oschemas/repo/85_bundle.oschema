@@ -1,0 +1,28 @@
+# hero_foundry.repo — a whole repository in one file (backup, or a Hero that cannot be reached)
+
+ExportResult = {
+  file:           str # standard base64 of the zstd file; at most 45 MiB before encoding
+  size:           u64 # bytes, before encoding
+  sha256:         str # lower-case hex SHA-256 of the file
+  repo_name:      str
+  project_code:   str
+  objects:        u64 # commits, files, signatures and tag artifacts
+  blocks:         u64 # large-file blocks
+  missing_blocks: u64 # blocks of older versions this Hero never received
+  unpacked_size:  u64 # bytes
+}
+
+ImportInput = {
+  file:       str  # standard base64 of a file made by repo_export
+  repo_name?: str  # ?=the name in the file; required to merge when not admin of this Hero
+  merge?:     bool # ?=false; true adds to an existing repository of the same project
+}
+
+ImportResult = {
+  repo_name:      str
+  project_code:   str
+  created:        bool # false = merged into an existing repository
+  objects:        u64  # added
+  blocks:         u64  # added
+  missing_blocks: u64  # blocks of older versions the file does not hold
+}

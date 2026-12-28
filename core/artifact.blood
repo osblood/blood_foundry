@@ -1,0 +1,156 @@
+/// Artifacts: the content that everything else points at by its hash.
+namespace foundry
+
+/// The row of the artifact with this hash, or with the only hash that starts so.
+priv fn rid_of(mut r: Repo, hash: str) -> i64 needs { std.sys.Fs } fails { Error } {
+    if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(rid) { return rid }
+    let start = std.text.lower(hash)
+    if !is_hex(start) { fail .NotFound("artifact $hash") }
+    // `g` comes after every hex digit, so this is the range of hashes with this start.
+    let set = rows(mut r, "SELECT rid FROM blob WHERE uuid >= ?1 AND uuid < ?2 LIMIT 2", [txt(start), txt("${start}g")])?
+    if set.len() == 0 { fail .NotFound("artifact $hash") }
+    if set.len() > 1 { fail .Ambiguous(hash.clone()) }
+    int_at(set, 0, 0)?
+}
+
+priv fn hash_of(mut r: Repo, rid: i64) -> str needs { std.sys.Fs } fails { Error } {
+    let .Some(h) = word(mut r, "SELECT uuid FROM blob WHERE rid = ?1", [num(rid)])? else { fail .NotFound("artifact row $rid") }
+    h
+}
+
+/// The whole hash of the artifact whose hash starts with `start`.
+pub fn Repo.full_hash(mut r: Repo, start: str) -> str needs { std.sys.Fs } fails { Error } {
+    let rid = rid_of(mut r, start)?
+    hash_of(mut r, rid)?
+}
+
+pub fn Repo.has(mut r: Repo, hash: str) -> bool needs { std.sys.Fs } fails { Error } {
+    number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(_)
+}
+
+/// The content of an artifact, whether it lies whole or as a delta of another.
+pub fn Repo.artifact(mut r: Repo, hash: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let rid = rid_of(mut r, hash)?
+    content_of(mut r, rid)?
+}
+
+priv fn content_of(mut r: Repo, rid: i64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let deltas: Vec<Vec<u8>> = []
+    let seen: Set<i64> = Set.new()
+    let at = rid
+    let whole: Vec<u8> = []
+    while true {
+        if !seen.insert(at) { fail .Damaged("a delta that is made of itself: row $rid") }
+        let set = rows(mut r, "SELECT content FROM blob WHERE rid = ?1", [num(at)])?
+        if set.len() == 0 { fail .NotFound("artifact row $at") }
+        let content = unpack(bytes_at(set, 0, 0))?
+        match number(mut r, "SELECT srcid FROM delta WHERE rid = ?1", [num(at)])? {
+            .Some(source) => {
+                deltas.push(move content)
+                at = source
+            }
+            .None => {
+                whole = move content
+                break
+            }
+        }
+    }
+    for k in 0..deltas.len() { whole = apply_delta(whole, deltas[deltas.len() - 1 - k])? }
+    whole
+}
+
+/// Keeps `data`, and gives its row. What is there already stays as it is.
+priv fn put_artifact(mut r: Repo, data: [u8], hash: str, fast: bool) -> i64 needs { std.sys.Fs } fails { Error } {
+    if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(rid) { return rid }
+    let packed = if fast { pack_fast(data) } else { pack(data) }
+    let _ = run(mut r, "INSERT INTO blob(uuid, size, content) VALUES (?1, ?2, ?3)", [txt(hash), num(data.len.to_i64()), bsqlite.OwnedVal.Blob(move packed)])?
+    r.db.last_insert_rowid()
+}
+
+/// An artifact as it goes to another copy of the repository.
+@derive(Eq, Show)
+pub struct Packed { pub hash: str, pub data: Vec<u8> }
+
+/// The hashes of every artifact, in the order they came.
+pub fn Repo.artifacts(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT uuid FROM blob ORDER BY rid", [])?
+    let out: Vec<str> = []
+    for i in 0..set.len() { out.push(text_at(set, i, 0)?) }
+    out
+}
+
+/// An artifact to give away: always whole, so the taker needs no other one first.
+pub fn Repo.give(mut r: Repo, hash: str) -> Packed needs { std.sys.Fs } fails { Error } {
+    let full = r.full_hash(hash)?
+    let content = r.artifact(full)?
+    Packed { data: pack(content), hash: move full }
+}
+
+/// Takes artifacts of another copy, and makes their commits visible. All of them or none: one
+/// whose content is not what its hash says refuses the lot. Gives how many were new.
+pub fn Repo.take(mut r: Repo, items: Vec<Packed>) -> u64 needs { std.sys.Fs } fails { Error } {
+    atomic(mut r) { mut r =>
+        let fresh: u64 = 0
+        for item in items {
+            if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(item.hash)])? is .Some(_) { continue }
+            let content = unpack(item.data)?
+            if sha3_hex(content) != item.hash { fail .Damaged("content that is not ${item.hash}") }
+            let _ = put_artifact(mut r, content, item.hash, false)?
+            fresh += 1
+        }
+        let _ = rebuild_in(mut r)?
+        fresh
+    }?
+}
+
+/// The artifacts whose content is not what their hash says, or cannot be read.
+pub fn Repo.verify(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let bad: Vec<str> = []
+    for hash in r.artifacts()? {
+        let holds = match (try r.artifact(hash)) {
+            // A hash of 40 digits is one of Fossil's older ones, SHA1.
+            .Ok(content) => (if hash.len() == 40 { std.enc.hex_str(std.crypto.sha1(content)) } else { sha3_hex(content) }) == hash,
+            .Err(.Db(e)) => fail .Db(e),
+            .Err(_) => false,
+        }
+        if !holds { bad.push(hash.clone()) }
+    }
+    bad
+}
+
+/// Keeps a signature of an artifact that is here, and gives the signature's own hash.
+pub fn Repo.add_signature(mut r: Repo, s: Signature) -> str needs { std.sys.Fs } fails { Error } {
+    let text = s.text()
+    let checked = Signature.parse(text)?
+    if !r.has(checked.target)? { fail .NotFound("artifact ${checked.target}") }
+    let hash = sha3_hex(text)
+    atomic(mut r) { mut r =>
+        let rid = put_artifact(mut r, text, hash, false)?
+        index_signature(mut r, rid, checked)?
+    }?
+    hash
+}
+
+priv fn index_signature(mut r: Repo, rid: i64, s: Signature) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut r, "INSERT OR REPLACE INTO sigxref(rid, target_uuid, fingerprint, purpose) VALUES (?1, ?2, ?3, ?4)", [num(rid), txt(s.target), txt(s.fingerprint), txt(s.purpose)])?
+}
+
+/// The signatures of an artifact. Whether a key may sign is for the caller to decide.
+pub fn Repo.signatures(mut r: Repo, target: str) -> Vec<Signature> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<Signature> = []
+    if !has_table(mut r, "sigxref")? { return out }
+    let set = rows(mut r, "SELECT rid FROM sigxref WHERE target_uuid = ?1 ORDER BY rid", [txt(target)])?
+    for i in 0..set.len() {
+        let content = content_of(mut r, int_at(set, i, 0)?)?
+        out.push(Signature.parse(content)?)
+    }
+    out
+}
+
+/// How many commits there are, and how many of them have a signature.
+pub fn Repo.signed_count(mut r: Repo) -> (i64, i64) needs { std.sys.Fs } fails { Error } {
+    let all = number(mut r, "SELECT count(*) FROM event WHERE type = 'ci'", [])? ?? 0
+    if !has_table(mut r, "sigxref")? { return (all, 0) }
+    let signed = number(mut r, "SELECT count(DISTINCT e.objid) FROM event e JOIN blob b ON b.rid = e.objid JOIN sigxref s ON s.target_uuid = b.uuid WHERE e.type = 'ci'", [])? ?? 0
+    (all, signed)
+}

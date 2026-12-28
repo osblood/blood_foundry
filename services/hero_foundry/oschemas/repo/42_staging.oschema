@@ -1,0 +1,77 @@
+# hero_foundry.repo — staged writes: batch now, commit by policy or on flush
+#
+# repo_stage puts writes and deletes into the repository's durable staging
+# area without committing. Staged work is committed when any of these holds:
+# no new staged change for policy.idle_ms, the oldest staged change is
+# policy.max_ms old, policy.max_files paths are staged, policy.max_bytes
+# logical bytes are pending, on clean shutdown, or on repo_flush. Reads of the
+# trunk (repo_read_file, repo_read_file_b64, repo_stat_file, repo_list_files,
+# repo_find_files) see staged content at once; history (repo_list_commits,
+# repo_get_info.trunk_tip) moves only when it is committed. Staging is trunk
+# only. repo_staged_paths lists the staged paths, the total and the trunk tip.
+#
+# A stage that creates names its new paths in `absent`: checked and staged
+# under one lock, so of two callers creating the same path one is staged and
+# the other gets the path back in `present`, with nothing of its batch staged.
+
+StageInput = {
+  repo_name:  str        # repository name (required)
+  branch:     str        # ""="trunk"; any other branch is refused
+  author?:    str        # deprecated, ignored: the author is the verified caller
+  writes:     {str: str} # path → UTF-8 text
+  writes_b64: {str: str} # path → standard base64 of the raw bytes
+  deletes:    [str]      # applied before the writes: a path in both ends written
+  absent:     [str]      # paths that must not exist (staged or committed): when one does, nothing is staged and StageResult.present names it
+}
+
+StageResult = {
+  staged:        u32 # paths this call staged (writes + deletes)
+  pending_files: u32 # staged paths now waiting for a commit
+  pending_bytes: u64   # logical bytes now waiting for a commit
+  present:       [str] # paths of StageInput.absent that exist; when not empty, nothing was staged
+}
+
+FlushInput = {
+  repo_name: str # repository name (required)
+  branch:    str # ""="trunk"; any other branch is refused
+  author?:   str # deprecated, ignored: the author is the verified caller
+  message:   str # ""=generated from the changes
+}
+
+FlushResult = {
+  commit:        str # ""=nothing was staged; the last commit when several authors staged
+  files_changed: u32 # staged paths this flush committed
+}
+
+StagingInfoInput = {
+  repo_name: str # repository name (required)
+  branch:    str # ""="trunk"
+}
+
+StagePolicy = {
+  idle_ms:   u64 # commit after this long without a new staged change; 0=off
+  max_ms:    u64 # commit once the oldest staged change is this old; 0=off
+  max_files: u32 # commit once this many paths are staged; 0=off
+  max_bytes: u64 # commit once this many logical bytes are pending; 0=off
+}
+
+StagingInfo = {
+  pending_files: u32         # staged paths waiting for a commit
+  pending_bytes: u64         # logical bytes waiting for a commit
+  oldest_ms:     u64         # unix ms of the oldest pending change; 0=none
+  newest_ms:     u64         # unix ms of the newest pending change; 0=none
+  policy:        StagePolicy
+}
+
+StagedPath = {
+  path:    str  # logical path (a large file's sidecar is folded into its name)
+  deleted: bool # true=a staged delete; false=a staged write
+}
+
+StagedPaths = {
+  staged_seq: u64          # RepoInfo.staged_seq, read under the same lock as the list
+  paths:      [StagedPath] # sorted by path; []=nothing staged; paths an ignore rule keeps out of commits are left out
+  total:      u64          # how many paths are staged in all; > paths.len() when truncated
+  truncated:  bool         # true=more than 1000 staged; paths holds the first 1000, do a full walk for the rest
+  trunk_tip:  str          # the trunk tip read after the list; a path missing from a later list is in this tip
+}

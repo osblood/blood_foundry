@@ -1,0 +1,226 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_foundry"
+domain  = "server"
+summary = "In-memory repository fleet management for hero_foundry."
+source_hash = "sha256:dd57f2b2ac8ae54bdd4ea133e86cbb3715ea91ff9bb90b07303d74a34934c4a4"
+
+purposes = [
+  "Where does the foundry server keep its data files",
+  "I need the foundry server to recognize a repository I placed on disk",
+  "How do I make the foundry server delete a repository I no longer need",
+  "Connect to another foundry server",
+  "What is the storage usage of the foundry server",
+  "List the remote foundries the foundry server knows about",
+  "Is the foundry server running",
+  "The foundry server does not show a repository I placed on disk",
+  "My foundry server ignores repository files I placed on disk",
+  "Find the sync fingerprint of the foundry server",
+  "Tell the foundry server to set aside a repository so I can reuse its name",
+  "Can the foundry server accept a repository invite",
+  "Show me the folder where the foundry server keeps repositories",
+  "Start using the foundry server from scratch",
+  "Make the foundry server recheck its repository folder for new entries",
+  "Does the foundry server have enough disk space left",
+  "Test if a remote foundry server is reachable",
+  "Register a repository folder with the foundry server",
+  "Verify server version is 1.0.0",
+  "What build is the foundry server running",
+]
+
+[[method]]
+name    = "server_list_repositories"
+summary = "── fleet ──"
+purposes = [
+  "List all my registered foundry repositories",
+  "What repositories are currently in my foundry",
+  "Tell me which repositories are writable in my foundry",
+  "Which repository was most recently updated",
+  "Get the default foundry repository",
+]
+
+[[method]]
+name    = "server_register_repository"
+summary = ""
+purposes = [
+  "Register an existing repository by its path",
+  "Can I add a repository that is already on disk",
+  "I need to register a repository that I copied from another machine",
+  "Make the foundry recognize a data folder that already has commits",
+  "Point the foundry to an existing commit folder to make it visible",
+]
+
+[[method]]
+name    = "server_unregister_repository"
+summary = "Drops from cache"
+purposes = [
+  "Unregister a repository from the foundry cache",
+  "Take a repository out of the foundry cache while preserving its content",
+  "Drop a repository from the foundry's cache because its data is elsewhere",
+  "Remove a data folder from the foundry's active memory without deleting files",
+  "Exclude a data folder from the foundry's active set without erasing it",
+]
+
+[[method]]
+name    = "server_open_repository"
+summary = "Opens read-write"
+purposes = [
+  "Open a repository for read-write access",
+  "Can I open a repository that is currently closed",
+  "The repository is not open for writing",
+  "Activate write access on a data folder that is currently read-only",
+  "Grant write permission to a data store using its location",
+]
+
+[[method]]
+name    = "server_close_repository"
+summary = "Drops from cache"
+purposes = [
+  "Close a repository to free up memory",
+  "Which method closes a repository",
+  "The foundry is using too much memory, I need to close some repositories",
+  "Deactivate a data folder to release memory",
+  "Halt a data store's active status to conserve resources",
+]
+
+[[method]]
+name    = "server_create_repository"
+summary = ""
+purposes = [
+  "Create a new empty repository",
+  "What steps do I follow to create a repository",
+  "Set up a new data store for my notes",
+  "Set up a new repository for storing design files",
+  "Make a new data store named work notes",
+]
+
+[[method]]
+name    = "server_delete_repository"
+summary = "Admin/owner"
+purposes = [
+  "Delete a repository completely including its files",
+  "Is there a way to permanently remove a repository",
+  "The repository delete option is not available for me",
+  "Wipe a data folder and all its contents from disk",
+  "Destroy a data folder called my archive",
+]
+
+[[method]]
+name    = "server_set_repository_aside"
+summary = "Admin"
+purposes = [
+  "Set a repository aside to free its name",
+  "Can I set a repository aside without losing its data",
+  "A repository name is already in use, how do I free it",
+  "Free up a data folder's name by moving it to cold storage",
+  "Archive a data store to release its label for a new folder",
+]
+
+[[method]]
+name    = "server_join_repository"
+summary = "SLOW"
+purposes = [
+  "Accept an invite to a shared repository",
+  "What do I need to do to join a shared repository",
+  "The join repository operation is taking too long",
+  "Accept a shared data folder from another person",
+  "Use an invite to gain access to a data store shared by a friend",
+]
+
+[[method]]
+name    = "server_discover_repositories"
+summary = "Rescan foundry dir"
+purposes = [
+  "Rescan the foundry directory for new repositories",
+  "Tell the foundry to reexamine its folder for new data stores",
+  "Repositories I placed in the foundry folder are not seen",
+  "Trigger a scan of the foundry folder for new repos",
+  "Find repositories that were added to the foundry folder manually",
+]
+
+[[method]]
+name    = "server_get_storage_stats"
+summary = "── liveness ──"
+purposes = [
+  "Show me the storage statistics for the foundry",
+  "How much storage is the foundry using",
+  "The foundry is running low on disk space",
+  "I need to check the storage capacity of the foundry disk",
+  "Give me the total disk space of the foundry",
+]
+
+[[method]]
+name    = "server_ping"
+summary = ""
+purposes = [
+  "Ping the foundry server to check if it is alive",
+  "Can the foundry server be reached",
+  "The foundry server is not responding",
+  "Test the foundry server liveness",
+  "Check that the foundry server is alive",
+]
+
+[[method]]
+name    = "server_get_sync_identity"
+summary = "── identity ──"
+purposes = [
+  "What is my sync fingerprint",
+  "Tell me the sync key of this foundry",
+  "I need the foundry's sync fingerprint",
+]
+
+[[method]]
+name    = "server_get_signing_identity"
+summary = ""
+purposes = [
+  "Display the signing profile of the foundry server",
+  "What signing identity is active on the foundry server",
+  "Give me the signing profile name of the foundry server",
+  "Is the foundry server's cryptographic signer reachable",
+  "Find the foundry server's cryptographic signer details",
+]
+
+[[method]]
+name    = "server_list_remotes"
+summary = "── remotes (node-local remote foundry registry) ──"
+purposes = [
+  "Get all remote foundries I have configured",
+  "What are my registered remote foundries",
+  "I cannot see any remote foundries in the list",
+  "View all remote foundries I have added",
+  "Fetch the remote foundries registered under name 'production'",
+]
+
+[[method]]
+name    = "server_set_remote"
+summary = ""
+purposes = [
+  "Add a new remote foundry peer",
+  "Can I register a remote foundry by its pubkey",
+  "The added remote foundry is unreachable",
+  "Store a new foundry peer with its public key",
+  "Save a foundry peer using its name and encryption key",
+]
+
+[[method]]
+name    = "server_remove_remote"
+summary = ""
+purposes = [
+  "Remove a remote foundry from my registry",
+  "Delete a saved foundry peer that I no longer use",
+  "A remote foundry is no longer available and I want to clean it up",
+  "Unlink a foundry peer that has become obsolete",
+  "Erase a foundry peer entry from my settings",
+]
+
+[[method]]
+name    = "server_probe_remote"
+summary = ""
+purposes = [
+  "Test connectivity to a remote foundry peer",
+  "Is the remote foundry reachable",
+  "Ping a remote foundry to see if it's online",
+  "See if a foundry peer is online",
+  "Check whether a foundry peer is accessible over the network",
+]

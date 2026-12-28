@@ -1,0 +1,16 @@
+# hero_foundry.server — RPC errors: Refused (-32000), Forbidden (-32001), NotFound (-32002)
+
+# Rule or conflict refusal.
+Refused = {
+  message: str
+}
+
+# Admin-only operation.
+Forbidden = {
+  message: str
+}
+
+# Missing or invisible repo or path.
+NotFound = {
+  message: str
+}

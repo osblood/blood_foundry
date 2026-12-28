@@ -1,0 +1,66 @@
+# The top of every repository screen, as the web Foundry draws it: the repository's name and
+# description, whether you may change it, how many branches and tags it has, and the tabs
+# Code, Issues, Commits, Branches, Sync and Settings. `tab` is the screen showing.
+
+use hero_foundry.server
+use hero_foundry.repo
+
+# One tab of the strip: an outline icon and a word, underlined when it is the open one.
+component RepoTab(label: string, icon: string, on: bool = false)
+    event click()
+    El tag="button" class=(on ? "hcu-tab on" : "hcu-tab") label=label
+        on click: emit click()
+        El style="display:flex;align-items:center;gap:6px"
+            Icon icon size=15
+            El label tag="span"
+
+component RepoHead(repo: string, tab: string, branch: string = "")
+    query head_repos = hero_foundry.server.server_list_repositories()
+    query head_settings = hero_foundry.repo.repo_get_settings(repo_name=repo)
+        when repo != ""
+    query head_branches = hero_foundry.repo.repo_list_branches(repo_name=repo)
+        when repo != ""
+    query head_tags = hero_foundry.repo.repo_list_tags(repo_name=repo)
+        when repo != ""
+    let me = head_repos.?value.orValue([]).filter(r, r.name == repo)
+    let known = !head_repos.?value.hasValue() || size(me) > 0
+    let rw = me.exists(r, r.read_write)
+    let shared_by = me.map(r, r.shared_by).first().orValue("")
+    let desc = head_settings.?value.?description.orValue("")
+    Column gap=3
+        # What could not be read is not said: "Read only" and "0 branches" are
+        # facts only once Foundry answered (ux_1222 G1).
+        PageHead (repo != "" ? repo : "Repository") sub=(desc != "" ? desc : head_settings.?value.hasValue() ? "No description yet." : "")
+            if size(me) > 0
+                Pill (rw ? "Can change" : "Read only") tone=(rw ? "success" : "neutral")
+            if shared_by != ""
+                Pill ("Shared by " + shared_by) tone=info
+            if head_branches.?value.hasValue()
+                Pill (string(size(head_branches.?value.orValue([]))) + (size(head_branches.?value.orValue([])) == 1 ? " branch" : " branches"))
+            if head_tags.?value.hasValue()
+                Pill (string(size(head_tags.?value.orValue([]))) + (size(head_tags.?value.orValue([])) == 1 ? " tag" : " tags"))
+        # Opened with no repository: the list, or why it could not be read.
+        if repo == ""
+            LoadError of=head_repos title="Could not load your repositories" method="hero_foundry.server.server_list_repositories" retry=true
+                on retry: reload head_repos
+            if !has(head_repos.error)
+                EmptyState "No repository is open" icon="code" sub="Pick one from your repositories." action="Show repositories" loading=(head_repos.loading && !head_repos.?value.hasValue())
+                    on action: go main
+        elif !known
+            Alert ("There is no repository called " + repo + " on this Hero. It may have been deleted.") tone=warning
+        if repo != ""
+            El class="hcu-tabs" role="tablist" style="flex-wrap:wrap"
+                RepoTab "Code" icon="code" on=(tab == "code")
+                    on click: go repo(repo=repo, branch=branch)
+                RepoTab "Issues" icon="tasks" on=(tab == "issues")
+                    on click: go issues(repo=repo)
+                RepoTab "Commits" icon="history" on=(tab == "commits")
+                    on click: go commits(repo=repo, branch=branch)
+                RepoTab "Branches and tags" icon="layers" on=(tab == "branches")
+                    on click: go branches(repo=repo)
+                RepoTab "Sync and sharing" icon="refresh" on=(tab == "sync")
+                    on click: go sync(repo=repo)
+                RepoTab "Trash" icon="trash" on=(tab == "trash")
+                    on click: go trash(repo=repo)
+                RepoTab "Settings" icon="settings" on=(tab == "settings")
+                    on click: go settings(repo=repo)

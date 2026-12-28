@@ -1,0 +1,497 @@
+namespace foundry
+
+priv const DB: str = "db.foundry"
+
+priv fn fresh() -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } { Repo.create(DB, .None)? }
+
+/// Makes a repository with one commit of file `a`, and closes it.
+priv fn made(text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let r = fresh()?
+    defer Repo.close(move r)
+    put(mut r, "a", text)?
+}
+
+/// Makes an empty repository, looks at it, and closes it.
+priv fn new_code() -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let r = fresh()?
+    defer Repo.close(move r)
+    let empty = r.is_writable() && r.path() == DB && r.log(.None, 10)?.len() == 0 && r.branches()?.len() == 0
+    if !empty { fail .Invalid("a new repository that is not empty") }
+    if !((try r.tip("")) is .Err(.NotFound(_))) { fail .Invalid("a new repository with a tip") }
+    r.project_code()?
+}
+
+/// A SQLite file that is no repository.
+priv fn make_other(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE x(a)")?
+}
+
+/// Puts one file on trunk.
+priv fn put(mut r: Repo, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    r.change(Change { author: "ada", message: "put $path", put: [File.text(path, text)] })?
+}
+
+priv fn put_on(mut r: Repo, branch: str, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    r.change(Change { branch: branch.clone(), author: "ada", message: "put $path", put: [File.text(path, text)] })?
+}
+
+priv fn text_of(mut r: Repo, commit: str, path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let data = r.read(commit, path)?
+    std.bytes.to_str(data) ?? "(not text)"
+}
+
+priv fn paths_of(mut r: Repo, commit: str) -> str needs { std.sys.Fs } fails { Error } {
+    std.text.join([e.path.clone() for e in r.tree(commit)?], " ")
+}
+
+priv fn count(mut r: Repo, sql: str) -> i64 needs { std.sys.Fs } fails { Error } { number(mut r, sql, [])? ?? 0 }
+
+/// The rows of the index as text, without row numbers of its own tables.
+priv fn index_text(mut r: Repo) -> str needs { std.sys.Fs } fails { Error } {
+    let out: str = ""
+    for sql in [
+        "SELECT e.type, b.uuid, e.mtime, e.user, e.comment FROM event e JOIN blob b ON b.rid = e.objid ORDER BY b.uuid",
+        "SELECT p.uuid, c.uuid, l.isprim, l.mtime FROM plink l JOIN blob p ON p.rid = l.pid JOIN blob c ON c.rid = l.cid ORDER BY c.uuid, p.uuid",
+        "SELECT b.uuid FROM leaf l JOIN blob b ON b.rid = l.rid ORDER BY b.uuid",
+        "SELECT b.uuid, f.name, c.uuid FROM mlink m JOIN blob b ON b.rid = m.mid JOIN filename f ON f.fnid = m.fnid JOIN blob c ON c.rid = m.fid ORDER BY b.uuid, f.name",
+        "SELECT b.uuid, t.tagname, x.tagtype, x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid JOIN blob b ON b.rid = x.rid WHERE x.tagtype > 0 ORDER BY b.uuid, t.tagname",
+        "SELECT target_uuid, fingerprint, purpose FROM sigxref ORDER BY target_uuid, fingerprint",
+    ] {
+        let set = rows(mut r, sql, [])?
+        for i in 0..set.len() {
+            for k in 0..set.rows[i].vals.len() { out.push(text_at(set, i, k)?); out.push("|") }
+            out.push("\n")
+        }
+        out.push("--\n")
+    }
+    out
+}
+
+/// What must hold in every repository, whatever was done to it.
+priv fn check_all(mut r: Repo) needs { std.sys.Fs } fails { Error } {
+    let bad = r.verify()?
+    if bad.len() > 0 { fail .Damaged("verify: ${std.text.join(bad, " ")}") }
+    let whole = word(mut r, "PRAGMA integrity_check", [])? ?? ""
+    if whole != "ok" { fail .Damaged("sqlite: $whole") }
+    let before = index_text(mut r)?
+    let _ = r.rebuild()?
+    if index_text(mut r)? != before { fail .Damaged("a rebuild with nothing to do changed the index") }
+    for c in r.log(.None, 10_000)? {
+        let rid = rid_of(mut r, c.hash)?
+        let listed = r.tree(c.hash)?
+        let indexed = number(mut r, "SELECT count(*) FROM mlink WHERE mid = ?1", [num(rid)])? ?? 0
+        if indexed != listed.len().to_i64() { fail .Damaged("$indexed file rows for ${listed.len()} files") }
+        for p in c.parents { if std.text.cmp(r.commit(p)?.time, c.time) is .Greater { fail .Damaged("a commit older than its parent") } }
+    }
+}
+
+test "create makes a repository that opens again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let code = new_code()?
+        assert code.len() == 64 && is_hex(code)
+        let again = Repo.open(DB)?
+        defer Repo.close(move again)
+        assert !again.is_writable()
+        assert again.project_code()? == code
+        assert again.config("content-schema")? == .Some("2")
+        assert again.config("hash-policy")? == .Some("2")
+        assert again.config("aux-schema")? == .Some("2015-01-24")
+        assert again.config("nothing")? is .None
+    }
+}
+
+test "create keeps the project code it is given" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = Repo.create(DB, .Some("my_project-1"))?
+        defer Repo.close(move r)
+        assert r.project_code()? == "my_project-1"
+        assert r.config("server-code")?.is_some()
+    }
+}
+
+test "create refuses a bad code and an old file, and leaves no file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        for bad in ["", "a b", "a/b", "é", "a'b"] {
+            match (try Repo.create(DB, .Some(bad.clone()))) {
+                .Ok(r) => { Repo.close(move r); assert false }
+                .Err(e) => assert e is .Invalid(_),
+            }
+            assert !std.sys.Fs.exists(DB)?
+        }
+        let r = fresh()?
+        Repo.close(move r)
+        match (try fresh()) { .Ok(two) => { Repo.close(move two); assert false }, .Err(e) => assert e is .Exists(_) }
+    }
+}
+
+test "open refuses what is not a repository, and makes no file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        for writable in [false, true] {
+            match (try opened("no.foundry", writable)) { .Ok(r) => { Repo.close(move r); assert false }, .Err(e) => assert e is .NotFound(_) }
+            assert !std.sys.Fs.exists("no.foundry")?
+        }
+        make_other("other.db")?
+        std.sys.Fs.write("text.db", bytes("this is only a text and no database at all, however long it may be, and it is long enough to be a header of one hundred bytes"))?
+        for path in ["other.db", "text.db"] {
+            for writable in [false, true] {
+                match (try opened(path, writable)) { .Ok(r) => { Repo.close(move r); assert false }, .Err(e) => assert e is .NotARepository(_) }
+            }
+        }
+    }
+}
+
+test "a reader cannot write" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let one = made("1")?
+        let r = Repo.open(DB)?
+        defer Repo.close(move r)
+        assert (try put(mut r, "a", "2")) is .Err(.ReadOnly)
+        assert (try r.set_config("a", "b")) is .Err(.ReadOnly)
+        assert (try r.add_tag("t", one, "ada")) is .Err(.ReadOnly)
+        assert (try r.close_branch("trunk")) is .Err(.ReadOnly)
+        assert (try r.rebuild()) is .Err(.ReadOnly)
+        assert text_of(mut r, one, "a")? == "1"
+    }
+}
+
+test "settings are kept and replaced" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        r.set_config("site", "one")?
+        r.set_config("site", "two; DROP TABLE blob")?
+        assert r.config("site")? == .Some("two; DROP TABLE blob")
+        assert count(mut r, "SELECT count(*) FROM config WHERE name = 'site'")? == 1
+    }
+}
+
+test "users" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        assert [u.login.clone() for u in r.users()?] == ["anonymous", "developer", "nobody"]
+        r.set_user("ada", "s")?
+        r.set_user("ada", "a")?
+        assert r.users()?[0] == User { login: "ada", cap: "a" }
+        assert r.delete_user("ada")?
+        assert !r.delete_user("ada")?
+        assert (try r.set_user(" ", "")) is .Err(.Invalid(_))
+    }
+}
+
+test "the first commit starts trunk" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a.md", "hello")?
+        assert one.len() == 64
+        assert r.tip("")? == one && r.tip("trunk")? == one
+        assert text_of(mut r, one, "a.md")? == "hello"
+        let c = r.commit(one)?
+        assert c.author == "ada" && c.message == "put a.md" && c.parents.len() == 0 && c.branch == "trunk"
+        let raw = r.artifact(one)?
+        let m = Manifest.parse(raw)?
+        assert sum_holds(raw)
+        assert m.tags == ["*branch * trunk", "*sym-trunk *"]
+        assert m.content_sum == .Some(md5_hex("hello"))
+        check_all(mut r)?
+    }
+}
+
+test "a change keeps what it does not name" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "1", put: [File.text("b", "b1"), File.text("a", "a1"), File.text("d/c", "c1")] })?
+        let two = r.change(Change { author: "bob", message: "2", put: [File.text("a", "a2"), File.text("e", "e1")], remove: ["b"] })?
+        assert paths_of(mut r, one)? == "a b d/c"
+        assert paths_of(mut r, two)? == "a d/c e"
+        assert text_of(mut r, two, "a")? == "a2" && text_of(mut r, two, "d/c")? == "c1"
+        assert text_of(mut r, one, "a")? == "a1" && text_of(mut r, one, "b")? == "b1"
+        assert r.commit(two)?.parents == [one.clone()]
+        assert r.commit(two)?.branch == "trunk"
+        // A commit that only follows says no branch, and has no sum over content it did not read.
+        let m = Manifest.parse(r.artifact(two)?)?
+        assert m.tags.len() == 0 && m.content_sum is .None
+        check_all(mut r)?
+    }
+}
+
+test "every file can go, and come back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let two = r.change(Change { author: "ada", message: "gone", remove: ["a"] })?
+        assert r.files(two)?.len() == 0
+        assert (try r.read(two, "a")) is .Err(.NotFound(_))
+        let three = put(mut r, "a", "1")?
+        assert text_of(mut r, three, "a")? == "1" && three != one
+        // The same content is kept once.
+        assert count(mut r, "SELECT count(*) FROM blob")? == 4
+        check_all(mut r)?
+    }
+}
+
+test "a change that cannot be made leaves nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "1", put: [File.text("a", "1"), File.text("d/x", "1")] })?
+        let blobs = r.artifacts()?
+        let index = index_text(mut r)?
+        for bad in [
+            Change { author: "ada", message: "", put: [File.text("new1", "x"), File.text("../b", "y")] },
+            Change { author: "ada", message: "", put: [File.text("new2", "x"), File.text("new2", "y")] },
+            Change { author: "ada", message: "", put: [File.text("new3", "x"), File.text("a/b", "y")] },
+            Change { author: "ada", message: "", put: [File.text("d", "a file where a folder is")] },
+            Change { author: "ada", message: "", put: [File.text("a", "new4")], remove: ["a"] },
+            Change { author: " ", message: "", put: [File.text("a", "new5")] },
+            Change { author: "ada", message: "", put: [File { path: "m", data: bytes("new6"), mode: .Some("x y") }] },
+        ] { assert (try r.change(bad)) is .Err(.Invalid(_)) }
+        assert (try r.change(Change { author: "ada", message: "", put: [File.text("n", "new7")], remove: ["nope"] })) is .Err(.NotFound(_))
+        assert (try put_on(mut r, "nope", "n", "new8")) is .Err(.NotFound(_))
+        assert r.artifacts()? == blobs
+        assert index_text(mut r)? == index
+        assert r.tip("")? == one
+        // And the repository still works.
+        let _ = put(mut r, "a", "2")?
+        check_all(mut r)?
+    }
+}
+
+test "a change on a commit that is no longer the tip is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        assert (try r.change(Change { author: "ada", message: "", base: .Some("abc") })) == .Err(.Moved { branch: "trunk", expected: "abc", found: "" })
+        let one = r.change(Change { author: "ada", message: "", put: [File.text("a", "1")], base: .Some("") })?
+        let two = r.change(Change { author: "ada", message: "", put: [File.text("a", "2")], base: .Some(one.clone()) })?
+        assert (try r.change(Change { author: "bob", message: "", put: [File.text("a", "3")], base: .Some(one.clone()) })) == .Err(.Moved { branch: "trunk", expected: one.clone(), found: two.clone() })
+        assert r.tip("")? == two
+    }
+}
+
+test "modes are kept until they are told otherwise" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let _ = r.change(Change { author: "ada", message: "", put: [File { path: "run", data: bytes("1"), mode: .Some("x") }, File { path: "link", data: bytes("run"), mode: .Some("l") }] })?
+        let two = put(mut r, "run", "2")?
+        assert r.stat(two, "run")?.ok_or(Error.ReadOnly)?.mode == .Some("x")
+        assert r.stat(two, "link")?.ok_or(Error.ReadOnly)?.mode == .Some("l")
+        check_all(mut r)?
+    }
+}
+
+test "any bytes and any names come back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let raw: Vec<u8> = [for_byte.to_u8() for for_byte in 0u32..256u32]
+        let names = ["a b", "tab\there", "line\nend", "back\\slash", "é/ü", "%_*", "quote'\"", "-----BEGIN", "\\s"]
+        let files: Vec<File> = [File { path: "raw", data: raw.clone() }, File { path: "empty", data: [] }]
+        for n in names { files.push(File.text(n, n)) }
+        let one = r.change(Change { author: "Ada L\\n", message: "two\nlines \\ and more", put: move files })?
+        assert r.read(one, "raw")? == raw
+        assert r.read(one, "empty")?.len() == 0
+        for n in names { assert text_of(mut r, one, n)? == n }
+        let c = r.commit(one)?
+        assert c.author == "Ada L\\n" && c.message == "two\nlines \\ and more"
+        check_all(mut r)?
+    }
+}
+
+test "content that looks like a commit or a signature stays content" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "notes", "C hi\nD 2024-01-15T10:30:00\nno more")?
+        let _ = put(mut r, "more", "K a\nS b\nG c\n")?
+        let _ = r.rebuild_all()?
+        assert r.log(.None, 10)?.len() == 2
+        assert text_of(mut r, one, "notes")? == "C hi\nD 2024-01-15T10:30:00\nno more"
+    }
+}
+
+test "a snapshot has the files it is told and no other" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.snapshot(Snapshot { author: "ada", message: "1", files: [File.text("a", "1"), File.text("b", "1")] })?
+        let two = r.snapshot(Snapshot { author: "ada", message: "2", files: [File.text("b", "2")], parents: [one.clone()] })?
+        assert paths_of(mut r, two)? == "b"
+        assert r.tip("")? == two
+        assert (try r.snapshot(Snapshot { author: "ada", message: "3", parents: ["abcdef"] })) is .Err(.NotFound(_))
+        let blob = sha3_hex("1")
+        assert (try r.snapshot(Snapshot { author: "ada", message: "3", parents: [blob] })) is .Err(.Invalid(_))
+        check_all(mut r)?
+    }
+}
+
+test "a snapshot follows the branch of its parent" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let side = r.create_branch("side", one, "ada")?
+        let two = r.snapshot(Snapshot { author: "ada", message: "2", files: [File.text("a", "2")], parents: [side] })?
+        assert r.commit(two)?.branch == "side"
+        assert r.tip("side")? == two && r.tip("trunk")? == one
+        let index = index_text(mut r)?
+        let _ = r.rebuild_all()?
+        assert index_text(mut r)? == index
+    }
+}
+
+test "a commit is newer than its parent, also when the clock is behind" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let r = Repo.create(DB, .Some("p"))?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "1", put: [File.text("a", "1")], at: .Some(4_000_000_000_000) })?
+        let two = put(mut r, "a", "2")?
+        let three = put(mut r, "a", "3")?
+        assert r.commit(one)?.time == "2096-10-02T07:06:40.000"
+        assert r.commit(two)?.time == "2096-10-02T07:06:40.001"
+        assert r.commit(three)?.time == "2096-10-02T07:06:40.002"
+        assert r.tip("")? == three
+        assert [c.hash.clone() for c in r.log(.None, 10)?] == [three, two, one]
+    }
+}
+
+test "the same commit twice is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let s = Snapshot { author: "ada", message: "1", files: [File.text("a", "1")], at: .Some(1_700_000_000_000) }
+        let _ = r.snapshot(s)?
+        assert (try r.snapshot(s)) is .Err(.Exists(_))
+    }
+}
+
+test "a hash can be told by its start" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let short = one[0..12].clone()
+        assert r.full_hash(short)? == one
+        assert r.full_hash(std.text.upper(short))? == one
+        assert r.commit(short)?.hash == one
+        for bad in ["", "%", "_", "xyz", "${one}0", "'"] { assert (try r.full_hash(bad)) is .Err(.NotFound(_)) }
+        assert !r.has(short)? && r.has(one)?
+        for i in 0..40u64 { let _ = put(mut r, "a", "v$i")? }
+        let several: u64 = 0
+        for d in ["0", "1", "2", "3", "4", "5", "6", "7"] { if (try r.full_hash(d)) is .Err(.Ambiguous(_)) { several += 1 } }
+        assert several > 0
+    }
+}
+
+test "folders" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "", put: [File.text(p, p) for p in ["top", "a/1", "a/b/2", "a/b/3", "a.b/4", "a0", "z/y/x"]] })?
+        let top = r.folder(one, "")?
+        assert top.folders == ["a", "a.b", "z"]
+        assert [f.path.clone() for f in top.files] == ["a0", "top"]
+        for path in ["a", "/a/", "a/"] {
+            let a = r.folder(one, path)?
+            assert a.folders == ["b"] && a.files.len() == 1 && a.files[0].path == "a/1" && a.files[0].size == .Some(3)
+        }
+        assert r.folder(one, "nope")? == Folder {}
+        assert r.folder(one, "to")? == Folder {}
+        assert r.stat(one, "a")? is .None
+    }
+}
+
+test "finding files" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "", put: [File.text(p, p) for p in ["a.md", "docs/b.md", "docs/c.txt"]] })?
+        assert [f.path.clone() for f in r.find(one, "*.md")?] == ["a.md", "docs/b.md"]
+        assert r.find(one, "docs/*")?.len() == 2
+        assert r.find(one, "nope")?.len() == 0
+    }
+}
+
+test "a file that is larger than asked is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "12345")?
+        assert r.read_at_most(one, "a", 5)?.len() == 5
+        assert (try r.read_at_most(one, "a", 4)) == .Err(.TooLarge { max: 4 })
+        assert (try r.read(one, "b")) is .Err(.NotFound(_))
+        assert (try r.read("abcd", "a")) is .Err(.NotFound(_))
+    }
+}
+
+test "content that is a delta of other content" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "the first text of this file, long enough for a delta")?
+        let two = put(mut r, "a", "the first text of this file, long enough for a delta, and more")?
+        let old = rid_of(mut r, sha3_hex("the first text of this file, long enough for a delta"))?
+        let new = rid_of(mut r, sha3_hex("the first text of this file, long enough for a delta, and more"))?
+        // As Fossil keeps it: the older one is told as a change of the newer.
+        let d = make_delta(content_of(mut r, new)?, content_of(mut r, old)?)
+        let _ = run(mut r, "UPDATE blob SET content = ?1 WHERE rid = ?2", [bsqlite.OwnedVal.Blob(pack(d)), num(old)])?
+        let _ = run(mut r, "INSERT INTO delta(rid, srcid) VALUES (?1, ?2)", [num(old), num(new)])?
+        assert text_of(mut r, one, "a")? == "the first text of this file, long enough for a delta"
+        assert text_of(mut r, two, "a")? == "the first text of this file, long enough for a delta, and more"
+        assert r.verify()?.len() == 0
+        // A circle is told, not walked for ever.
+        let _ = run(mut r, "INSERT INTO delta(rid, srcid) VALUES (?1, ?2)", [num(new), num(old)])?
+        assert (try r.read(one, "a")) is .Err(.Damaged(_))
+        assert r.verify()?.len() == 2
+    }
+}
+
+test "verify finds content that was changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let _ = put(mut r, "a", "1")?
+        let _ = put(mut r, "b", "2")?
+        assert r.verify()?.len() == 0
+        let hash = sha3_hex("1")
+        let _ = run(mut r, "UPDATE blob SET content = ?1 WHERE uuid = ?2", [bsqlite.OwnedVal.Blob(pack("X")), txt(hash)])?
+        assert r.verify()? == [hash]
+    }
+}
+
+test "a manifest with a baseline" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let base = r.change(Change { author: "ada", message: "", put: [File.text("a", "1"), File.text("b", "1"), File.text("c", "1")] })?
+        let new = put_artifact(mut r, "2", sha3_hex("2"), false)?
+        let m = Manifest { baseline: .Some(base.clone()), time: "2096-01-01T00:00:00.000", author: "ada", parents: [base.clone()], files: [FileCard { path: "a" }, FileCard { path: "b", hash: .Some(hash_of(mut r, new)?) }] }
+        let text = m.text()
+        let _ = put_artifact(mut r, text, sha3_hex(text), true)?
+        assert r.rebuild()? == Rebuilt { commits: 1 }
+        let tip = r.tip("")?
+        assert tip == sha3_hex(text)
+        assert paths_of(mut r, tip)? == "b c"
+        assert text_of(mut r, tip, "b")? == "2" && text_of(mut r, tip, "c")? == "1"
+        check_all(mut r)?
+    }
+}
+
+test "a second reader sees each commit whole" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let w = fresh()?
+        defer Repo.close(move w)
+        let one = put(mut w, "a", "1")?
+        let r = Repo.open(DB)?
+        defer Repo.close(move r)
+        assert r.tip("")? == one
+        let two = put(mut w, "a", "2")?
+        assert r.tip("")? == two && text_of(mut r, two, "a")? == "2" && text_of(mut r, one, "a")? == "1"
+    }
+}

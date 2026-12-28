@@ -1,0 +1,25 @@
+namespace foundry
+
+/// Every way a call into this library fails.
+@derive(Eq, Show)
+pub enum Error {
+    /// The SQLite file could not answer.
+    Db(bsqlite.Error)
+    /// The disk could not answer.
+    Io { path: str, why: str }
+    NotFound(str)
+    /// A value that breaks a rule of the format, from a caller or from the file.
+    Invalid(str)
+    /// The start of a hash that more than one artifact has.
+    Ambiguous(str)
+    /// Packed or delta content that does not give back its artifact.
+    Damaged(str)
+    NotARepository(str)
+    Exists(str)
+    ReadOnly
+    TooLarge { max: u64 }
+    /// The branch moved: `found` is its tip now, empty when it has none.
+    Moved { branch: str, expected: str, found: str }
+    /// A merge that a person has to decide: the paths, comma separated.
+    Conflicts(str)
+}

@@ -1,0 +1,65 @@
+# hero_foundry.repo — detached commit signatures and local verification policy (policy never synced)
+
+SignatureInfo = {
+  target:            str # commit sha3-256
+  fingerprint:       str # issuer subkey OpenPGP, lowercase hex
+  purpose:           str # e.g. "foundry_commit"
+  timestamp:         str # RFC 3339
+  signature_armored: str # detached ASCII-armored OpenPGP
+}
+
+SignaturesInput = {
+  repo_name: str # repository name (required)
+  commit:    str
+}
+
+SigningPolicy = {
+  repo_name:  str
+  configured: bool
+  mode:       SigningMode # "off" when !configured
+  root_keys:  [str]       # unconditional trust anchors (issuer subkey hex)
+}
+
+# Full replacement of node-local signing policy (admin).
+SetSigningPolicyInput = {
+  repo_name: str         # repository name (required)
+  mode:      SigningMode
+  root_keys: [str]       # lowercase-hex issuer subkeys
+}
+
+CommitRefInput = {
+  repo_name: str # repository name (required)
+  commit:    str
+}
+
+# Verification against roster as of parent commit.
+CommitVerification = {
+  repo_name:               str
+  commit:                  str
+  signature_found:         bool
+  cryptographically_valid: bool # matches roster cert + purpose
+  identity_valid:          bool # OpenPGP cert policy
+  subkey_valid:            bool # bound incl. back-sig
+  not_expired:             bool
+  not_revoked:             bool
+  policy_accepted:         bool
+  author_bound:            bool # signer matches manifest author
+  signer:                  str  # resolved roster pubkey; ""=none
+  detail:                  str  # ""=all green
+}
+
+CommitManifest = {
+  repo_name: str
+  commit:    str
+  manifest:  str # exact signed UTF-8 payload
+}
+
+SigningHealth = {
+  repo_name:        str
+  mode:             SigningMode
+  total_commits:    u64
+  signed_commits:   u64
+  unsigned_tips:    [str]       # live branch tips
+  gap_count:        u64         # landed unsigned in this process on advisory failure
+  signer_reachable: bool        # hero_router signing domain
+}

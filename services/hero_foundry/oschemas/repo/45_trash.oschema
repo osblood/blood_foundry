@@ -1,0 +1,61 @@
+# hero_foundry.repo — Trash: the hidden `.trash` folder on trunk
+#
+# A trashed file sits at `.trash/` + enc(original path), where enc writes `%`
+# as `%25` and then `/` as `%2F`. Navigator Files writes the same names, so
+# either app lists and restores what the other trashed. Trashing the same path
+# twice keeps both: the later copy is `name (2).ext`, `name (3).ext`, ...
+# (the basename is split before encoding). Trash works on trunk only.
+
+TrashItem = {
+  trash_name:    str  # the name inside .trash
+  original_path: str  # decoded trash_name, with any "(2)" suffix
+  size:          u64  # bytes
+  hash:          str  # as repo_list_files returns it
+  group?:        str  # one folder trash: items with the same value were trashed together (display grouping only)
+  group_folder?: str  # that folder's original path (display only, validated); ?=a single item
+}
+
+TrashListing = {
+  repo_name: str
+  count:     u64
+  items:     [TrashItem]
+}
+
+TrashInput = {
+  repo_name: str  # repository name (required)
+  branch:    str  # ""=trunk; only trunk is accepted
+  path:      str  # a file, or a folder (every file under it is trashed)
+}
+
+TrashResult = {
+  items:  [TrashItem]
+  commit: str
+}
+
+RestoreInput = {
+  repo_name:   str
+  branch:      str          # ""=trunk; only trunk is accepted
+  trash_names: [str]        # names as listed by repo_trash_list
+  on_clash?:   TrashClash   # ?=refuse
+}
+
+RestoredItem = {
+  trash_name: str
+  path:       str  # where it was restored
+}
+
+RestoreResult = {
+  restored: [RestoredItem]
+  commit:   str
+}
+
+TrashEmptyInput = {
+  repo_name:    str
+  branch:       str    # ""=trunk; only trunk is accepted
+  trash_names?: [str]  # ?=everything in the Trash
+}
+
+TrashEmptyResult = {
+  removed: u64
+  commit:  str  # "" when there was nothing to do
+}

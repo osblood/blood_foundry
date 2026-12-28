@@ -1,0 +1,141 @@
+/// Reading what happened.
+namespace foundry
+
+@derive(Eq, Show)
+pub struct Commit {
+    pub hash: str
+    /// As it is in the commit, in UTC.
+    pub time: str
+    pub author: str
+    pub message: str
+    pub parents: Vec<str>
+    pub branch: str
+}
+
+priv fn commit_at(mut r: Repo, rid: i64) -> Commit needs { std.sys.Fs } fails { Error } {
+    let content = content_of(mut r, rid)?
+    let m = Manifest.parse(content)?
+    Commit { hash: hash_of(mut r, rid)?, time: m.time.clone(), author: m.author.clone(), message: m.message.clone(), parents: m.parents.clone(), branch: branch_of(mut r, rid)? }
+}
+
+/// One commit, by its hash or the start of it.
+pub fn Repo.commit(mut r: Repo, hash: str) -> Commit needs { std.sys.Fs } fails { Error } {
+    let rid = rid_of(mut r, hash)?
+    if number(mut r, "SELECT objid FROM event WHERE objid = ?1 AND type = 'ci'", [num(rid)])? is .None { fail .NotFound("commit $hash") }
+    commit_at(mut r, rid)?
+}
+
+/// The newest commits, newest first: of one branch, or of all.
+pub fn Repo.log(mut r: Repo, branch: Option<str>, limit: u64) -> Vec<Commit> needs { std.sys.Fs } fails { Error } {
+    let most = num(std.num.min(limit, 1_000_000).to_i64())
+    let set = match branch {
+        .Some(b) => rows(mut r, "SELECT e.objid FROM event e JOIN blob b ON b.rid = e.objid JOIN tagxref x ON x.rid = e.objid JOIN tag t ON t.tagid = x.tagid WHERE e.type = 'ci' AND t.tagname = 'branch' AND x.tagtype > 0 AND x.value = ?1 ORDER BY e.mtime DESC, b.uuid DESC LIMIT ?2", [txt(or_trunk(b)), move most])?,
+        .None => rows(mut r, "SELECT e.objid FROM event e JOIN blob b ON b.rid = e.objid WHERE e.type = 'ci' ORDER BY e.mtime DESC, b.uuid DESC LIMIT ?1", [move most])?,
+    }
+    let out: Vec<Commit> = []
+    for i in 0..set.len() { out.push(commit_at(mut r, int_at(set, i, 0)?)?) }
+    out
+}
+
+/// The commits that changed a file, newest first, back from `commit` along first parents. The
+/// first of them is when the file last changed. A merge that brought a change in counts.
+pub fn Repo.file_log(mut r: Repo, commit: str, path: str, limit: u64) -> Vec<Commit> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT m.mid, m.fid FROM mlink m JOIN filename f ON f.fnid = m.fnid WHERE f.name = ?1", [txt(path)])?
+    let content: Map<i64, i64> = Map.new()
+    for i in 0..set.len() { content.insert(int_at(set, i, 0)?, int_at(set, i, 1)?) }
+    let out: Vec<Commit> = []
+    let at = rid_of(mut r, commit)?
+    while out.len() < limit {
+        let parent = number(mut r, "SELECT pid FROM plink WHERE cid = ?1 AND isprim = 1", [num(at)])?
+        let before: Option<i64> = match parent { .Some(p) => content.get_cloned(p), .None => .None }
+        if content.get_cloned(at) != before { out.push(commit_at(mut r, at)?) }
+        let .Some(p) = parent else { break }
+        at = p
+    }
+    out
+}
+
+/// The parents of every commit, by row, the first parent first.
+priv fn all_parents(mut r: Repo) -> Map<i64, Vec<i64>> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT cid, pid FROM plink ORDER BY cid, isprim DESC, rowid", [])?
+    let out: Map<i64, Vec<i64>> = Map.new()
+    let own: Vec<i64> = []
+    for i in 0..set.len() {
+        own.push(int_at(set, i, 1)?)
+        if i + 1 == set.len() || int_at(set, i + 1, 0)? != int_at(set, i, 0)? {
+            out.insert(int_at(set, i, 0)?, move own)
+            own = []
+        }
+    }
+    out
+}
+
+/// `from` and everything before them.
+priv fn reached(parents: Map<i64, Vec<i64>>, from: Vec<i64>) -> Set<i64> {
+    let seen: Set<i64> = Set.new()
+    let left = from.clone()
+    while left.len() > 0 {
+        let at = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        if !seen.insert(at) { continue }
+        if parents.get_view(at) is .Some(own) { for p in own { left.push(p) } }
+    }
+    seen
+}
+
+/// Whether `old` is `new`, or comes before it.
+pub fn Repo.is_before(mut r: Repo, old: str, new: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let a = rid_of(mut r, old)?
+    let b = rid_of(mut r, new)?
+    let parents = all_parents(mut r)?
+    reached(parents, [b]).contains(a)
+}
+
+/// How many commits of the open branches another copy lacks, when it has `known` and all before
+/// them. A hash that is not here is passed over.
+pub fn Repo.count_ahead(mut r: Repo, known: Vec<str>) -> u64 needs { std.sys.Fs } fails { Error } {
+    let tips: Vec<i64> = []
+    for b in r.branches()? { tips.push(rid_of(mut r, b.tip)?) }
+    let theirs: Vec<i64> = []
+    for hash in known { if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(rid) { theirs.push(rid) } }
+    let parents = all_parents(mut r)?
+    let have = reached(parents, theirs)
+    let n: u64 = 0
+    for rid in reached(parents, tips).items_view() { if !have.contains(rid) { n += 1 } }
+    n
+}
+
+/// The commit where two histories parted: the newest one they share that no other shared one
+/// follows. On a tie the larger hash, so every copy picks the same. `.None`: they share nothing.
+/// Fails when a commit on the way is not in this copy, for then the answer could be a wrong one.
+pub fn Repo.common_base(mut r: Repo, a: str, b: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let ra = rid_of(mut r, a)?
+    let rb = rid_of(mut r, b)?
+    let parents = all_parents(mut r)?
+    let of_a = reached(parents, [ra])
+    let of_b = reached(parents, [rb])
+    for side in [of_a.clone(), of_b.clone()] { for rid in side.items_view() { check_parents(mut r, rid, parents)? } }
+    let shared: Set<i64> = Set.new()
+    for rid in of_a.items_view() { if of_b.contains(rid) { let _ = shared.insert(rid) } }
+    let followed: Set<i64> = Set.new()
+    for rid in shared.items_view() { if parents.get_view(rid) is .Some(own) { for p in own { let _ = followed.insert(p) } } }
+    let best: Option<str> = .None
+    let best_time: i64 = 0
+    for rid in shared.items_view() {
+        if followed.contains(rid) { continue }
+        let set = rows(mut r, "SELECT b.uuid, e.mtime FROM event e JOIN blob b ON b.rid = e.objid WHERE e.objid = ?1", [num(rid)])?
+        if set.len() == 0 { continue }
+        let hash = text_at(set, 0, 0)?
+        let time = julian_seconds(real_at(set, 0, 1)?)
+        let wins = match best { .None => true, .Some(h) => time > best_time || (time == best_time && std.text.cmp(hash, h) is .Greater) }
+        if wins { best = .Some(move hash); best_time = time }
+    }
+    best
+}
+
+priv fn check_parents(mut r: Repo, rid: i64, parents: Map<i64, Vec<i64>>) needs { std.sys.Fs } fails { Error } {
+    let content = content_of(mut r, rid)?
+    let named = Manifest.parse(content)?.parents.len()
+    let known = match parents.get_view(rid) { .Some(own) => own.len(), .None => 0 }
+    if known < named { fail .NotFound("a parent of commit ${hash_of(mut r, rid)?}") }
+}

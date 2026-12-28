@@ -1,0 +1,313 @@
+namespace foundry
+
+test "a branch goes its own way" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let start = r.create_branch("side", one, "ada")?
+        assert paths_of(mut r, start)? == "a"
+        assert r.commit(start)?.message == "Create new branch named \"side\""
+        let on_side = put_on(mut r, "side", "b", "side")?
+        let on_trunk = put(mut r, "c", "trunk")?
+        assert paths_of(mut r, r.tip("side")?)? == "a b"
+        assert paths_of(mut r, r.tip("trunk")?)? == "a c"
+        assert r.branches()? == [Branch { name: "side", tip: on_side.clone() }, Branch { name: "trunk", tip: on_trunk }]
+        assert [c.hash.clone() for c in r.log(.Some("side"), 10)?] == [on_side, start]
+        assert r.log(.Some("trunk"), 10)?.len() == 2
+        assert r.log(.None, 10)?.len() == 4 && r.log(.None, 3)?.len() == 3
+        check_all(mut r)?
+    }
+}
+
+test "a branch name is used once, and must be a name" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let _ = r.create_branch("side", one, "ada")?
+        assert (try r.create_branch("side", one, "ada")) is .Err(.Exists(_))
+        assert (try r.create_branch("trunk", one, "ada")) is .Err(.Exists(_))
+        assert (try r.create_branch("a b", one, "ada")) is .Err(.Invalid(_))
+        assert (try r.create_branch("", one, "ada")) is .Err(.Invalid(_))
+        assert (try r.create_branch("new", "abcd", "ada")) is .Err(.NotFound(_))
+        let _ = r.add_tag("v1", one, "ada")?
+        assert (try r.create_branch("v1", one, "ada")) is .Err(.Exists(_))
+        assert r.branches()?.len() == 2
+    }
+}
+
+test "closing a branch hides it, and a commit opens it again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let start = r.create_branch("side", one, "ada")?
+        r.close_branch("side")?
+        assert [b.name.clone() for b in r.branches()?] == ["trunk"]
+        assert (try r.tip("side")) is .Err(.NotFound(_))
+        assert (try r.close_branch("side")) is .Err(.NotFound(_))
+        assert (try put_on(mut r, "side", "b", "1")) is .Err(.NotFound(_))
+        assert r.leaves("side")?.len() == 0
+        // Its commits stay.
+        assert r.commit(start)?.branch == "side"
+        assert (try r.close_branch("")) is .Err(.Invalid(_))
+        let again = r.create_branch("side", one, "ada")?
+        assert r.tip("side")? == again
+    }
+}
+
+test "two leaves on one branch" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let two = r.snapshot(Snapshot { author: "ada", message: "", files: [File.text("a", "2")], parents: [one.clone()], at: .Some(4_000_000_000_000) })?
+        let other = r.snapshot(Snapshot { author: "bob", message: "", files: [File.text("a", "3")], parents: [one], at: .Some(4_000_000_001_000) })?
+        assert r.leaves("")? == [other.clone(), two]
+        assert r.tip("")? == other
+        check_all(mut r)?
+    }
+}
+
+test "commits in the same millisecond have one order everywhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let a = r.snapshot(Snapshot { author: "a", message: "", parents: [one.clone()], at: .Some(4_000_000_000_000) })?
+        let b = r.snapshot(Snapshot { author: "b", message: "", parents: [one], at: .Some(4_000_000_000_000) })?
+        assert r.tip("")? == if std.text.cmp(a, b) is .Greater { a } else { b }
+    }
+}
+
+test "tags" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let two = put(mut r, "a", "2")?
+        let said = r.add_tag("v1", one, "ada b")?
+        let _ = r.add_tag("alpha", two[0..16].clone(), "ada")?
+        assert r.tags()? == ["alpha", "v1"]
+        assert r.tagged("v1")? == one && r.tagged("alpha")? == two
+        assert (try r.tagged("nope")) is .Err(.NotFound(_))
+        let m = Manifest.parse(r.artifact(said)?)?
+        assert m.tags == ["+sym-v1 $one"] && m.author == "ada b" && sum_holds(r.artifact(said)?)
+        // A tag is no commit.
+        assert r.log(.None, 10)?.len() == 2 && r.tip("")? == two
+        assert (try r.commit(said)) is .Err(.NotFound(_))
+        check_all(mut r)?
+    }
+}
+
+test "a tag moves, and goes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let r = Repo.create(DB, .Some("p"))?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let two = put(mut r, "a", "2")?
+        let _ = r.add_tag("v1", two, "ada")?
+        // The clock stands still, and the last one said still counts.
+        let _ = r.add_tag("v1", one, "ada")?
+        assert r.tagged("v1")? == one
+        let _ = r.add_tag("v1", two, "ada")?
+        assert r.tagged("v1")? == two && r.tags()? == ["v1"]
+        r.delete_tag("v1")?
+        assert r.tags()?.len() == 0
+        assert (try r.tagged("v1")) is .Err(.NotFound(_))
+        assert (try r.delete_tag("v1")) is .Err(.NotFound(_))
+    }
+}
+
+test "a tag needs a good name, a commit and an author" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        for bad in ["", "a b", "a\nT +sym-x y"] { assert (try r.add_tag(bad, one, "ada")) is .Err(.Invalid(_)) }
+        assert (try r.add_tag("v", one, "")) is .Err(.Invalid(_))
+        assert (try r.add_tag("v", "abcd", "ada")) is .Err(.NotFound(_))
+        assert (try r.add_tag("v", sha3_hex("1"), "ada")) is .Err(.Invalid(_))
+        assert (try r.add_tag("trunk", one, "ada")) is .Err(.Exists(_))
+        assert r.tags()?.len() == 0 && r.artifacts()?.len() == 2
+    }
+}
+
+test "deleting a tag leaves a branch of that name" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        assert (try r.delete_tag("trunk")) is .Err(.NotFound(_))
+        assert r.tip("trunk")? == one
+    }
+}
+
+test "what comes before what" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let side = r.create_branch("side", one, "ada")?
+        let two = put(mut r, "a", "2")?
+        assert r.is_before(one, two)? && r.is_before(one, one)? && r.is_before(one, side)?
+        assert !r.is_before(two, one)? && !r.is_before(side, two)?
+        assert r.common_base(side, two)? == .Some(one.clone())
+        assert r.common_base(one, two)? == .Some(one.clone())
+        let alone = r.snapshot(Snapshot { author: "ada", message: "", branch: .Some("alone") })?
+        assert r.common_base(alone, two)? is .None
+        assert r.count_ahead([])? == 4
+        assert r.count_ahead([one.clone()])? == 3
+        assert r.count_ahead([two.clone(), side.clone(), alone.clone(), "unknown"])? == 0
+    }
+}
+
+test "the base of a criss-cross is the newest" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let t: i64 = 4_000_000_000_000
+        let root = r.snapshot(Snapshot { author: "x", message: "", at: .Some(t) })?
+        let a = r.snapshot(Snapshot { author: "a", message: "", parents: [root.clone()], at: .Some(t + 5000) })?
+        let b = r.snapshot(Snapshot { author: "b", message: "", parents: [root], at: .Some(t + 9000) })?
+        let ab = r.snapshot(Snapshot { author: "a", message: "", parents: [a.clone(), b.clone()], at: .Some(t + 20_000) })?
+        let ba = r.snapshot(Snapshot { author: "b", message: "", parents: [b.clone(), a.clone()], at: .Some(t + 21_000) })?
+        assert r.common_base(ab, ba)? == .Some(b.clone())
+        assert r.common_base(ba, ab)? == .Some(b)
+    }
+}
+
+test "the history of one file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let _ = put(mut r, "b", "1")?
+        let three = put(mut r, "a", "2")?
+        let gone = r.change(Change { author: "ada", message: "", remove: ["a"] })?
+        let back = put(mut r, "a", "2")?
+        let tip = put(mut r, "b", "2")?
+        assert [c.hash.clone() for c in r.file_log(tip, "a", 10)?] == [back, gone, three.clone(), one.clone()]
+        assert [c.hash.clone() for c in r.file_log(three, "a", 10)?] == [three, one]
+        assert r.file_log(tip, "a", 2)?.len() == 2
+        assert r.file_log(tip, "nope", 10)?.len() == 0
+    }
+}
+
+test "signatures" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = put(mut r, "a", "1")?
+        let _ = put(mut r, "a", "2")?
+        let s = a_signature(one)
+        let hash = r.add_signature(s)?
+        assert r.add_signature(s)? == hash
+        let other = a_signature(one)
+        other.fingerprint = "ff00"
+        let _ = r.add_signature(other)?
+        assert r.signatures(one)? == [s, other]
+        assert r.signatures("abc")?.len() == 0
+        assert r.signed_count()? == (2, 1)
+        assert (try r.add_signature(a_signature("abc"))) is .Err(.NotFound(_))
+        // It is no commit, and does not change the one it signs.
+        assert r.log(.None, 10)?.len() == 2 && r.verify()?.len() == 0
+        let index = index_text(mut r)?
+        let _ = r.rebuild_all()?
+        assert index_text(mut r)? == index
+        check_all(mut r)?
+    }
+}
+
+/// A repository with some of everything.
+priv fn full(mut r: Repo) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let one = r.change(Change { author: "ada", message: "one", put: [File.text("a", "1\n2\n3\n"), File.text("d/b", "1")] })?
+    let _ = r.create_branch("side", one, "bob")?
+    let _ = put_on(mut r, "side", "a", "1\n2\n3\nside\n")?
+    let _ = put_on(mut r, "trunk", "a", "trunk\n1\n2\n3\n")?
+    let _ = r.merge(Merge { from: "side", author: "ada" })?
+    let _ = r.add_tag("v1", one, "ada")?
+    let _ = r.add_signature(a_signature(one))?
+    let _ = put(mut r, "last", "x")?
+}
+
+test "a rebuild makes the same index again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        full(mut r)?
+        let index = index_text(mut r)?
+        let tip = r.tip("")?
+        assert r.rebuild()? == Rebuilt {}
+        assert r.rebuild_all()? == Rebuilt { commits: 6 }
+        assert index_text(mut r)? == index
+        assert r.tip("")? == tip && r.tags()? == ["v1"]
+        check_all(mut r)?
+    }
+}
+
+test "another copy takes artifacts in any order" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        full(mut r)?
+        let items = [r.give(h)? for h in r.artifacts()?]
+        for backwards in [false, true] {
+            let path = "copy$backwards"
+            let copy = Repo.create(path, .Some(r.project_code()?))?
+            defer Repo.close(move copy)
+            let sent = items.clone()
+            if backwards { sent.reverse() }
+            assert copy.take(sent)? == items.len()
+            assert index_text(mut copy)? == index_text(mut r)?
+            assert copy.take(sent)? == 0
+            check_all(mut copy)?
+        }
+    }
+}
+
+test "artifacts that come one by one end the same" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        full(mut r)?
+        let copy = Repo.create("copy", .None)?
+        defer Repo.close(move copy)
+        // Content comes before the commit that has it, as `artifacts` gives it.
+        for h in r.artifacts()? { assert copy.take([r.give(h)?])? == 1 }
+        assert index_text(mut copy)? == index_text(mut r)?
+    }
+}
+
+test "a commit whose content comes later" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let one = r.change(Change { author: "ada", message: "", put: [File.text("a", "1"), File.text("b", "2")] })?
+        let copy = Repo.create("copy", .None)?
+        defer Repo.close(move copy)
+        let _ = copy.take([r.give(one)?])?
+        assert copy.tip("")? == one
+        assert copy.missing(one)? == ["a", "b"]
+        assert (try copy.read(one, "a")) is .Err(.NotFound(_))
+        let _ = copy.take([r.give(sha3_hex("1"))?])?
+        assert copy.missing(one)? == ["b"]
+        let _ = copy.take([r.give(sha3_hex("2"))?])?
+        assert copy.missing(one)?.len() == 0
+        assert index_text(mut copy)? == index_text(mut r)?
+        assert copy.rebuild()?.looked_again == 0
+    }
+}
+
+test "content that is not its hash refuses the lot" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let good = Packed { hash: sha3_hex("good"), data: pack("good") }
+        let bad = Packed { hash: sha3_hex("good2"), data: pack("evil") }
+        assert (try r.take([good.clone(), bad])) is .Err(.Damaged(_))
+        assert r.artifacts()?.len() == 0
+        assert r.take([good])? == 1
+    }
+}

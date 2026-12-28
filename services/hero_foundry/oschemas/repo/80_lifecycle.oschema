@@ -1,0 +1,75 @@
+# hero_foundry.repo — repo status, drain/sync health, block completeness, raw open/init/reset
+
+RepoInfo = {
+  path:       str  # legacy, always ""
+  name:       str
+  code:       str  # Fossil project-code hash
+  read_write: bool
+  staged_seq: u64  # monotonic; 0=unknown; resets on restart
+  trunk_tip:  str  # ""=no commits or unknown
+}
+
+# Per-process drain health (resets to unobserved on restart; counts only this process's handle).
+RepoHealth = {
+  state:                DrainState
+  consecutive_failures: u32           # since last success
+  observations:         u64           # monotonic per process
+  last_outcome?:        DrainOutcome  # ?=none observed
+}
+
+# Live-recomputed block completeness across live branch tips on this node.
+RepoSyncCompleteness = {
+  state:             CompletenessState
+  scope:             [str]             # "branch@rid"; []→unobserved
+  unsatisfied:       [str]             # missing hex block locators
+  unsatisfied_count: u32
+  unresolved_files:  [str]             # incl. missing large-file sidecar
+  unreadable:        u32               # unreadable manifests
+  unowned_present:   u32               # on node but unowned (not a fault)
+  observed_tip:      i64               # trunk check-in of last blob phase; 0=none
+  phase_ran:         bool              # blob transfer ever ran
+}
+
+SyncHealthHead = {
+  branch: str
+  hash:   str
+}
+
+SyncPeerHealth = {
+  fingerprint:                  str                # 64-hex SHA3-256
+  freshness:                    SyncFreshnessState
+  last_attempt_state:           SyncAttemptStatus
+  last_attempt_at:              str                # RFC 3339; ""=none
+  last_attempt_address:         str                # ""=none
+  last_attempt_detail:          str                # ""=none
+  last_announced_heads:         [SyncHealthHead]
+  last_applied_at:              str                # RFC 3339; ""=never
+  last_applied_age_seconds:     u64                # s; 0=never
+  head_stale_at:                str                # RFC 3339; ""=n/a
+  last_applied_announced_heads: [SyncHealthHead]
+  last_applied_local_heads:     [SyncHealthHead]
+  last_session_at:              str                # RFC 3339 of the last completed session either way; ""=none since start
+  unshared_commits:             u64                # commits here the peer lacked at that session; 0=none or no session
+}
+
+RepoSyncHealth = {
+  state:               RepoSyncHealthState
+  stale_after_seconds: u64                 # s; freshness threshold
+  peers:               [SyncPeerHealth]
+}
+
+RepoOpenResult = {
+  path:       str  # db.foundry path
+  name:       str
+  read_write: bool
+}
+
+OpenRepoInput = {
+  path:       str  # db.foundry path
+  read_write: bool
+}
+
+ResetRepoInput = {
+  repo_name: str # repository name (required)
+  author?:   str # deprecated, ignored: the author is the verified caller
+}

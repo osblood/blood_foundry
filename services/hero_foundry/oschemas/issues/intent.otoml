@@ -1,0 +1,251 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_foundry"
+domain  = "issues"
+summary = "Projects and their issues, milestones, boards and labels, stored as OSIS rows in a foundry of each project's choosing."
+source_hash = "sha256:0fa503e12d458831dc8d92c1c726b4da951798ba1ee0c7c5611bfc1aa6c38e78"
+
+purposes = [
+  "list all projects across all foundries",
+  "Start a new issue in the alpha project",
+  "move issue #42 to the 'In Progress' column",
+  "delete the milestone 'v1.0'",
+  "how do I change the priority of an issue?",
+  "May I add a comment to an issue?",
+  "which milestones are still open?",
+  "Milestone 'v2.0' has no due date",
+  "Issue #3 has a typo in the title",
+  "Board 'Sprint 5' has no columns",
+  "I need a list of bugs assigned to me from project alpha",
+  "Retire the old project 'legacy'",
+  "fetch the label names for project epsilon",
+  "Where do I find the list of projects?",
+  "issue #7 needs to be reopened for further discussion",
+  "show milestones on beta",
+  "add a column 'Testing' to board 'Sprint 10'",
+  "the critical label should be removed from project gamma",
+  "display all milestones in project prod",
+  "Set label color to red for label 'bug'",
+]
+
+[[method]]
+name    = "project_list"
+summary = "── projects ── every project in every foundry this caller can reach"
+purposes = [
+  "Where is project bar in the project list",
+  "Fetch the complete project roster",
+]
+
+[[method]]
+name    = "project_get"
+summary = ""
+purposes = [
+  "Retrieve the project info for delta",
+  "Check the description of project theta",
+]
+
+[[method]]
+name    = "project_create"
+summary = "Creates the foundry too when it does not exist yet"
+purposes = [
+  "create a new project called 'omega'",
+  "can I start a new project named 'zeta'?",
+  "tried to create project 'eta' but got an error",
+  "New project creation for the team",
+  "set up a new project called lambda on the default branch",
+]
+
+[[method]]
+name    = "project_update"
+summary = ""
+purposes = [
+  "rename project old-name to new-name",
+  "Change the description of project nu to Updated desc",
+  "the project epsilon name did not update after I changed it",
+  "close project zeta and mark it as archived",
+  "set the state of project eta to closed",
+]
+
+[[method]]
+name    = "issue_list"
+summary = "── issues ──"
+purposes = [
+  "show all open issues that are assigned to me in the current project",
+  "how many bug issues exist in project alpha",
+  "show issues that are overdue in project delta",
+  "get all issues with critical priority from project beta",
+]
+
+[[method]]
+name    = "issue_get"
+summary = ""
+purposes = [
+  "look up issue number 10 in project beta",
+  "Get the status of issue 5 in project sigma",
+  "the issue number 20 in project delta is not loading",
+  "Need the complete issue record for 12 in project tau",
+]
+
+[[method]]
+name    = "issue_create"
+summary = ""
+purposes = [
+  "I cannot submit a new issue in project gamma",
+  "Add an issue to the current sprint in project omega",
+  "make a new issue titled 'update docs' in project delta",
+]
+
+[[method]]
+name    = "issue_update"
+summary = ""
+purposes = [
+  "change the priority of issue #3 to critical",
+  "can I move issue #4 to the 'In Review' column?",
+  "Move issue 12 to a different board column in project delta",
+  "Add the label 'urgent' to issue #6",
+  "assign a due date of 2025-02-01 to issue seven",
+]
+
+[[method]]
+name    = "issue_delete"
+summary = "Also deletes its comments"
+purposes = [
+  "remove issue #10 from project 'alpha'",
+  "can I delete issue #11?",
+  "issue #12 is still showing after deletion",
+  "erase issue thirteen from the system permanently",
+  "wipe issue #15 from project gamma",
+]
+
+[[method]]
+name    = "comment_list"
+summary = "── comments ── (ItemRef.sid = the issue)"
+purposes = [
+  "show me all comments on issue #24 in project alpha",
+  "how many comments does issue #21 have?",
+  "List the comments on issue 22 in project kappa",
+  "Comments from issue #23 are needed",
+  "fetch the comment thread for issue #25",
+]
+
+[[method]]
+name    = "comment_create"
+summary = ""
+purposes = [
+  "add a comment to issue #30",
+  "can I leave a note on issue #31?",
+  "my comment on issue #32 didn't appear",
+  "Reply to issue #33 with a note",
+  "post a comment saying 'fixed' on issue #34",
+]
+
+[[method]]
+name    = "comment_delete"
+summary = ""
+purposes = [
+  "remove comment sid 'c1' from issue #40",
+  "can I delete my own comment on issue #41?",
+  "the comment on issue #43 is still there after deletion",
+  "Erase a comment from issue #42",
+  "delete comment sid 'c2' in project 'alpha'",
+]
+
+[[method]]
+name    = "milestone_list"
+summary = "── milestones ──"
+purposes = [
+  "show all milestones in project 'alpha'",
+  "count how many milestones are currently open",
+  "the milestone list for project beta is empty",
+  "Milestones for project 'gamma' are required",
+  "fetch milestones from project 'delta'",
+]
+
+[[method]]
+name    = "milestone_set"
+summary = ""
+purposes = [
+  "set up a milestone called 'v2.0'",
+  "can I update the due date of milestone 'v1.0'?",
+  "the milestone 'v2.0' is missing its description",
+  "Create a milestone for the next release",
+  "add a milestone named v3.0 due next Friday in project alpha",
+]
+
+[[method]]
+name    = "milestone_delete"
+summary = ""
+purposes = [
+  "remove milestone 'v0.5' from project 'beta'",
+  "can I delete the milestone 'v1.0'?",
+  "milestone 'v2.0' is still listed after deletion",
+  "wipe milestone 'v4.0' from project epsilon",
+  "erase milestone sid m1 from project gamma",
+]
+
+[[method]]
+name    = "board_list"
+summary = "── boards ──"
+purposes = [
+  "display all boards belonging to project alpha",
+  "list the boards in project gamma",
+  "View the board list for project mu",
+  "I need the boards for project delta",
+  "fetch the boards from project epsilon",
+]
+
+[[method]]
+name    = "board_set"
+summary = ""
+purposes = [
+  "add a board named 'Sprint 7' to project alpha with default columns",
+  "can I change the columns of board 'Sprint 5'?",
+  "the board 'Sprint 6' has no columns defined",
+  "Set up a new board for the sprint",
+  "create board 'Sprint 7' with default columns in project 'alpha'",
+]
+
+[[method]]
+name    = "board_delete"
+summary = ""
+purposes = [
+  "remove board 'Sprint 1' from project 'alpha'",
+  "can I delete the board 'Backlog'?",
+  "the board 'Sprint 2' is still showing after I deleted it",
+  "Prepare to remove the old board 'Sprint 0'",
+  "delete board sid 'b1' in project 'beta'",
+]
+
+[[method]]
+name    = "label_list"
+summary = "── labels ──"
+purposes = [
+  "display all labels in project alpha",
+  "list all labels in project zeta",
+  "the label list is empty for project 'gamma'",
+  "Labels for project 'delta' are required",
+  "fetch labels from project 'epsilon'",
+]
+
+[[method]]
+name    = "label_set"
+summary = ""
+purposes = [
+  "set up a label called 'bug' with color red",
+  "can I change the color of label 'critical'?",
+  "the label 'feature' has no description in project gamma",
+  "Create a new label 'docs' for project 'alpha'",
+  "add a label named support with color 0d6efd in project beta",
+]
+
+[[method]]
+name    = "label_delete"
+summary = ""
+purposes = [
+  "remove label 'old' from project 'alpha'",
+  "can I delete the label 'deprecated'?",
+  "label 'test' is still present after deletion",
+  "Delete the label 'unused' from the project",
+  "delete the label 'wontfix' from project delta",
+]

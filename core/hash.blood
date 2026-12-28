@@ -1,0 +1,24 @@
+namespace foundry
+
+/// SHA3-256 of `data` in lowercase hex: the address of an artifact.
+pub fn sha3_hex(data: [u8]) -> str {
+    let h = std.crypto.Sha3_256.new()
+    h.update(data)
+    let d = h.finish()
+    std.enc.hex_32(d)
+}
+
+/// MD5 of `data` in lowercase hex: the checksum card of a manifest. It guards nothing.
+pub fn md5_hex(data: [u8]) -> str {
+    let d = std.crypto.md5(data)
+    std.enc.hex_str(d)
+}
+
+/// Whether `s` can be a hash, or the start of one.
+priv fn is_hex(s: str) -> bool {
+    if s.len() == 0 || s.len() > 64 { return false }
+    for i in 0..s.len() { if !is_hex_byte(s.byte(i)) { return false } }
+    true
+}
+
+priv fn is_hex_byte(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }

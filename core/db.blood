@@ -1,0 +1,74 @@
+/// The few calls on SQLite that everything here goes through.
+namespace foundry
+
+priv fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+priv fn num(n: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n) }
+priv fn real(f: f64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Real(f) }
+
+/// Runs one or more statements without values.
+priv fn script(mut r: Repo, sql: str) needs { std.sys.Fs } fails { Error } {
+    let _ = try { r.db.exec(sql)? } catch { e => fail .Db(e) }
+}
+
+/// Runs one statement that changes rows, and gives how many.
+priv fn run(mut r: Repo, sql: str, args: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { Error } {
+    try { r.db.exec_params(sql, args)? } catch { e => fail .Db(e) }
+}
+
+priv fn rows(mut r: Repo, sql: str, args: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { Error } {
+    try { r.db.query_params(sql, args)? } catch { e => fail .Db(e) }
+}
+
+/// The one number that a query asks for, or `.None` without a row.
+priv fn number(mut r: Repo, sql: str, args: [bsqlite.OwnedVal]) -> Option<i64> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, sql, args)?
+    if set.len() == 0 { return .None }
+    .Some(int_at(set, 0, 0)?)
+}
+
+/// The one text that a query asks for, or `.None` without a row.
+priv fn word(mut r: Repo, sql: str, args: [bsqlite.OwnedVal]) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, sql, args)?
+    if set.len() == 0 { return .None }
+    .Some(text_at(set, 0, 0)?)
+}
+
+priv fn int_at(set: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { Error } {
+    match set.rows[row].vals[col] { .Int(n) => n, .Real(f) => f.to_i64(), .Null => 0, _ => fail .Invalid("a column that is not a number") }
+}
+
+/// A whole number of days is stored as an integer, so both kinds come back.
+priv fn real_at(set: bsqlite.RowSet, row: u64, col: u64) -> f64 fails { Error } {
+    match set.rows[row].vals[col] { .Real(f) => f, .Int(n) => n.to_f64(), .Null => 0.0, _ => fail .Invalid("a column that is not a number") }
+}
+
+priv fn text_at(set: bsqlite.RowSet, row: u64, col: u64) -> str fails { Error } {
+    match set.rows[row].vals[col] {
+        .Text(b) | .Blob(b) => try { std.bytes.to_str(b)? } catch { _ => fail .Invalid("a column that is not text") },
+        .Int(n) => "$n",
+        .Real(f) => "$f",
+        .Null => "",
+    }
+}
+
+priv fn bytes_at(set: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> {
+    match set.rows[row].vals[col] { .Text(b) | .Blob(b) => b.clone(), _ => [] }
+}
+
+/// Every write goes through here: `body` lands whole, or not at all.
+@inline
+priv fn atomic<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
+    if !r.writable { fail .ReadOnly }
+    script(mut r, "BEGIN IMMEDIATE")?
+    let landed = false
+    defer {
+        if !landed && r.db.is_in_transaction() {
+            // The failure that brought us here says more than one of the rollback.
+            let _ = try script(mut r, "ROLLBACK")
+        }
+    }
+    let out = body(mut r)?
+    script(mut r, "COMMIT")?
+    landed = true
+    out
+}

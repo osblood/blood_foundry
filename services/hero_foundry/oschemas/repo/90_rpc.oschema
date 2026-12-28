@@ -1,0 +1,212 @@
+# hero_foundry.repo — RPCs (/api/repo/rpc on rpc.sock)
+
+service RepoService {
+  version:     "1.0.0"
+  description: "Content operations (files, history, branches, tags, access, signing, sync) on one Fossil-style repo."
+
+  # ── files ──
+  repo_list_files(req: ListFilesInput) -> [FileEntry]
+    error: Refused | Forbidden | NotFound @readonly
+  # newest changed files first (staged, then committed), each with `modified`
+  repo_recent_files(req: RecentFilesInput) -> [FileEntry]
+    error: Refused | Forbidden | NotFound @readonly
+  repo_read_file(req: ReadFileInput)   -> FileContent
+    error: Refused | Forbidden | NotFound @readonly
+  # raw bytes as base64, up to 25 MiB; the text read above keeps its 1 MiB cap
+  repo_read_file_b64(req: ReadFileB64Input) -> FileContentB64
+    error: Refused | Forbidden | NotFound
+
+  # ── history ──
+  repo_list_commits(req: ListCommitsInput)              -> [CommitSummary]
+    error: Refused | Forbidden | NotFound @readonly
+  repo_get_commit(req: GetCommitInput)                  -> Commit
+    error: Refused | Forbidden | NotFound @readonly
+  repo_get_commit_diff(req: GetCommitDiffInput)         -> CommitDiff
+    error: Refused | Forbidden | NotFound @readonly
+  repo_list_files_at_commit(req: ListFilesAtCommitInput) -> [FileEntry]
+    error: Refused | Forbidden | NotFound @readonly
+  repo_read_file_at_commit(req: ReadFileAtCommitInput)   -> FileContent
+    error: Refused | Forbidden | NotFound @readonly
+  # raw bytes at a commit as base64, up to 25 MiB; same commit id rules as the text read
+  repo_read_file_at_commit_b64(req: ReadFileAtCommitInput) -> FileContentB64
+    error: Refused | Forbidden | NotFound @readonly
+
+  # ── branches ──
+  repo_list_branches(repo_name: str)          -> [str]
+    error: Refused | Forbidden | NotFound
+  repo_get_branch(req: RepoBranchRefInput)    -> Branch
+    error: Refused | Forbidden | NotFound @readonly
+  repo_create_branch(req: CreateBranchInput)  -> Branch
+    error: Refused | Forbidden | NotFound
+  repo_delete_branch(req: RepoBranchRefInput) -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── tags ──
+  repo_list_tags(repo_name: str)       -> [str]
+    error: Refused | Forbidden | NotFound
+  repo_get_tag(req: RepoTagRefInput)   -> Tag
+    error: Refused | Forbidden | NotFound
+  repo_create_tag(req: CreateTagInput) -> Tag
+    error: Refused | Forbidden | NotFound
+  repo_delete_tag(req: RepoTagRefInput) -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── file mutations (read-write repos only) ──
+  repo_write_file(req: WriteFileInput)              -> WriteResult
+    error: Refused | Forbidden | NotFound
+  repo_delete_file(req: RepoPathOpInput)            -> PathCommitResult
+    error: Refused | Forbidden | NotFound
+  # creates .gitkeep
+  repo_create_directory(req: RepoPathOpInput)       -> PathCommitResult
+    error: Refused | Forbidden | NotFound
+  # recursive; with if_empty only an empty folder
+  repo_delete_directory(req: RepoDeleteDirInput)    -> PathCommitResult
+    error: Refused | Forbidden | NotFound
+  repo_move_file(req: RepoPathPairOpInput)          -> SourceDestCommitResult
+    error: Refused | Forbidden | NotFound
+  repo_copy_file(req: RepoPathPairOpInput)          -> SourceDestCommitResult
+    error: Refused | Forbidden | NotFound
+  repo_find_files(req: FindFilesInput)              -> FindFilesResult
+    error: Refused | Forbidden | NotFound @readonly
+  repo_stat_file(req: StatFileInput)                -> StatResult
+    error: Refused | Forbidden | NotFound
+  repo_create_commit(req: CommitInput)              -> CommitResult
+    error: Refused | Forbidden | NotFound
+  # dry_run=true previews only
+  repo_merge_branches(req: MergeBranchesInput)      -> MergeReport
+    error: Refused | Forbidden | NotFound
+
+  # ── staged writes (trunk; committed by policy or repo_flush) ──
+  # durable, no commit; reads of trunk see it at once
+  repo_stage(req: StageInput)              -> StageResult
+    error: Refused | Forbidden | NotFound
+  # commit what is staged now
+  repo_flush(req: FlushInput)              -> FlushResult
+    error: Refused | Forbidden | NotFound
+  repo_staging_info(req: StagingInfoInput) -> StagingInfo
+    error: Refused | Forbidden | NotFound @readonly
+  # staged paths and staged deletes, no content read
+  repo_staged_paths(req: StagingInfoInput) -> StagedPaths
+    error: Refused | Forbidden | NotFound @readonly
+
+  # ── users (.foundry/users.toml on trunk) ──
+  repo_get_users(repo_name: str)     -> RepoUsersInfo
+    error: Refused | Forbidden | NotFound
+  # admin; commits .foundry/users.toml to trunk
+  repo_set_users(req: SetUsersInput) -> RepoUsersInfo
+    error: Refused | Forbidden | NotFound
+  # admin; updates listable/public_read/write_groups/admin_groups in .foundry/users.toml
+  repo_access_set(req: SetAccessInput) -> RepoUsersInfo
+    error: Refused | Forbidden | NotFound
+
+  # ── settings (.foundry/settings.toml on trunk) ──
+  repo_get_settings(repo_name: str)        -> RepoSettingsInfo
+    error: Refused | Forbidden | NotFound
+  # admin; commits .foundry/settings.toml to trunk
+  repo_set_settings(req: SetSettingsInput) -> RepoSettingsInfo
+    error: Refused | Forbidden | NotFound
+
+  # ── signing (policy is node-local) ──
+  repo_list_signatures(req: SignaturesInput)          -> [SignatureInfo]
+    error: Refused | Forbidden | NotFound
+  repo_get_signing_policy(repo_name: str)             -> SigningPolicy
+    error: Refused | Forbidden | NotFound
+  # admin; node-local
+  repo_set_signing_policy(req: SetSigningPolicyInput) -> SigningPolicy
+    error: Refused | Forbidden | NotFound
+  repo_get_signing_health(repo_name: str)             -> SigningHealth
+    error: Refused | Forbidden | NotFound
+  # against roster as of parent commit
+  repo_verify_commit(req: CommitRefInput)             -> CommitVerification
+    error: Refused | Forbidden | NotFound
+  # raw signed payload
+  repo_get_commit_manifest(req: CommitRefInput)       -> CommitManifest
+    error: Refused | Forbidden | NotFound
+
+  # ── sync (mycelium bus) ──
+  repo_sync_push(req: RepoSyncInput) -> SyncResult
+    error: Refused | Forbidden | NotFound
+  repo_sync_pull(req: RepoSyncInput) -> SyncResult
+    error: Refused | Forbidden | NotFound
+
+  # ── sync admission & routing ──
+  repo_get_sync_keys(repo_name: str)                          -> SyncKeysInfo
+    error: Refused | Forbidden | NotFound
+  repo_set_sync_keys(req: SetSyncKeysInput)                   -> SyncKeysInfo
+    error: Refused | Forbidden | NotFound
+  repo_get_sync_peers(repo_name: str)                         -> SyncPeersInfo
+    error: Refused | Forbidden | NotFound @readonly
+  repo_set_sync_peers(req: SetSyncPeersInput)                 -> SyncPeersInfo
+    error: Refused | Forbidden | NotFound
+  repo_get_replication_targets(repo_name: str)                -> ReplicationTargetsInfo
+    error: Refused | Forbidden | NotFound @readonly
+  # admin; commits .foundry/replication.toml to trunk
+  repo_set_replication_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo
+    error: Refused | Forbidden | NotFound
+
+  # ── sharing (node-local grants) ──
+  # resolves person via hero_router users.user_of; re-grant reactivates
+  repo_share_grant(req: ShareGrantInput)   -> RepoShareInvite
+    error: Refused | Forbidden | NotFound
+  # remote router call by joiner; admits read-only
+  repo_share_join(req: ShareJoinInput)     -> RepoShareJoined
+    error: Refused | Forbidden | NotFound
+  # false if no live grant
+  repo_share_revoke(req: ShareRevokeInput) -> bool
+    error: Refused | Forbidden | NotFound
+  # Can view / Can edit: writers of .foundry/users.toml; the owner's admins always stay (feedback_lhumina#272)
+  repo_share_set_edit(req: ShareEditInput) -> ShareGrant
+    error: Refused | Forbidden | NotFound
+  # live and revoked
+  repo_share_list(repo_name: str)          -> [ShareGrant] error: Refused | Forbidden | NotFound @readonly
+  # a two-way copy on another Hero of the same person; undone on failure (spec 9.2)
+  repo_sync_with_hero(req: SyncWithHeroInput)          -> SyncWithHero
+    error: Refused | Forbidden | NotFound
+  # removes that Hero's peer and admission; false if none
+  repo_stop_sync_with_hero(req: StopSyncWithHeroInput) -> bool
+    error: Refused | Forbidden | NotFound
+
+  # ── trash ──
+  # files move to the hidden .trash folder on trunk, named as Navigator Files names them
+  repo_trash_file(req: TrashInput)         -> TrashResult
+    error: Refused | Forbidden | NotFound
+  # refuses a taken path unless on_clash=keep_both
+  repo_trash_restore(req: RestoreInput)    -> RestoreResult
+    error: Refused | Forbidden | NotFound
+  # the UI counts with .count
+  repo_trash_list(repo_name: str)          -> TrashListing error: Refused | Forbidden | NotFound @readonly
+  # forgets the named items, or all of them; bytes stay in history
+  repo_trash_empty(req: TrashEmptyInput)   -> TrashEmptyResult
+    error: Refused | Forbidden | NotFound
+
+  # ── health & locks ──
+  repo_get_info(repo_name: str)              -> RepoInfo
+    error: Refused | Forbidden | NotFound
+  repo_rebuild_metadata(repo_name: str)      -> RepoInfo
+    error: Refused | Forbidden | NotFound
+  repo_get_health(repo_name: str)            -> RepoHealth
+    error: Refused | Forbidden | NotFound
+  repo_get_sync_completeness(repo_name: str) -> RepoSyncCompleteness
+    error: Refused | Forbidden | NotFound
+  repo_get_sync_health(repo_name: str)       -> RepoSyncHealth
+    error: Refused | Forbidden | NotFound
+  repo_list_write_locks(repo_name: str)      -> RepoWriteLocks
+    error: Refused | Forbidden | NotFound
+
+  # ── one file ──
+  # admin; SLOW; commits staged writes, checks every object; node-local keys, peers, grants and signing policy are not in it
+  repo_export(repo_name: str)       -> ExportResult
+    error: Refused | Forbidden | NotFound
+  # admin of this Hero (of the repository to merge); SLOW; the whole file is checked before anything is written
+  repo_import(req: ImportInput)     -> ImportResult
+    error: Refused | Forbidden | NotFound
+
+  # ── raw lifecycle (bypasses server cache) ──
+  repo_init(path: str)             -> RepoOpenResult
+    error: Refused | Forbidden | NotFound
+  repo_open(req: OpenRepoInput)    -> RepoOpenResult
+    error: Refused | Forbidden | NotFound
+  # flushes staged; new parentless root commit with README
+  repo_reset(req: ResetRepoInput)  -> bool
+    error: Refused | Forbidden | NotFound
+}

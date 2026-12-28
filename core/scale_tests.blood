@@ -1,0 +1,22 @@
+namespace foundry
+
+test "many files, and many commits on them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
+        let r = fresh()?
+        defer Repo.close(move r)
+        let files: Vec<File> = [File.text("dir${i % 50}/file$i", "content $i") for i in 0u64..5000u64]
+        let t0 = std.perf.now_ns()
+        let one = r.change(Change { author: "ada", message: "", put: move files })?
+        let t1 = std.perf.now_ns()
+        for i in 0..20u64 { let _ = put(mut r, "dir1/file1", "again $i")? }
+        let t2 = std.perf.now_ns()
+        let tip = r.tip("")?
+        for i in 0..1000u64 { assert r.stat(tip, "dir${i % 50}/file$i")? is .Some(_) }
+        let t3 = std.perf.now_ns()
+        assert r.folder(tip, "dir1")?.files.len() == 100 && r.folder(tip, "")?.folders.len() == 50
+        assert r.file_log(tip, "dir1/file1", 100)?.len() == 21
+        assert r.diff(one, tip, DiffOptions {})?.len() == 1
+        assert count(mut r, "SELECT count(*) FROM mlink")? == 21 * 5000
+        std.sys.Stdio.eprintln("first commit ${(t1 - t0) / 1_000_000} ms, each next ${(t2 - t1) / 20_000_000} ms, 1000 stats ${(t3 - t2) / 1_000_000} ms")
+    }
+}

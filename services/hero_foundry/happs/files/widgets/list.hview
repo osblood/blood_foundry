@@ -1,0 +1,34 @@
+# The Files list: one row per file or folder, and the bar above it.
+
+# The bar over the title: when rows are picked or work is running it covers the
+# header (the place it is written in, which holds it with `position:relative`),
+# so it takes no room of its own and a pick never moves the rows under it.
+# With nothing to show it is nothing: no empty band between header and rows.
+component SelectionBar(count: int, total: int, busy: string = "", note: string = "")
+    event clear()
+    El class="selbar" style=((count > 0 || busy != "") ? "position:absolute;z-index:3;left:12px;right:12px;top:14px;height:52px;margin:0;box-sizing:border-box;background:var(--bg);flex-wrap:nowrap;align-items:center;gap:6px;padding:0 12px;overflow:hidden;white-space:nowrap" : "display:none")
+        if busy != ""
+            Spinner
+            El busy tag="span" class="mut" style="font-size:13px"
+        elif count > 0
+            El tag="button" class="ib" label="Clear the selection" title="Clear the selection"
+                on click: emit clear()
+                Icon "x" size=15
+            El (string(count) + " selected") tag="b" style="font-size:13px;font-weight:600;margin-right:6px"
+            # The actions never shrink out of sight: a narrow window that hid Open and More
+            # left Move to Trash where Open had been, and a tap meant for Open trashed the
+            # file (ux 1217). The one in `act` (Trash, Delete) follows the others, never at
+            # the far right: the bar covers the header, and its right end is where the
+            # header's Up, Search and ⋯ are (vis 1217: a click meant for ⋯ trashed a file).
+            # In a narrow window the view puts it in More instead (`act` is then empty).
+            El style="display:flex;align-items:center;gap:2px;flex:none"
+                slot
+            El style="display:flex;align-items:center;gap:2px;flex:none;margin-left:12px"
+                slot act
+            # Kept empty: the room over the header's Up, Search and ⋯.
+            El style=(ui.width < 600 ? "flex:1 1 0;min-width:0" : "flex:1 0 128px")
+        elif note != ""
+            El note tag="span" class="mut" style="font-size:13px"
+        if count == 0 || busy != ""
+            El style="margin-left:auto;display:flex;align-items:center;gap:6px"
+                slot end

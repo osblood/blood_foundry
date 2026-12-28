@@ -1,0 +1,186 @@
+# hero_foundry.issues — projects (issue spaces) and their issues, milestones,
+# boards and labels.
+#
+# A project keeps its data in a foundry repository of its own choosing, under
+# `_meta/projects/<slug>/` on the project's branch, as OSIS rows:
+#
+#   _meta/projects/<slug>/project/<sid>.otoml      the project itself (one row)
+#   _meta/projects/<slug>/issue/<sid>.otoml
+#   _meta/projects/<slug>/issue_comment/<sid>.otoml
+#   _meta/projects/<slug>/milestone/<sid>.otoml
+#   _meta/projects/<slug>/board/<sid>.otoml
+#   _meta/projects/<slug>/label/<sid>.otoml
+#
+# One foundry can hold many projects, or a project can have a foundry to
+# itself. Projects are found by scanning the foundries for
+# `_meta/projects/*/project/`, so a synced foundry brings its projects along.
+
+IssueStatus    = "open" | "in_progress" | "closed"
+Priority       = "critical" | "major" | "minor" | "low"
+Scheduling     = "now" | "next" | "later"
+IssueType      = "story" | "bug" | "changerequest" | "question" | "feature" | "requirement" | "task" | "epic" | "docs"
+ContainerState = "open" | "closed"
+
+Project = {
+  id:          str  # "<foundry>/<slug>": the handle every other call takes
+  slug:        str  # folder under _meta/projects/
+  name:        str
+  description: str
+  foundry:     str  # the repository holding the project's data
+  branch:      str
+  state:       ContainerState
+  created_at:  otime
+}
+
+Issue = {
+  sid:          str
+  number:       u32   # per-project sequential (#1, #2, ...)
+  title:        str
+  body:         str
+  status:       IssueStatus
+  priority?:    Priority
+  scheduling?:  Scheduling
+  issue_type?:  IssueType
+  labels:       [str]
+  milestone_sid: str  # ""=none
+  board_sid:    str   # ""=none
+  board_column: str   # ""=none
+  assignees:    [str]
+  author:       str
+  due_date?:    otime # deadline
+  created_at:   otime
+  updated_at:   otime
+  closed_at?:   otime
+}
+
+IssueComment = {
+  sid:        str
+  issue_sid:  str
+  author:     str
+  body:       str
+  created_at: otime
+}
+
+Milestone = {
+  sid:         str
+  title:       str
+  description: str
+  state:       ContainerState
+  due_date?:   otime # deadline
+}
+
+# A kanban board with ordered columns.
+Board = {
+  sid:         str
+  title:       str
+  description: str
+  state:       ContainerState
+  columns:     [str]
+}
+
+Label = {
+  sid:         str
+  name:        str
+  color:       str  # hex, e.g. "#0d6efd"; ""=neutral
+  description: str
+}
+
+ProjectNew = {
+  name:        str
+  description: str
+  foundry:     str   # ""=a new foundry named after the project
+  branch?:     str   # ?=trunk
+}
+
+ProjectChange = {
+  project:      str  # "<foundry>/<slug>"
+  name?:        str
+  description?: str
+  state?:       ContainerState
+}
+
+ProjectRef = {
+  project: str  # "<foundry>/<slug>"
+}
+
+ItemRef = {
+  project: str
+  sid:     str
+}
+
+IssueFilter = {
+  project:        str
+  status?:        IssueStatus  # ?=any
+  priority?:      Priority
+  scheduling?:    Scheduling
+  issue_type?:    IssueType
+  label?:         str
+  milestone_sid?: str
+  board_sid?:     str
+  query?:         str    # case-insensitive match on title and body
+  due_before?:    otime  # only issues with a deadline before this instant
+}
+
+IssueNew = {
+  project:        str
+  title:          str
+  body:           str
+  priority?:      Priority
+  scheduling?:    Scheduling
+  issue_type?:    IssueType
+  labels:         [str]
+  milestone_sid?: str
+  assignees:      [str]
+  author?:        str   # deprecated, ignored: the author is the verified caller
+  due_date?:      otime # deadline
+}
+
+IssueChange = {
+  project:        str
+  sid:            str
+  title?:         str
+  body?:          str
+  status?:        IssueStatus
+  priority?:      Priority
+  scheduling?:    Scheduling
+  issue_type?:    IssueType
+  labels?:        [str]
+  milestone_sid?: str  # ""=none
+  board_sid?:     str  # ""=none
+  board_column?:  str
+  assignees?:     [str]
+  due_date?:      otime # 0=clear the deadline; absent=unchanged
+}
+
+CommentNew = {
+  project:   str
+  issue_sid: str
+  author?:   str  # deprecated, ignored: the author is the verified caller
+  body:      str
+}
+
+MilestoneSpec = {
+  project:     str
+  sid?:        str  # ?=create
+  title:       str
+  description: str
+  state:       ContainerState
+  due_date?:   otime # deadline; absent=none (set replaces the record)
+}
+
+BoardSpec = {
+  project:     str
+  sid?:        str  # ?=create
+  title:       str
+  description: str
+  state:       ContainerState
+  columns:     [str]  # []=Backlog, In Progress, Review, Done
+}
+
+LabelSpec = {
+  project:     str
+  sid?:        str  # ?=create
+  name:        str
+  color:       str
+  description: str
+}

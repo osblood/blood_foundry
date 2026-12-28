@@ -1,0 +1,40 @@
+# hero_foundry.repo — branches and tags
+
+Branch = {
+  name:    str
+  tip:     str # tip commit hash
+  created: str # tip timestamp (ISO-ish)
+  author:  str # tip author
+}
+
+RepoBranchRefInput = {
+  repo_name: str # repository name (required)
+  name:      str
+}
+
+CreateBranchInput = {
+  repo_name:   str # repository name (required)
+  name:        str
+  from_branch: str # ""="trunk"
+  author?:     str # deprecated, ignored: the author is the verified caller
+}
+
+Tag = {
+  name:    str
+  commit:  str
+  created: str # commit timestamp (ISO-ish)
+  author:  str # commit author
+}
+
+RepoTagRefInput = {
+  repo_name: str # repository name (required)
+  name:      str
+}
+
+CreateTagInput = {
+  repo_name: str # repository name (required)
+  name:      str
+  author?:   str # deprecated, ignored: the author is the verified caller
+  at_branch: str # ""=use at_commit
+  at_commit: str # ignored if at_branch set
+}

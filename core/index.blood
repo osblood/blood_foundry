@@ -1,0 +1,205 @@
+/// The tables that make history quick to read. All of it can be made again from the artifacts.
+namespace foundry
+
+/// Says that commits are in a file whose `mlink` rows may be missing some files. A file made
+/// before this table was there cannot say it, so each of its commits is looked at once.
+priv fn add_incomplete_table(mut r: Repo) needs { std.sys.Fs } fails { Error } {
+    if has_table(mut r, "mlink_incomplete")? { return }
+    atomic(mut r) { mut r =>
+        script(mut r, "CREATE TABLE mlink_incomplete(mid INTEGER PRIMARY KEY)")?
+        script(mut r, "INSERT INTO mlink_incomplete(mid) SELECT objid FROM event WHERE type = 'ci'")?
+    }?
+}
+
+priv fn add_event(mut r: Repo, kind: str, rid: i64, mtime: f64, user: str, comment: str) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut r, "INSERT INTO event(type, objid, mtime, user, comment) VALUES (?1, ?2, ?3, ?4, ?5)", [txt(kind), num(rid), real(mtime), txt(user), txt(comment)])?
+}
+
+/// The first of `parents` is the one the commit follows; the others were merged in.
+priv fn add_parent(mut r: Repo, parent: i64, child: i64, first: bool, mtime: f64) needs { std.sys.Fs } fails { Error } {
+    let _ = run(mut r, "INSERT OR IGNORE INTO plink(pid, cid, isprim, mtime) VALUES (?1, ?2, ?3, ?4)", [num(parent), num(child), bsqlite.OwnedVal.bool(first), real(mtime)])?
+    let _ = run(mut r, "DELETE FROM leaf WHERE rid = ?1", [num(parent)])?
+}
+
+priv fn tag_id(mut r: Repo, name: str) -> i64 needs { std.sys.Fs } fails { Error } {
+    if number(mut r, "SELECT tagid FROM tag WHERE tagname = ?1", [txt(name)])? is .Some(id) { return id }
+    let _ = run(mut r, "INSERT INTO tag(tagname) VALUES (?1)", [txt(name)])?
+    r.db.last_insert_rowid()
+}
+
+/// `source` is the artifact that says it.
+priv fn put_tag(mut r: Repo, name: str, kind: TagKind, on: i64, source: i64, mtime: f64, value: Option<str>) needs { std.sys.Fs } fails { Error } {
+    let id = tag_id(mut r, name)?
+    let code: i64 = match kind { .Cancel => 0, .Single => 1, .Passed => 2 }
+    let held = match value { .Some(v) => txt(v), .None => bsqlite.OwnedVal.Null }
+    let _ = run(mut r, "INSERT OR REPLACE INTO tagxref(tagid, tagtype, rid, mtime, value, srcid, origid) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?3)", [num(id), num(code), num(on), real(mtime), move held, num(source)])?
+}
+
+priv fn path_id(mut r: Repo, path: str) -> i64 needs { std.sys.Fs } fails { Error } {
+    if number(mut r, "SELECT fnid FROM filename WHERE name = ?1", [txt(path)])? is .Some(id) { return id }
+    let _ = run(mut r, "INSERT INTO filename(name) VALUES (?1)", [txt(path)])?
+    r.db.last_insert_rowid()
+}
+
+/// Writes which files a commit has. A file whose content is not here gets no row, and the commit
+/// is marked: a rebuild looks again when the content has come.
+priv fn index_files(mut r: Repo, rid: i64, entries: Vec<Entry>) needs { std.sys.Fs } fails { Error } {
+    let whole = true
+    for e in entries {
+        match number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(e.hash)])? {
+            .Some(content) => {
+                let path = path_id(mut r, e.path)?
+                let _ = run(mut r, "INSERT INTO mlink(mid, fid, fnid) VALUES (?1, ?2, ?3)", [num(rid), num(content), num(path)])?
+            }
+            .None => whole = false,
+        }
+    }
+    if whole {
+        let _ = run(mut r, "DELETE FROM mlink_incomplete WHERE mid = ?1", [num(rid)])?
+    } else {
+        let _ = run(mut r, "INSERT OR IGNORE INTO mlink_incomplete(mid) VALUES (?1)", [num(rid)])?
+    }
+}
+
+/// Gives commit `to` the files of commit `from`, but not those in `except`. False, and nothing
+/// was written, when the rows of `from` are not known to be whole.
+priv fn copy_files(mut r: Repo, from: i64, to: i64, except: Vec<str>) -> bool needs { std.sys.Fs } fails { Error } {
+    if number(mut r, "SELECT mid FROM mlink_incomplete WHERE mid = ?1", [num(from)])? is .Some(_) { return false }
+    let _ = run(mut r, "INSERT INTO mlink(mid, fid, fnid, pid) SELECT ?1, fid, fnid, pid FROM mlink WHERE mid = ?2", [num(to), num(from)])?
+    for path in except {
+        let id = path_id(mut r, path)?
+        let _ = run(mut r, "DELETE FROM mlink WHERE mid = ?1 AND fnid = ?2", [num(to), num(id)])?
+    }
+    true
+}
+
+/// What a rebuild did.
+@derive(Copy, Eq, Show)
+pub struct Rebuilt {
+    /// Commits that are visible now and were not.
+    pub commits: u64 = 0
+    /// Commits that had missing content, and were looked at again.
+    pub looked_again: u64 = 0
+    /// Artifacts that cannot be read, or that start as a commit and are none.
+    pub skipped: u64 = 0
+}
+
+/// Makes the index from the artifacts, for every commit that has none yet.
+pub fn Repo.rebuild(mut r: Repo) -> Rebuilt needs { std.sys.Fs } fails { Error } {
+    atomic(mut r) { mut r => rebuild_in(mut r)? }?
+}
+
+/// Throws the index away and makes it again. What is only in the index goes: which branches were
+/// closed, and which tags were taken off.
+pub fn Repo.rebuild_all(mut r: Repo) -> Rebuilt needs { std.sys.Fs } fails { Error } {
+    atomic(mut r) { mut r =>
+        for table in ["event", "plink", "tagxref", "tag", "mlink", "filename", "leaf", "sigxref", "mlink_incomplete"] { script(mut r, "DELETE FROM $table")? }
+        rebuild_in(mut r)?
+    }?
+}
+
+priv fn rebuild_in(mut r: Repo) -> Rebuilt needs { std.sys.Fs } fails { Error } {
+    let done = Rebuilt {}
+    let again = rows(mut r, "SELECT mid FROM mlink_incomplete ORDER BY mid", [])?
+    for i in 0..again.len() {
+        let rid = int_at(again, i, 0)?
+        done.looked_again += 1
+        // One that still cannot be read keeps its mark.
+        let .Ok(entries) = (try entries_of(mut r, rid)) else { continue }
+        let _ = run(mut r, "DELETE FROM mlink WHERE mid = ?1", [num(rid)])?
+        index_files(mut r, rid, entries)?
+    }
+    let fresh = rows(mut r, "SELECT rid FROM blob WHERE rid NOT IN (SELECT objid FROM event) AND rid NOT IN (SELECT rid FROM sigxref) ORDER BY rid", [])?
+    let waiting: Vec<(i64, Manifest)> = []
+    let controls: Vec<(i64, Manifest)> = []
+    for i in 0..fresh.len() {
+        let rid = int_at(fresh, i, 0)?
+        let content = match (try content_of(mut r, rid)) {
+            .Ok(c) => c,
+            .Err(.Db(e)) => fail .Db(e),
+            .Err(_) => { done.skipped += 1; continue }
+        }
+        if is_signature(content) {
+            if (try Signature.parse(content)) is .Ok(s) { index_signature(mut r, rid, s)? } else { done.skipped += 1 }
+            continue
+        }
+        if !is_manifest(content) { continue }
+        match (try Manifest.parse(content)) {
+            .Ok(m) => if is_control(m, content) { controls.push((rid, m.clone())) } else { waiting.push((rid, m.clone())) },
+            .Err(_) => done.skipped += 1,
+        }
+    }
+    // A commit can take its branch from its parent, so parents go first, in whatever order they came.
+    let place: Map<str, u64> = Map.new()
+    for i in 0..waiting.len() { place.insert(hash_of(mut r, waiting[i].0)?, i) }
+    let state: Vec<u8> = Vec.filled<u8>(waiting.len(), 0)
+    for i in 0..waiting.len() {
+        let stack: Vec<u64> = [i]
+        while stack.len() > 0 {
+            let at = stack[stack.len() - 1]
+            if state[at] == 0 {
+                state[at] = 1
+                for p in waiting[at].1.parents { if place.get_cloned(p) is .Some(k) && state[k] == 0 { stack.push(k) } }
+                continue
+            }
+            stack.truncate(stack.len() - 1)
+            if state[at] == 2 { continue }
+            state[at] = 2
+            index_commit(mut r, waiting[at].0, waiting[at].1)?
+            done.commits += 1
+        }
+    }
+    for (rid, m) in controls {
+        let mtime = julian(time_ms(m.time) ?? 0)
+        let about: str = ""
+        for card in m.tags {
+            let .Some(t) = Tag.parse(card) else { continue }
+            // The commit it is on may not be here yet: then the next rebuild puts it.
+            let .Some(on) = number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(t.target)])? else { continue }
+            put_tag(mut r, t.name, t.kind, on, rid, mtime, t.value)?
+            let from: u64 = if t.name.starts_with("sym-") { 4 } else { 0 }
+            about = "Add tag ${t.name[from..t.name.len()]}"
+        }
+        if about.len() > 0 { add_event(mut r, "g", rid, mtime, m.author, about)? }
+    }
+    script(mut r, "DELETE FROM leaf")?
+    script(mut r, "INSERT INTO leaf SELECT objid FROM event WHERE type = 'ci' AND objid NOT IN (SELECT pid FROM plink)")?
+    done
+}
+
+/// A time that cannot be read is 1970 on every copy, so all copies agree on what is newest.
+priv fn index_commit(mut r: Repo, rid: i64, m: Manifest) needs { std.sys.Fs } fails { Error } {
+    let mtime = julian(time_ms(m.time) ?? 0)
+    add_event(mut r, "ci", rid, mtime, m.author, m.message)?
+    let parent: Option<i64> = .None
+    for i in 0..m.parents.len() {
+        let .Some(p) = number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(m.parents[i])])? else { continue }
+        if i == 0 { parent = .Some(p) }
+        add_parent(mut r, p, rid, i == 0, mtime)?
+    }
+    for card in m.tags {
+        let .Some(t) = Tag.parse(card) else { continue }
+        // The branch is put below, by one rule.
+        if t.target != "*" || t.name == "branch" { continue }
+        put_tag(mut r, t.name, t.kind, rid, rid, mtime, t.value)?
+    }
+    let branch = match branch_of_tags(m.tags) {
+        .Some(b) => b,
+        .None => match parent { .Some(p) => branch_of(mut r, p)?, .None => TRUNK },
+    }
+    put_tag(mut r, "branch", .Passed, rid, rid, mtime, .Some(branch.clone()))?
+    put_tag(mut r, "sym-$branch", .Passed, rid, rid, mtime, .None)?
+    let entries = match (try entries_of(mut r, rid)) {
+        .Ok(e) => e,
+        .Err(_) => {
+            let _ = run(mut r, "INSERT OR IGNORE INTO mlink_incomplete(mid) VALUES (?1)", [num(rid)])?
+            return
+        }
+    }
+    index_files(mut r, rid, entries)?
+}
+
+/// The branch that a commit is on.
+priv fn branch_of(mut r: Repo, rid: i64) -> str needs { std.sys.Fs } fails { Error } {
+    word(mut r, "SELECT x.value FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE x.rid = ?1 AND t.tagname = 'branch' AND x.tagtype > 0", [num(rid)])? ?? TRUNK
+}

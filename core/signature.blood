@@ -1,0 +1,57 @@
+/// A signature is an artifact beside the commit it signs, so it never changes the commit's hash.
+namespace foundry
+
+pub const COMMIT_PURPOSE: str = "foundry_commit"
+
+@derive(Eq, Show)
+pub struct Signature {
+    /// The hash of the signed artifact.
+    pub target: str
+    /// The key that signed, in lowercase hex.
+    pub fingerprint: str
+    pub purpose: str = COMMIT_PURPOSE
+    pub time: str
+    /// The detached OpenPGP signature, in its text form.
+    pub armored: str
+}
+
+/// The cards. There is never a U card: that is what keeps it from being read as a commit.
+pub fn Signature.text(s: Signature) -> str {
+    let out: str = ""
+    push_card(mut out, "D", s.time)
+    push_card(mut out, "G", escape(s.armored))
+    push_card(mut out, "K", std.text.lower(s.fingerprint))
+    push_card(mut out, "P", s.purpose)
+    push_card(mut out, "S", s.target)
+    let sum = md5_hex(out)
+    push_card(mut out, "Z", sum)
+    out
+}
+
+pub fn is_signature(content: [u8]) -> bool {
+    let .Ok(text) = (try std.bytes.to_str(content)) else { return false }
+    has_card(text, "G ") && has_card(text, "S ") && has_card(text, "K ") && has_card(text, "Z ") && !has_card(text, "U ")
+}
+
+/// Reads a signature artifact, and checks its Z card. Cards it does not know are left alone.
+pub fn Signature.parse(content: [u8]) -> Signature fails { Error } {
+    let text = try { std.bytes.to_str(content)? } catch { _ => fail .Invalid("a signature that is not text") }
+    let s = Signature { target: "", fingerprint: "", purpose: "", time: "", armored: "" }
+    for line in std.text.split_views(text, "\n") {
+        if line.len() < 2 || line.byte(1) != ' ' { continue }
+        let value = line[2..line.len()].clone()
+        match line.byte(0) {
+            'D' => s.time = value.clone(),
+            'G' => s.armored = unescape(value),
+            'K' => s.fingerprint = value.clone(),
+            'P' => s.purpose = value.clone(),
+            'S' => s.target = value.clone(),
+            _ => {}
+        }
+    }
+    if s.target.len() == 0 || s.fingerprint.len() == 0 || s.purpose.len() == 0 || s.time.len() == 0 || s.armored.len() == 0 {
+        fail .Invalid("a signature that misses a card")
+    }
+    if !sum_holds(content) { fail .Invalid("a signature whose checksum (Z) is wrong") }
+    s
+}

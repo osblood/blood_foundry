@@ -1,0 +1,129 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_foundry"
+domain  = "websync"
+summary = "Selective PCRE-filtered rsync-style file sync over Mycelium messages."
+source_hash = "sha256:62e999761a851d645daf92240b89711084050ec8f1fecce33a75df23036378c0"
+
+purposes = [
+  "enable websync for the documentation repository",
+  "display websync status for all repos",
+  "configure websync to sync only .txt files",
+  "block a user from writing via websync",
+  "need to see which files websync will transfer",
+  "restrict websync to sync only specific branches",
+  "is there a websync filter preview available",
+  "my websync session keeps failing with forbidden",
+  "the websync sync is slow due to many excluded files",
+  "I can't see any repos in websync list",
+  "share a websync folder read-only from my foundry repo",
+  "want to set up websync for automated deployment",
+  "sync files between repositories using websync",
+  "control which files websync sends over the network",
+  "check websync active sessions",
+  "get websync stats for capacity planning",
+  "remove websync config for the retired service",
+  "expose the /public directory on branch main via websync",
+  "update websync config from CI pipeline",
+  "verify websync is enabled after deployment",
+]
+
+[[method]]
+name    = "websync_config_set"
+summary = "Admin"
+purposes = [
+  "switch websync to allow writes for the analytics repo",
+  "limit websync to only the stable branch",
+  "make websync require commit on the release branch",
+  "I want to allow delete in websync for repo test",
+  "increase the maximum file size for websync to 50MB",
+]
+
+[[method]]
+name    = "websync_config_get"
+summary = "Admin"
+purposes = [
+  "show the current websync config for repo prod",
+  "what is the current websync enabled state?",
+  "I need to check if websync is configured for this repo",
+  "get the websync settings to verify filter patterns",
+  "retrieve websync config for repo 'app-backend'",
+]
+
+[[method]]
+name    = "websync_config_delete"
+summary = "Admin"
+purposes = [
+  "disable websync for the old staging repo",
+  "how do I completely remove websync config?",
+  "websync config is corrupted, need to reset it",
+  "clear all websync settings for a decommissioned repo",
+  "delete websync config for repo 'legacy'",
+]
+
+[[method]]
+name    = "websync_filter_preview"
+summary = "Admin"
+purposes = [
+  "preview which files would be included with new filter",
+  "see how much disk space a new websync exclude pattern saves",
+  "is my websync filter preview truncated because there are too many files",
+  "test a PCRE include pattern for websync before committing",
+  "run filter preview for repo 'docs' with includes '*.md'",
+]
+
+[[method]]
+name    = "websync_expose_path"
+summary = "Admin"
+purposes = [
+  "grant read access to the websync /assets folder for the designer",
+  "make a subdirectory publicly readable in websync",
+  "my websync exposed path is not reachable by the collaborator",
+  "share a folder via websync read-only for a team member",
+  "provide websync read access to /config on stable branch for a specific person",
+]
+
+[[method]]
+name    = "websync_list_repos"
+summary = ""
+purposes = [
+  "list all repos enabled for websync",
+  "which repos have websync turned on?",
+  "display the active websync repositories",
+  "get an overview of all synced repositories",
+  "show me the websync-enabled repositories",
+]
+
+[[method]]
+name    = "websync_list_tree"
+summary = ""
+purposes = [
+  "browse the websync repo directory tree on main",
+  "what files are in the websync repo root",
+  "the websync tree listing is missing directories",
+  "inspect websync repo contents without cloning",
+  "display the websync file tree for repo 'lib' including subdirectories",
+]
+
+[[method]]
+name    = "websync_sessions_list"
+summary = ""
+purposes = [
+  "show active websync sessions",
+  "how many websync sessions are running right now?",
+  "too many idle websync sessions are open",
+  "monitor the current websync session connections",
+  "retrieve websync sessions for a specific repository",
+]
+
+[[method]]
+name    = "websync_stats"
+summary = ""
+purposes = [
+  "show websync statistics",
+  "what is the total data transferred via websync?",
+  "the websync stats show zero active sessions but we know there are",
+  "retrieve cumulative websync data transfer totals",
+  "fetch websync stats at end of shift",
+]

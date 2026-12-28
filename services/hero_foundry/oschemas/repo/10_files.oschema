@@ -1,0 +1,49 @@
+# hero_foundry.repo — file listing and reading
+
+FileEntry = {
+  name:        str
+  path:        str  # rel: repo root
+  is_dir:      bool
+  size:        u64  # bytes; 0=dir
+  hash:        str  # ""=dir
+  permissions: u32  # unix mode; 0=untracked
+  modified?:   u64  # unix s from core's file time; absent for a folder or an older server
+}
+
+ListFilesInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  directory: str # ""=root
+}
+
+RecentFilesInput = {
+  repo_name: str  # repository name (required)
+  branch?:   str  # ?=trunk
+  limit?:    u32  # ?=50; clamped to 1..200
+  directory?: str # ?=whole repo; refused when absolute or holding `..`, a backslash or NUL
+}
+
+FileContent = {
+  path:     str
+  content?: str          # ?=binary
+  size:     u64          # bytes
+  encoding: FileEncoding
+}
+
+ReadFileInput = {
+  repo_name: str # repository name (required)
+  branch:    str
+  path:      str # rel: repo root
+}
+
+ReadFileB64Input = {
+  repo_name: str # repository name (required)
+  revision?: str # ?=trunk; a branch name
+  path:      str # rel: repo root
+}
+
+FileContentB64 = {
+  content: str # standard base64 of the raw bytes, binary-safe
+  size:    u64 # bytes, before encoding
+  sha256:  str # lower-case hex SHA-256 of the raw bytes
+}
