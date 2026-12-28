@@ -1,0 +1,280 @@
+/// When this foundry syncs by itself: soon after something was written, and once in a while. And
+/// the tasks of the server that do it.
+namespace foundry_server.sync
+
+priv const SWEEP_MS: i64 = 60_000
+priv const STALE_S: u64 = 180
+
+/// Does what is asked for, one after the other, until the task is ended.
+fn work(jobs: std.sync.Channel<Job>)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    loop {
+        match (try std.sync.Channel.recv(jobs)) {
+            .Err(_) => return,
+            .Ok(.Answer { came, first }) => answer(came, first),
+            .Ok(.Go { name, route, event }) => by_itself(name, route, event),
+            .Ok(.Join { code, name, route }) => {
+                let told = try with_peer(name, route.mycelium_pubkey, route.fingerprint)
+                let done: Result<str, str> = match told { .Ok(_) => .Ok(""), .Err(f) => .Err(f.text.clone()) }
+                Hub.join(code, .Some(Joined { name: name.clone(), done: .Some(done) }))
+            },
+        }
+    }
+}
+
+/// So many that `work` at the same time.
+fn crew(jobs: std.sync.Channel<Job>, n: u64)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    if n <= 1 { work(jobs); return }
+    scope {
+        let one = fork { work(jobs) }
+        crew(jobs, n - 1)
+        std.tasks.Task.cancel(move one)
+    }
+}
+
+/// Stays with rounds that are over until the other can miss nothing any more.
+fn stay(ends: std.sync.Channel<Wire>) needs { Bus, Hub, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let all: Vec<Wire> = []
+    loop {
+        if all.len() == 0 { match (try std.sync.Channel.recv(ends)) { .Ok(w) => all.push(w), .Err(_) => return } }
+        while std.sync.Channel.try_recv(ends) is .Ok(w) { all.push(w) }
+        let i: u64 = 0
+        while i < all.len() { if all[i].is_over() { finish(all[i]); let _ = all.swap_remove(i) catch { _ => break } } else { i += 1 } }
+        if (try std.tasks.sleep(std.time.millis(50))) is .Err(_) {
+            while std.sync.Channel.try_recv(ends) is .Ok(w) { all.push(w) }
+            for w in all { finish(w) }
+            return
+        }
+    }
+}
+
+/// Asks for the rounds that are due, until the task is ended.
+fn plan_rounds() needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    sweep_files()
+    let swept = clock_ms()
+    while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) {
+        for file in foundry_server.House.written() { announce(file) catch { _ => () } }
+        if clock_ms() - swept < SWEEP_MS { continue }
+        swept = clock_ms()
+        for name in foundry_server.names() ?? [] {
+            for r in peers_of(name) ?? [] { Hub.ask(.Go { name: name.clone(), route: r.clone(), event: false }) }
+        }
+    }
+}
+
+priv fn name_of_file(file: str) -> Option<str> needs { foundry_server.House, std.sys.Fs } {
+    for name in foundry_server.names() ?? [] { if (try foundry_server.file_of(name)) is .Ok(f) && f == file { return .Some(name.clone()) } }
+    .None
+}
+
+priv fn heads_of(name: str) -> Vec<(str, str)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    [(b.name.clone(), b.tip.clone()) for b in r.branches()?]
+}
+
+/// Tells the others of what was written. Those that have it already are not asked.
+priv fn announce(file: str) needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let .Some(name) = name_of_file(file) else { return }
+    let p = foundry_server.policy_at(file)?
+    let to = [r.clone() for r in peers_of(name)? if r.mode != "pull" || p.joined_from == .Some(r.fingerprint.clone())]
+    for s in shared_with(p) { if !to.any({ r => r.fingerprint == s.fingerprint }) { to.push(s.clone()) } }
+    if to.len() == 0 { return }
+    let heads = heads_of(name)?
+    for r in to {
+        if Hub.last(pair_of(name, r.fingerprint)) is .Some(s) && s.heads == heads { continue }
+        Hub.ask(.Go { name: name.clone(), route: r.clone(), event: true })
+    }
+}
+
+/// The other side of a round that this one begins, with what may be taken from it. Fails when the
+/// share ended.
+fn other_of(name: str, hero: str, mark: str) -> Other needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    try { other_with(name, hero, mark)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) }
+}
+
+priv fn other_with(name: str, hero: str, mark: str) -> Other needs { foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error, rpcbin.Fault } {
+    let p = foundry_server.policy_at(foundry_server.file_of(name)?)?
+    let authors: Option<Vec<str>> = .None
+    if p.grants.any({ g => g.heroes.any({ h => h.router_key == hero }) }) {
+        let person = foundry_server.repo.person_of(hero) catch { f => fail foundry_server.forbidden("sync refused: cannot tell who $hero is: ${f.text}") }
+        match verdict(p, hero, person) {
+            .NotShared => {},
+            .Ended { why, .. } => fail foundry_server.forbidden("sync refused: $why"),
+            .Live(_) => {
+                let ids: Vec<str> = [hero.clone()]
+                if person.len() > 0 { ids.push(person.lower()) }
+                authors = .Some(authors_of(list_of(name)?, ids))
+            },
+        }
+    }
+    with_signing(p, Other { answers: true, authors, is_owner: p.joined_from == .Some(mark.clone()) })
+}
+
+/// A round with one of the others, for a call or a join. Not two at the same time.
+fn with_peer(name: str, hero: str, mark: str) -> Outcome
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { rpcbin.Fault }
+{
+    let pair = pair_of(name, mark)
+    while !Hub.begin(pair, false) { std.tasks.sleep(std.time.millis(50)) catch { _ => fail foundry_server.refused("this foundry stops") } }
+    defer { let _ = Hub.end(pair) }
+    try {
+        let other = other_of(name, hero, mark)?
+        let out = go(name, hero, mark, other)?
+        if out.outcome is .Validated { Hub.met(pair, Session { at: foundry_server.now_ms(), heads: out.heads.clone() }) }
+        out
+    } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => { after_no(name, mark, e); fail foundry_server.fault_of(e) } }
+}
+
+/// The owner ended the share: this copy acts for nobody any more.
+priv fn after_no(name: str, mark: str, e: foundry.Error) needs { foundry_server.House, std.sys.Fs } {
+    if e is .SyncDenied(why) && why.contains(SHARE_REVOKED) { left(name, mark) catch { _ => () } }
+}
+
+priv fn left(name: str, mark: str) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let file = foundry_server.file_of(name)?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    if p.joined_from != .Some(mark.clone()) || p.joined_person is .None { return }
+    p.joined_person = .None
+    foundry_server.set_policy_at(file, p)?
+}
+
+/// A round that nobody asked for. How it went is kept for who asks how the repository is.
+priv fn by_itself(name: str, r: foundry_server.SyncRoute, event: bool)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let pair = pair_of(name, r.fingerprint)
+    let hero = r.mycelium_pubkey
+    if !Hub.begin(pair, event) { return }
+    if Hub.may(pair, hero, event) {
+        let (a, how) = tried_now(name, r)
+        Hub.went(pair, hero, how)
+        if !(a.state is .Validated) && Hub.is_news("$pair ${a.detail}") { std.sys.Stdio.eprintln("sync: '$name' with ${r.fingerprint}: ${a.detail}") }
+        if a.applied_at == 0 && Hub.tried(pair) is .Some(b) {
+            a.applied_at = b.applied_at
+            a.applied_heads = b.applied_heads.clone()
+            a.own_heads = b.own_heads.clone()
+        }
+        Hub.note(pair, a)
+    }
+    // Something was written while this went on.
+    if Hub.end(pair) { Hub.ask(.Go { name: name.clone(), route: r.clone(), event: true }) }
+}
+
+priv fn tried_now(name: str, r: foundry_server.SyncRoute) -> (Attempt, Went)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let hero = r.mycelium_pubkey
+    let a = Attempt { state: .Failed, address: "mycelium://$hero", at: foundry_server.now_ms() }
+    let other = match (try other_of(name, hero, r.fingerprint)) {
+        .Ok(o) => o,
+        .Err(e) => { a.state = .Refused; a.detail = without(e.text, "sync refused: "); return (a, .Badly) },
+    }
+    let told = try go(name, hero, r.fingerprint, other)
+    a.at = foundry_server.now_ms()
+    match told {
+        .Ok(o) => {
+            a.heads = o.heads.clone()
+            match o.outcome {
+                .Validated => {},
+                .Unverified => { a.state = .Unverified; a.detail = "required-mode signature verification refused the round; nothing was published"; return (a, .Well) },
+                _ => { a.state = .Incomplete; return (a, .Well) },
+            }
+            Hub.met(pair_of(name, r.fingerprint), Session { at: a.at, heads: o.heads.clone() })
+            match (try heads_that_have(name, o.heads)) {
+                .Ok(own) => { a.state = .Validated; a.applied_at = a.at; a.applied_heads = o.heads.clone(); a.own_heads = own.clone() },
+                .Err(e) => { a.state = .StaleHead; a.stale_at = a.at; a.detail = "announced head was not current after application: ${without(foundry_server.fault_of(e).text, "sync failed: ")}"; return (a, .Well) },
+            }
+            if o.declined_why.len() > 0 { a.detail = "writes-declined: the owner took none of this Hero's ${o.declined} pending artifact(s): ${o.declined_why}" }
+            else if o.declined > 0 { a.detail = "writes-declined: the owner is read-only for this Hero and took none of its ${o.declined} pending artifact(s)" }
+            (a, if o.declined > 0 { .Refused } else { .Well })
+        },
+        .Err(e) => {
+            after_no(name, r.fingerprint, e)
+            a.detail = without(foundry_server.fault_of(e).text, "sync failed: ")
+            let how: Went = .Badly
+            match e {
+                .SyncDenied(why) => {
+                    a.state = .Refused
+                    a.detail = why.clone()
+                    how = .Refused
+                    // The other does not know whose Hero this is. Next time it does.
+                    if why.contains(PERSON_UNBOUND) { foundry_server.repo.show_whose(hero) catch { _ => () } }
+                },
+                .SyncRefused(why) => { a.state = .Refused; a.detail = why.clone() },
+                .SyncOld(why) => { a.state = .Incompatible; a.detail = why.clone() },
+                .SyncSilent(why) => { a.state = .Unreachable; a.detail = why.clone() },
+                _ => {},
+            }
+            (a, how)
+        },
+    }
+}
+
+priv fn without(text: str, start: str) -> str { if text.starts_with(start) { text[start.len()..text.len()].clone() } else { text.clone() } }
+
+/// The branches here that hold what the other said to have.
+priv fn heads_that_have(name: str, heads: Vec<(str, str)>) -> Vec<(str, str)> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    if heads.len() == 0 { fail .Sync("peer announced no live branch head") }
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let own: Map<str, str> = Map.new()
+    for b in r.branches()? { own.insert(b.name.clone(), b.tip.clone()) }
+    let out: Vec<(str, str)> = []
+    for (branch, tip) in heads {
+        let .Some(here) = own.get_cloned(branch) else { fail .Sync("announced branch $branch has no applied local tip") }
+        if !r.is_before(tip, here)? { fail .Sync("announced $branch@$tip is not an ancestor of applied $here") }
+        out.push((branch.clone(), here))
+    }
+    out
+}
+
+/// How the sync of a repository goes, for each foundry that it goes to.
+pub fn health(name: str) -> foundry_server.repo.RepoSyncHealth needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    let marks = [r.fingerprint.clone() for r in peers_of(name)?]
+    let own = marks.len()
+    for s in shared_with(foundry_server.policy_at(foundry_server.file_of(name)?)?) { if !marks.contains(s.fingerprint) { marks.push(s.fingerprint.clone()) } }
+    let out = foundry_server.repo.RepoSyncHealth { state: if own == 0 { .Unobserved } else { .Healthy }, stale_after_seconds: STALE_S }
+    let now = foundry_server.now_ms()
+    for i in 0..marks.len() {
+        let one = peer_health(name, marks[i], now)?
+        if i < own && one.freshness is .Stale { out.state = .Stale }
+        if i < own && one.freshness is .Unknown && !(out.state is .Stale) { out.state = .Unknown }
+        out.peers.push(one)
+    }
+    out
+}
+
+priv fn time_or_none(ms: i64) -> str { if ms == 0 { "" } else { "${foundry.time_text(ms)[0..19]}+00:00" } }
+priv fn told_heads(all: Vec<(str, str)>) -> Vec<foundry_server.repo.SyncHealthHead> { [foundry_server.repo.SyncHealthHead { branch: h.0.clone(), hash: h.1.clone() } for h in all] }
+
+priv fn peer_health(name: str, mark: str, now: i64) -> foundry_server.repo.SyncPeerHealth needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let out = foundry_server.repo.SyncPeerHealth { fingerprint: mark.clone(), freshness: .Unknown, last_attempt_state: .Unobserved }
+    let pair = pair_of(name, mark)
+    if Hub.tried(pair) is .Some(a) {
+        let age = std.num.max(now - a.applied_at, 0).to_u64() / 1000
+        if a.stale_at > 0 { out.freshness = .Stale } else if a.applied_at > 0 { out.freshness = if age > STALE_S { .Stale } else { .Fresh } }
+        out.last_attempt_state = a.state
+        out.last_attempt_at = time_or_none(a.at)
+        out.last_attempt_address = a.address.clone()
+        out.last_attempt_detail = a.detail.clone()
+        out.last_announced_heads = told_heads(a.heads)
+        out.last_applied_at = time_or_none(a.applied_at)
+        out.last_applied_age_seconds = if a.applied_at > 0 { age } else { 0 }
+        out.head_stale_at = time_or_none(a.stale_at)
+        out.last_applied_announced_heads = told_heads(a.applied_heads)
+        out.last_applied_local_heads = told_heads(a.own_heads)
+    }
+    if Hub.last(pair) is .Some(s) {
+        out.last_session_at = time_or_none(s.at)
+        let r = foundry_server.reading(name)?
+        defer foundry_server.done(move r)
+        out.unshared_commits = r.commits_outside([h.1.clone() for h in s.heads])?
+    }
+    out
+}

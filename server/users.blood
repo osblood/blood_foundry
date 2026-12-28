@@ -79,6 +79,6 @@ priv fn commit_users(name: str, users: foundry_server.Users) -> RepoUsersInfo
 {
     let r = foundry_server.writing(name)?
     defer foundry_server.done(move r)
-    let _ = foundry_server.repo.changed(mut r, foundry.Change { author: foundry_server.author(), message: "Update user access lists", put: [foundry.File.text(foundry_server.USERS, users.text())] })?
+    let _ = foundry_server.repo.changed(mut r, foundry.Change { author: foundry_server.author_on(r.path()), message: "Update user access lists", put: [foundry.File.text(foundry_server.USERS, users.text())] })?
     users_told(name, true, users)
 }

@@ -128,6 +128,63 @@ moved() {
     "$blood" show "$to/db.foundry" "$to/store" | grep -c 'conflict-' | grep -qv '^0$' || fail "nothing was kept beside"
 }
 
+# Two copies sync over pipes: who is Rust and who is Blood makes no difference, not in what they
+# have afterwards, and not in what they say of it.
+synced() {
+    y=$dir/synced; mkdir -p "$y/base" "$y/both"
+    write() { "$blood" commit "$y/$1/db.foundry" "$y/$1/store" "$2" "$3" "$4"; sleep 0.02; }
+    "$blood" make "$y/base/db.foundry"; "$blood" fork "$y/base/db.foundry" "$y/base/store" 0
+    for side in 1 2; do cp -r "$y/base" "$y/both/$side"; "$blood" fork "$y/both/$side/db.foundry" "$y/both/$side/store" $side; sleep 0.02; done
+    # From here on there is a list: ada is admin, bob may write, and dan may read.
+    write base ada .foundry/users.toml $'version = 1\n[[admins]]\npubkey = "ada"\n[[writers]]\npubkey = "bob"\n[[readers]]\npubkey = "dan"\n'
+    for c in eve rules reader shared_read shared shared_other shared_rules shared_behind; do mkdir "$y/$c"; cp -r "$y/base" "$y/$c/1"; cp -r "$y/base" "$y/$c/2"; done
+    write eve/1 eve evil 1
+    write rules/1 bob .foundry/note 1
+    write reader/1 bob note 1
+    write shared_read/1 dan note 1; write shared_read/2 ada answer 1
+    write shared/1 bob note 1; write shared/2 ada answer 1
+    write shared_other/1 bob note 1; write shared_other/1 ada more 1; write shared_other/2 ada answer 1
+    write shared_rules/1 bob .foundry/note 1
+    # Meanwhile bob is no writer any more, and does not know it.
+    write shared_behind/2 ada .foundry/users.toml $'version = 1\n[[admins]]\npubkey = "ada"\n'; write shared_behind/1 bob note 1
+    rm -r "$y/base"
+    pairs=(); for pair in rust-rust rust-blood blood-rust blood-blood; do pair_syncs "$pair" & pairs+=($!); done
+    for p in "${pairs[@]}"; do wait "$p" || fail "a pair that syncs: see above"; done
+    grep -q '^validated' "$y/rust-rust.said" && grep -q '^error' "$y/rust-rust.said" || fail "this test itself"
+    for pair in rust-blood blood-rust blood-blood; do
+        diff "$y/rust-rust.said" "$y/$pair.said" >&2 || fail "what $pair say"
+        for at in $(cd "$y/rust-rust" && ls -d */*/); do
+            a=$y/rust-rust/$at b=$y/$pair/$at
+            diff <("$rust" show "$a/db.foundry" "$a/store") <("$rust" show "$b/db.foundry" "$b/store") >&2 || fail "what $pair have: $at"
+            diff <(blobs "$a/store") <(blobs "$b/store") >&2 || fail "the blocks of $pair: $at"
+            sqlite_ok "$b/db.foundry" > /dev/null
+        done
+        "$blood" check "$y/$pair/both/2/db.foundry" "$y/$pair/both/2/store"
+        echo "same: $pair sync as rust-rust ($(wc -l < "$y/$pair.said") lines)"
+    done
+}
+
+pair_syncs() { # PAIR: who begins, and who answers
+    one=${1%-*} two=${1#*-} p=$y/$1 said=$y/$1.said
+    mkdir -p "$p"; for c in "$y"/*/1; do cp -r "${c%/1}" "$p/"; done
+    mkfifo "$p.up" "$p.down"
+    meet() { # CASE, how 2 sees 1: may it write, and as whom; whether 2 is the owner of a share
+        "${!two}" sync "$p/$1/2/db.foundry" "$p/$1/2/store" answers "$2" "$3" no < "$p.up" > "$p.down" 2> "$p.two" & local q=$!
+        timeout 60 "${!one}" sync "$p/$1/1/db.foundry" "$p/$1/1/store" asks yes any "$4" > "$p.up" < "$p.down" 2> "$p.one" || true
+        wait $q || true
+        { echo "== $*"; cat "$p.one"; echo "--"; cat "$p.two"; } >> "$said"
+    }
+    meet both yes any no; meet both yes any no; meet both yes any no
+    meet eve yes any no
+    meet rules yes any no
+    meet reader no any no
+    meet shared_read no none yes
+    meet shared yes bob yes; meet shared yes bob yes
+    meet shared_other yes bob yes
+    meet shared_rules yes bob yes
+    meet shared_behind yes bob yes
+}
+
 # Both write to one repository and one store at the same time.
 together() {
     n=${1:-60}; both=$dir/both$n
@@ -171,6 +228,7 @@ if [ "${1:-}" = only ]; then "${@:2}"; echo "the same"; exit; fi
 small
 large
 moved
+synced
 together
 killed
 if [ "${1:-}" = big ]; then

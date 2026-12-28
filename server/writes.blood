@@ -45,12 +45,12 @@ fn on_tip(repo_name: str, branch: str, message: str, large: bool, plan: |mut fou
 
 @inline
 priv fn planned(mut r: foundry.Repo, branch: str, message: str, plan: |mut foundry.Repo, str| -> foundry.Change from { plan } fails E) -> Result<str, foundry.Error>
-    needs { rpcbin.Caller, std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { foundry.Error, E }
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { foundry.Error, E }
 {
     let tip = tip_or_empty(mut r, branch)?
     let c = plan(mut r, tip)?
     c.branch = if branch.trim().len() == 0 { foundry.TRUNK } else { branch.clone() }
-    c.author = foundry_server.author()
+    c.author = foundry_server.author_on(r.path())
     c.message = message.clone()
     c.base = .Some(tip)
     try changed(mut r, move c)
@@ -181,13 +181,13 @@ fn create_commit(req: CommitInput) -> CommitResult
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
     let n = put.len().to_u32()
-    CommitResult { hash: changed(mut r, foundry.Change { branch: req.branch.clone(), author: foundry_server.author(), message: req.message.clone(), put: move put })?, files_changed: n }
+    CommitResult { hash: changed(mut r, foundry.Change { branch: req.branch.clone(), author: foundry_server.author_on(r.path()), message: req.message.clone(), put: move put })?, files_changed: n }
 }
 
 fn create_branch(req: CreateBranchInput) -> Branch needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
-    let _ = r.create_branch(req.name, r.tip(req.from_branch)?, foundry_server.author())?
+    let _ = r.create_branch(req.name, r.tip(req.from_branch)?, foundry_server.author_on(r.path()))?
     branch_told(mut r, req.name)?
 }
 
@@ -202,7 +202,7 @@ fn create_tag(req: CreateTagInput) -> Tag needs { foundry_server.House, rpcbin.C
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
     let on: str = if req.at_branch.trim().len() == 0 && req.at_commit.len() > 0 { r.commit(req.at_commit)?.hash } else { r.tip(req.at_branch)? }
-    let _ = r.add_tag(req.name, on, foundry_server.author())?
+    let _ = r.add_tag(req.name, on, foundry_server.author_on(r.path()))?
     tag_told(mut r, req.name)?
 }
 
@@ -217,7 +217,7 @@ fn merge_branches(req: MergeBranchesInput) -> MergeReport
     needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
 {
     let m = foundry.Merge {
-        from: req.from.clone(), into: req.into.clone(), author: foundry_server.author(),
+        from: req.from.clone(), into: req.into.clone(), author: foundry_server.author_on(foundry_server.file_of(req.repo_name)?),
         message: if req.message.len() > 0 { .Some(req.message.clone()) } else { .None },
         on_conflict: match req.policy { .Fail => .Fail, .Ours => .Ours, .Theirs => .Theirs, .Markers => .Marks },
     }
@@ -257,7 +257,7 @@ fn rebuild(repo_name: str) -> RepoInfo needs { foundry_server.House, std.sys.Fs,
 fn reset(req: ResetRepoInput) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
-    let c = foundry.Change { author: foundry_server.author(), message: "Reset repository", put: [foundry.File.text("README.md", "# Repository Reset\n\nThis repository has been reset.\n")] }
+    let c = foundry.Change { author: foundry_server.author_on(r.path()), message: "Reset repository", put: [foundry.File.text("README.md", "# Repository Reset\n\nThis repository has been reset.\n")] }
     let tip = tip_or_empty(mut r, "")?
     // Who may use it stays as it is: a reset must not open or close the door.
     if tip.len() > 0 { for e in r.tree(tip)? { if e.path != "README.md" && !e.path.starts_with(".foundry/") { c.remove.push(e.path.clone()) } } }
@@ -309,6 +309,6 @@ fn set_settings(req: SetSettingsInput) -> RepoSettingsInfo
     if branch.len() > foundry.MAX_NAME { fail .Invalid("branch name must be at most ${foundry.MAX_NAME} bytes") }
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
-    let _ = changed(mut r, foundry.Change { author: foundry_server.author(), message: "Update repository settings", put: [foundry.File.text(SETTINGS, settings_text(req.description, branch))] })?
+    let _ = changed(mut r, foundry.Change { author: foundry_server.author_on(r.path()), message: "Update repository settings", put: [foundry.File.text(SETTINGS, settings_text(req.description, branch))] })?
     RepoSettingsInfo { repo_name: req.repo_name.clone(), configured: true, description: req.description.clone(), default_branch: branch }
 }

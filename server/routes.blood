@@ -137,6 +137,17 @@ priv fn all_targets(name: str) -> Vec<ReplicationTarget> needs { foundry_server.
     match targets_data(name)? { .Some(d) => targets_read(d)?, .None => [] }
 }
 
+/// The same as routes, without this Hero; empty when there is no file.
+pub fn routes_in_file(name: str) -> Vec<foundry_server.SyncRoute> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    [foundry_server.SyncRoute { fingerprint: t.foundry_fingerprint.clone(), mycelium_pubkey: t.mycelium_pubkey.clone(), name: t.name.clone(), mode: mode_word(t.mode) } for t in others_in(all_targets(name)?)?]
+}
+
+/// Where a repository goes by itself.
+pub fn routes_of(name: str) -> Vec<foundry_server.SyncRoute> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    if targets_data(name)? is .Some(_) { return routes_in_file(name)? }
+    foundry_server.policy_at(foundry_server.file_of(name)?)?.sync_peers.clone()
+}
+
 /// The file decides when there is one, and what this Hero noted for itself only without it.
 fn get_targets(name: str) -> ReplicationTargetsInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     if targets_data(name)? is .Some(d) { return ReplicationTargetsInfo { repo_name: name.clone(), source: .RepoFile, targets: others_in(targets_read(d)?)? } }
@@ -151,6 +162,6 @@ fn set_targets(req: SetReplicationTargetsInput) -> ReplicationTargetsInfo
     let targets = targets_checked([ReplicationTarget { foundry_fingerprint: if t.foundry_fingerprint.trim().len() == 0 { t.mycelium_pubkey.clone() } else { t.foundry_fingerprint.clone() }, ..t.clone() } for t in req.targets])?
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)
-    let _ = changed(mut r, foundry.Change { author: foundry_server.author(), message: "Update replication targets", put: [foundry.File.text(TARGETS, targets_text(targets))] })?
+    let _ = changed(mut r, foundry.Change { author: foundry_server.author_on(r.path()), message: "Update replication targets", put: [foundry.File.text(TARGETS, targets_text(targets))] })?
     ReplicationTargetsInfo { repo_name: req.repo_name.clone(), source: .RepoFile, targets: others_in(targets)? }
 }

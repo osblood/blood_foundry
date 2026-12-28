@@ -126,6 +126,13 @@ pub struct RouterProfile {
 @derive(rpcbin.Wire)
 pub struct RouterInfo { pub pubkey: str = "", pub profile: RouterProfile, pub admins: Vec<str> = [] }
 
+/// A question: may this key use this.
+@derive(rpcbin.Wire)
+pub struct AccessCheck { pub pubkey: str = "", pub r#service: str = "", pub domain: str = "", pub method: Option<str> = .None }
+
+@derive(rpcbin.Wire)
+pub struct AccessVerdict { pub allowed: bool = false, pub reason: str = "" }
+
 @derive(rpcbin.Api)
 @rpcbin.Api(domain: "remoting")
 pub shareable service RemotingApi {
@@ -134,6 +141,7 @@ pub shareable service RemotingApi {
     fn remote_router_set(data: RemoteRouter) -> str fails { rpcbin.Fault }
     fn access_grant_list_full() -> Vec<AccessGrant> fails { rpcbin.Fault }
     fn access_grant_set(data: AccessGrant) -> str fails { rpcbin.Fault }
+    fn access_check(req: AccessCheck) -> AccessVerdict fails { rpcbin.Fault }
 }
 
 /// hero_router: the people it knows, and which Hero acts for whom.
@@ -155,11 +163,53 @@ pub struct RouterUser {
 @derive(rpcbin.Wire)
 pub struct UserView { pub user: RouterUser }
 
+@derive(rpcbin.Wire)
+pub struct UserConnected { pub user_key: str, pub admitted: bool = false, pub admin: bool = false, pub until: rpcbin.Time, pub guest: bool = false }
+
 @derive(rpcbin.Api)
 @rpcbin.Api(domain: "users")
 pub shareable service UsersApi {
     fn user_of(router_key: str) -> UserMine fails { rpcbin.Fault }
     fn user_view_list() -> Vec<UserView> fails { rpcbin.Fault }
+    /// Shows another Hero whose this one is.
+    fn user_connect_to(router_key: str) -> UserConnected fails { rpcbin.Fault }
+}
+
+/// hero_router: messages to and from other Heroes, by topic.
+@derive(rpcbin.Wire)
+pub struct PublishInput { pub destination: str = "", pub topic: str = "", pub payload: str = "", pub reply_timeout_secs: u64 = 0 }
+
+@derive(rpcbin.Wire)
+pub struct PublishResult { pub message_id: str, pub replied: bool = false, pub reply: str = "" }
+
+@derive(rpcbin.Wire)
+pub struct ReceiveInput { pub topic: str = "", pub timeout_secs: u64 = 0, pub peek: bool = false }
+
+@derive(rpcbin.Wire)
+pub struct ReceivedMessage {
+    pub message_id: str, pub source: str = "", pub source_pubkey: str = "", pub source_person: Option<str> = .None, pub topic: str = "", pub payload: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct ReceiveResult { pub found: bool = false, pub message: ReceivedMessage }
+
+@derive(rpcbin.Wire, std.Copy)
+pub enum MessageDeliveryState { Pending, Sending, Received, Read, Aborted, Refused }
+
+@derive(rpcbin.Wire)
+pub struct MessageStatus {
+    pub message_id: str, pub state: MessageDeliveryState, pub bytes_total: u64 = 0, pub bytes_acked: u64 = 0,
+    pub created: rpcbin.Time, pub deadline: rpcbin.Time, pub reason: Option<str> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "messages")
+pub shareable service MessagesApi {
+    fn message_publish(req: PublishInput) -> PublishResult fails { rpcbin.Fault }
+    fn message_receive(req: ReceiveInput) -> ReceiveResult fails { rpcbin.Fault }
+    fn message_status(message_id: str) -> MessageStatus fails { rpcbin.Fault }
+    fn topic_subscribe(topic: str) -> Vec<str> fails { rpcbin.Fault }
+    fn topic_unsubscribe(topic: str) -> Vec<str> fails { rpcbin.Fault }
 }
 
 /// The folder of all sockets, from the place of the router's.

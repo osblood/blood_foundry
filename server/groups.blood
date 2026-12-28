@@ -98,8 +98,33 @@ fn asked_members(router: rpcbin.Peer, node: str, name: str) -> Members needs { s
     }
 }
 
+priv const OWNER_NS: u64 = 300_000_000_000
+priv const OWNER_AGAIN_NS: u64 = 30_000_000_000
+
+/// When the router does not answer, what it said before stays true.
+fn asked_owner(router: rpcbin.Peer, before: Owner) -> Owner needs { std.sys.Net, std.tasks.Tasks } {
+    let found = try { try { with_timeout(std.time.millis(ASK_MS)) { owner_there(router)? } } catch { std.tasks.Timeout => fail rpcbin.Fault { status: 14, code: -32000, text: "no answer" }, _ => ? } }
+    let now = std.perf.now_ns()
+    match found {
+        .Ok(name) => if name == "box" { Owner { name: "box", until: now + OWNER_AGAIN_NS, sure: false } } else { Owner { name: name.clone(), until: now + OWNER_NS, sure: true } },
+        .Err(_) => Owner { name: before.name.clone(), until: now + OWNER_AGAIN_NS, sure: before.sure },
+    }
+}
+
+priv fn owner_there(router: rpcbin.Peer) -> str needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.UsersApi.Remote(peer), foundry_server.others.RemotingApi.Remote(peer) } {
+        let all = foundry_server.others.UsersApi.user_view_list()?
+        let admins = [v.user.user_key.trim().lower() for v in all if v.user.admin && foundry_server.repo.person_in(v.user.user_key).len() > 0]
+        if admins.len() == 1 { return admins[0].clone() }
+        let key = foundry_server.others.RemotingApi.info_get()?.pubkey.trim().lower()
+        if key.len() == 64 && is_hex(key) { key } else { "box" }
+    }
+}
+
 /// The strongest right that a group gives to one of these keys.
-priv fn right_of_groups(u: Users, keys: Vec<str>) -> Option<Right> needs { House } {
+pub fn right_of_groups(u: Users, keys: Vec<str>) -> Option<Right> needs { House } {
     if keys.len() == 0 { return .None }
     let lists: Vec<(Right, Vec<str>)> = [(Right.Admin, u.admin_groups.clone()), (Right.Write, u.write_groups.clone())]
     for (right, groups) in lists {

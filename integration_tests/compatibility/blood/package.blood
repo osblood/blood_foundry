@@ -1,10 +1,12 @@
 /// Makes and shows a repository, to compare with the Rust library: see ../run.sh.
 Package {
     name: "foundry_interop"
-    caps: [.Fs, .Clock, .Random, .Stdio, .Env]
+    caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler]
     entry: "foundry_interop.main"
     deps: [
         Dep { name: "zstd", source: .Path { path: "../../../lib/zstd" }, allow_ffi: true }
         Dep { name: "foundry", source: .Path { path: "../../../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }
+        Dep { name: "foundry_server", source: .Path { path: "../../../server" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler] }
+        Dep { name: "rpcbin", source: .Path { path: "../../../lib/rpcbin" } }
     ]
 }

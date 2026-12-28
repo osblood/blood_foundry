@@ -368,7 +368,7 @@ priv fn check_block_name(name: str) fails { Error } {
 
 /// Every hash and every path; that nothing a commit needs is absent, and nothing is there unused.
 priv fn Bundle.check(b: Bundle) needs { std.sys.Fs } fails { Error } {
-    check_code(b.about.project_code)?
+    check_project_code(b.about.project_code)?
     for hash in b.objects.keys() { if b.objects.get_view(hash) is .Some(d) && hash_named(hash, d.view_of()) != hash { fail .BadBundle("object $hash does not match its hash") } }
     for name in b.blocks.keys() { if b.blocks.get_view(name) is .Some(d) && std.enc.hex_str(blake3_24(d.view_of())) != name { fail .BadBundle("block $name does not match its name") } }
 

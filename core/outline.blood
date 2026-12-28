@@ -1,0 +1,279 @@
+/// What a repository has, told to another copy of it: the ends of its branches, and everything those
+/// need, in an order in which it can be taken. Both sides make the same plan of the same commits, to
+/// the byte, so a plan that comes from anywhere can be checked.
+namespace foundry
+
+priv const MAX_NODES: u64 = 100_000
+priv const MAX_EDGES: u64 = 500_000
+priv const MAX_COMMIT: u64 = 4_194_304
+priv const MAX_LIST_BLOCKS: u64 = 65_536
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind { File, Commit, Signature }
+
+@derive(Eq, Show)
+pub struct PlanNode {
+    pub hash: str
+    pub kind: NodeKind
+    /// What must be there first, in order of hash.
+    pub needs: Vec<str> = []
+    /// For the list of a large file: the blocks that it names.
+    pub blocks: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct Outline {
+    /// Branches with their ends. One that is not joined yet has more than one.
+    pub roots: Vec<(str, str)> = []
+    pub nodes: Map<str, PlanNode> = Map.new()
+    pub order: Vec<str> = []
+}
+
+/// The ends of the open branches, by branch and hash.
+priv const ROOTS: str = "
+WITH ranked AS (
+  SELECT x.value AS branch, e.objid AS rid, b.uuid AS hash, ROW_NUMBER() OVER (PARTITION BY x.value ORDER BY e.mtime DESC, b.uuid DESC) AS n
+  FROM event e JOIN tagxref x ON x.rid = e.objid JOIN tag t ON t.tagid = x.tagid JOIN blob b ON b.rid = e.objid
+  WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value IS NOT NULL AND e.type = 'ci'),
+shut AS (SELECT x.rid FROM tagxref x JOIN tag t ON t.tagid = x.tagid WHERE t.tagname = 'closed' AND x.tagtype > 0),
+live AS (SELECT branch, hash FROM ranked WHERE n = 1 AND rid NOT IN (SELECT rid FROM shut)),
+ends AS (
+  SELECT x.value AS branch, b.uuid AS hash
+  FROM leaf l JOIN event e ON e.objid = l.rid AND e.type = 'ci' JOIN blob b ON b.rid = l.rid JOIN tagxref x ON x.rid = l.rid JOIN tag t ON t.tagid = x.tagid
+  WHERE t.tagname = 'branch' AND x.tagtype > 0 AND x.value IN (SELECT branch FROM live) AND l.rid NOT IN (SELECT rid FROM shut))
+SELECT branch, hash FROM live UNION SELECT branch, hash FROM ends ORDER BY branch, hash"
+
+priv struct Visit { priv hash: str, priv m: Manifest, priv first: Vec<str>, priv next: u64 = 0 }
+
+priv struct Planner {
+    priv plan: Outline = Outline {}
+    /// Everything that is here.
+    priv have: Set<str>
+    priv open: Set<str> = Set.new()
+    priv edges: u64 = 0
+}
+
+/// The hashes of all that is here, in order.
+priv fn all_hashes(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let set = rows(mut r, "SELECT uuid FROM blob ORDER BY uuid", [])?
+    let out: Vec<str> = Vec.with_capacity(set.len())
+    for i in 0..set.len() { out.push(text_at(set, i, 0)?) }
+    out
+}
+
+priv fn set_of(all: Vec<str>) -> Set<str> { let out: Set<str> = Set.with_capacity(all.len()); for h in all { let _ = out.insert(h.clone()) }; out }
+
+/// The plan, and the hashes of everything here, also of what no branch needs.
+pub fn Repo.outline(mut r: Repo) -> (Outline, Vec<str>) needs { std.sys.Fs } fails { Error } {
+    // One view of it all: others write meanwhile.
+    script(mut r, "BEGIN")?
+    defer { let _ = try script(mut r, "ROLLBACK") }
+    let all = all_hashes(mut r)?
+    let set = rows(mut r, ROOTS, [])?
+    let roots: Vec<(str, str)> = []
+    for i in 0..set.len() { roots.push((text_at(set, i, 0)?, text_at(set, i, 1)?)) }
+    let p = Planner { have: set_of(all) }
+    for (branch, end) in roots {
+        if !is_branch_word(branch) { fail broken("invalid live branch name $branch") }
+        add_history(mut r, mut p, end)?
+    }
+    if has_table(mut r, "sigxref")? {
+        let set = rows(mut r, "SELECT b.uuid, s.target_uuid FROM sigxref s JOIN blob b ON b.rid = s.rid ORDER BY b.uuid", [])?
+        for i in 0..set.len() {
+            let target = text_at(set, i, 1)?
+            if p.plan.nodes.get_view(target) is .Some(n) && n.kind is .Commit { add_node(mut p, PlanNode { hash: text_at(set, i, 0)?, kind: .Signature, needs: [target.clone()] })? }
+        }
+    }
+    p.plan.roots = move roots
+    (p.plan.clone(), all)
+}
+
+priv fn is_branch_word(b: str) -> bool {
+    if b.len() == 0 || b.len() > 255 { return false }
+    for i in 0..b.len() { if b.byte(i) < 32 || b.byte(i) == 127 { return false } }
+    true
+}
+
+/// Whether the plan of the other side is the one that its commits make. All that it names is here.
+pub fn Repo.outline_holds(mut r: Repo, given: Outline) needs { std.sys.Fs } fails { Error } {
+    let p = Planner { have: set_of(all_hashes(mut r)?) }
+    for (_, end) in given.roots { add_history(mut r, mut p, end)? }
+    for hash in given.order {
+        let .Some(n) = given.nodes.get_view(hash) else { continue }
+        if !(n.kind is .Signature) { continue }
+        let target = n.needs[0].clone()
+        if !(given.nodes.get_view(target) is .Some(t) && t.kind is .Commit) { fail broken("signature $hash targets $target, which is not a planned commit") }
+        let s = Signature.parse(r.artifact(hash)?)?
+        if s.target != target { fail broken("signature $hash S card names ${s.target}, but the plan declares $target") }
+        add_node(mut p, n.clone())?
+    }
+    if p.plan.nodes.len() != given.nodes.len() { fail broken("peer sync plan does not match verified manifest content") }
+    for hash in given.order {
+        let same = match (p.plan.nodes.get_view(hash), given.nodes.get_view(hash)) { (.Some(a), .Some(b)) => a == b, _ => false }
+        if !same { fail broken("peer sync plan does not match verified manifest content") }
+    }
+    if p.plan.order != given.order { fail broken("peer sync plan is not in canonical dependency order") }
+}
+
+priv fn add_node(mut p: Planner, n: PlanNode) fails { Error } {
+    if p.plan.nodes.contains(n.hash) { fail broken("artifact ${n.hash} has conflicting semantic kinds") }
+    if p.plan.nodes.len() >= MAX_NODES { fail broken("sync inventory exceeds node limit") }
+    p.edges += n.needs.len()
+    if p.edges > MAX_EDGES { fail broken("sync inventory exceeds edge limit") }
+    p.plan.order.push(n.hash.clone())
+    p.plan.nodes.insert(n.hash.clone(), n.clone())
+}
+
+/// A commit after all that it needs. Not by calling itself: a history can be very long.
+priv fn add_history(mut r: Repo, mut p: Planner, end: str) needs { std.sys.Fs } fails { Error } {
+    let stack: Vec<Visit> = []
+    if started(mut r, mut p, end)? is .Some(v) { stack.push(v.clone()) }
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        if stack[top].next < stack[top].first.len() {
+            let before = stack[top].first[stack[top].next].clone()
+            stack[top].next += 1
+            if started(mut r, mut p, before)? is .Some(v) { stack.push(v.clone()) }
+            continue
+        }
+        let v = stack.pop() catch { _ => break }
+        let needs: Set<str> = Set.new()
+        for h in v.first { let _ = needs.insert(h.clone()) }
+        for f in v.m.files {
+            let .Some(h) = f.hash else { continue }
+            let _ = needs.insert(h.clone())
+            add_file(mut r, mut p, h, is_list_name(f.path))?
+        }
+        let sorted = needs.items()
+        sorted.sort_by() { a, b => std.text.cmp(a, b) }
+        let _ = p.open.remove(v.hash)
+        add_node(mut p, PlanNode { hash: v.hash.clone(), kind: .Commit, needs: move sorted })?
+    }
+}
+
+priv fn started(mut r: Repo, mut p: Planner, hash: str) -> Option<Visit> needs { std.sys.Fs } fails { Error } {
+    if p.plan.nodes.get_view(hash) is .Some(n) {
+        if !(n.kind is .Commit) { fail broken("commit $hash has conflicting semantic kinds") }
+        return .None
+    }
+    if !p.open.insert(hash.clone()) { fail broken("commit dependency cycle at $hash") }
+    if !p.have.contains(hash) { fail .NotFound("artifact $hash") }
+    let data = r.artifact(hash)?
+    if data.len() > MAX_COMMIT || !is_manifest(data) { fail broken("branch dependency $hash is not a bounded commit manifest") }
+    let m = Manifest.parse(data)?
+    let first = m.parents.clone()
+    if m.baseline is .Some(b) { first.push(b.clone()) }
+    .Some(Visit { hash: hash.clone(), m, first: move first })
+}
+
+priv fn add_file(mut r: Repo, mut p: Planner, hash: str, list: bool) needs { std.sys.Fs } fails { Error } {
+    if p.plan.nodes.get_view(hash) is .Some(n) {
+        if !(n.kind is .File) { fail broken("artifact $hash has conflicting semantic kinds") }
+        return
+    }
+    if !p.have.contains(hash) { fail .NotFound("artifact $hash") }
+    let n = PlanNode { hash: hash.clone(), kind: .File }
+    if list {
+        let names: Set<str> = Set.new()
+        for b in list_in(r.artifact(hash)?)?.blocks { let _ = names.insert(std.enc.hex_str(b.address)) }
+        n.blocks = names.items()
+        n.blocks.sort_by() { a, b => std.text.cmp(a, b) }
+    }
+    add_node(mut p, n)?
+}
+
+/// The list of a large file, when it is not longer than sync takes.
+priv fn list_in(data: [u8]) -> LargeFile fails { Error } {
+    if data.len > MAX_COMMIT { fail .Invalid("manifest exceeds byte limit") }
+    let f = LargeFile.parse(data)?
+    if f.blocks.len() > MAX_LIST_BLOCKS { fail .Invalid("manifest block count exceeds limit") }
+    f
+}
+
+// ---- its bytes ----
+
+priv fn push_short(mut out: Vec<u8>, s: str) { out.push_u16_be(s.len().to_u16()); out.push_str(s) }
+
+pub fn Outline.bytes(p: Outline, max: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    out.push_u16_be(1)
+    out.push_u32_be(p.roots.len().to_u32())
+    for (branch, end) in p.roots { push_short(mut out, branch); push_short(mut out, end) }
+    out.push_u32_be(p.nodes.len().to_u32())
+    let sorted = p.order.clone()
+    sorted.sort_by() { a, b => std.text.cmp(a, b) }
+    for hash in sorted {
+        let .Some(n) = p.nodes.get_view(hash) else { continue }
+        push_short(mut out, hash)
+        out.push_byte(match n.kind { .File => 1, .Commit => 2, .Signature => 3 })
+        out.push_u32_be(n.needs.len().to_u32())
+        for h in n.needs { push_short(mut out, h) }
+        out.push_u32_be(n.blocks.len().to_u32())
+        for b in n.blocks { out.push_bytes(address_bytes(b)?) }
+        if out.len() > max { fail broken("sync plan exceeds byte limit") }
+    }
+    out.push_u32_be(p.order.len().to_u32())
+    for h in p.order { push_short(mut out, h) }
+    if out.len() > max { fail broken("sync plan exceeds byte limit") }
+    out
+}
+
+priv fn next_hash(data: [u8], mut at: u64) -> str fails { Error } {
+    let n = next_u16(data, mut at, "sync plan")?
+    let h = next_text(data, mut at, n, "sync plan")?
+    if !is_whole_hash(h) { fail broken("invalid artifact hash in the sync plan") }
+    h
+}
+
+priv fn is_rising(all: Vec<str>) -> bool { for i in 1..all.len() { if !(std.text.cmp(all[i - 1], all[i]) is .Less) { return false } }; true }
+
+/// Reads one, from anyone. That its commits say the same is for [[Repo.outline_holds]].
+pub fn Outline.parse(data: [u8], l: Limits) -> Outline fails { Error } {
+    let w = "sync plan"
+    if data.len > l.plan.to_u64() { fail broken("peer sync plan exceeds byte limit") }
+    let at: u64 = 0
+    if next_u16(data, mut at, w)? != 1 { fail broken("unsupported sync-plan version") }
+    let p = Outline {}
+    let n = next_u32(data, mut at, w)?
+    if n > l.nodes.to_u64() { fail broken("peer root count exceeds limit") }
+    let seen: Set<str> = Set.new()
+    for _ in 0..n {
+        let len = next_u16(data, mut at, w)?
+        let branch = next_text(data, mut at, len, w)?
+        let end = next_hash(data, mut at)?
+        if !is_branch_word(branch) { fail broken("invalid peer branch name") }
+        if !seen.insert("$branch\0$end") { fail broken("duplicate peer branch name") }
+        p.roots.push((move branch, move end))
+    }
+    let count = next_u32(data, mut at, w)?
+    if count > l.nodes.to_u64() { fail broken("peer plan node count exceeds limit") }
+    let edges: u64 = 0
+    for _ in 0..count {
+        let hash = next_hash(data, mut at)?
+        let kind = match next(data, mut at, 1, w)?[0] { 1 => NodeKind.File, 2 => NodeKind.Commit, 3 => NodeKind.Signature, k => fail broken("unknown sync-plan node kind $k") }
+        let node = PlanNode { hash: hash.clone(), kind }
+        let n = next_u32(data, mut at, w)?
+        edges += n
+        if edges > l.edges.to_u64() { fail broken("peer plan edge count exceeds limit") }
+        for _ in 0..n { node.needs.push(next_hash(data, mut at)?) }
+        let n = next_u32(data, mut at, w)?
+        if n > MAX_LIST_BLOCKS { fail broken("peer plan locator count exceeds limit") }
+        let all = next(data, mut at, n * 24, w)?
+        for i in 0..n { node.blocks.push(std.enc.hex_str(all[i * 24..i * 24 + 24])) }
+        if !is_rising(node.needs) || !is_rising(node.blocks) { fail broken("peer plan node is not canonical") }
+        if kind is .Signature && (node.needs.len() != 1 || node.blocks.len() > 0) { fail broken("signature node $hash has a non-canonical shape") }
+        if p.nodes.contains(hash) { fail broken("duplicate peer plan node") }
+        p.nodes.insert(move hash, move node)
+    }
+    if next_u32(data, mut at, w)? != count { fail broken("peer plan order length does not match node count") }
+    let placed: Set<str> = Set.new()
+    for _ in 0..count {
+        let hash = next_hash(data, mut at)?
+        let .Some(node) = p.nodes.get_view(hash) else { fail broken("peer plan order references an invalid node") }
+        for h in node.needs { if !placed.contains(h) { fail broken("peer plan dependency order is invalid") } }
+        if !placed.insert(hash.clone()) { fail broken("peer plan order references an invalid node") }
+        p.order.push(move hash)
+    }
+    at_end(data, at, w)?
+    p
+}

@@ -5,6 +5,8 @@ use hero_foundry_core::hash;
 use hero_foundry_core::repo::ConflictPolicy;
 use hero_foundry_core::repo::bundle::{self, Limits};
 
+mod sync;
+
 const LIMITS: Limits = Limits { file_bytes: 45 << 20, unpacked_bytes: 512 << 20 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -45,6 +47,7 @@ fn main() -> Res<()> {
             bundle::merge_into(&with_store(Repository::open_rw(path)?, store)?, &bundle::unpack(&std::fs::read(from)?, LIMITS)?)?;
             Ok(())
         }
+        ["sync", path, store, role, may_write, authors, owner] => sync::side(path, store, role, may_write, authors, owner),
         ["lose", path, store] => lose(path, store),
         ["many", path, store, branch, n] => many(path, store, branch, n.parse()?),
         _ => Err("see ../run.sh".into()),

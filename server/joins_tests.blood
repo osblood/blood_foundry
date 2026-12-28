@@ -1,0 +1,50 @@
+/// What a join notes here. The calls to the other Hero need one: they are not in these tests.
+namespace foundry_server.repo
+
+priv fn route(c: str, mode: str) -> foundry_server.SyncRoute { foundry_server.SyncRoute { fingerprint: c.repeat(64), mycelium_pubkey: "9".repeat(64), name: "n", mode: mode.clone() } }
+
+test "a name for people is one line and not too long" {
+    assert label_of("  Ada\n of\tX ") == "Ada ofX" && label_of("\n") == "" && label_of("x".repeat(100)).len() == 80
+    // 79 letters and one of two bytes.
+    assert label_of("${"x".repeat(79)}é") == "x".repeat(79)
+    assert hero_label("") == "hero" && hero_label("Laptop") == "hero:Laptop"
+}
+
+test "who may sync is let in once, and others stay" {
+    let p = foundry_server.Policy {}
+    let_sync(mut p, route("a", "pull"))
+    let_sync(mut p, route("b", "both"))
+    let_sync(mut p, route("a", "both"))
+    let .Some(k) = p.sync_keys.clone() else { assert false; return }
+    assert p.sync_peers.len() == 2 && p.sync_peers[1].mode == "both" && k.allow == ["a".repeat(64), "b".repeat(64)] && k.write == .Some(k.allow.clone())
+    // Without a list of who may write everyone let in may: that stays so.
+    p.sync_keys = .Some(foundry_server.SyncKeys { allow: ["c".repeat(64)], write: .None })
+    let_sync(mut p, route("a", "both"))
+    assert p.sync_keys is .Some(k) && k.allow.len() == 2 && k.write is .None
+}
+
+test "a copy that could not be made leaves nothing behind" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        let file = "/r/db.foundry"
+        let first = foundry_server.Policy { sync_keys: .Some(foundry_server.SyncKeys { allow: ["c".repeat(64)], write: .Some([]) }), sync_peers: [route("c", "pull")] }
+        first.sync_peers[0].mycelium_pubkey = "8".repeat(64)
+        foundry_server.set_policy_at(file, first)?
+        let before = admit_hero(file, route("a", "both"))?
+        let p = foundry_server.policy_at(file)?
+        assert p.sync_peers.len() == 2 && p.sync_keys is .Some(k) && k.allow.len() == 2
+        put_back(file, before)?
+        let p = foundry_server.policy_at(file)?
+        assert p.sync_peers.len() == 1 && p.sync_keys is .Some(k) && k.allow == ["c".repeat(64)] && k.write == .Some([])
+    }
+}
+
+test "a joined copy says from whom it came, also when the server starts again" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        let person = "C".repeat(40)
+        foundry_server.set_policy_at("/r/db.foundry", foundry_server.Policy { joined_from: .Some("a".repeat(64)), joined_person: .Some(person.clone()), joined_by: .Some("Ada") })?
+        let p = foundry_server.policy_at("/r/db.foundry")?
+        assert p.joined_from == .Some("a".repeat(64)) && p.joined_person == .Some(person) && p.joined_by == .Some("Ada")
+    }
+}

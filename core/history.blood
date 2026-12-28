@@ -145,3 +145,26 @@ priv fn check_parents(mut r: Repo, rid: i64, parents: Map<i64, Vec<i64>>) needs 
     let known = match parents.get_view(rid) { .Some(own) => own.len(), .None => 0 }
     if known < named { fail .NotFound("a parent of commit ${hash_of(mut r, rid)?}") }
 }
+
+/// Commits that are in none of these histories: what another copy with these branches misses.
+pub fn Repo.commits_outside(mut r: Repo, known: Vec<str>) -> u64 needs { std.sys.Fs } fails { Error } {
+    let seen: Set<str> = Set.new()
+    for start in known {
+        if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1 AND size >= 0", [txt(start)])? is .None { continue }
+        let next: Vec<str> = [start.clone()]
+        while next.len() > 0 {
+            let h = next.pop() catch { _ => break }
+            if !seen.insert(h.clone()) { continue }
+            for p in r.commit(h)?.parents { if !seen.contains(p) { next.push(p.clone()) } }
+        }
+    }
+    let n: u64 = 0
+    let next = [b.tip.clone() for b in r.branches()?]
+    while next.len() > 0 {
+        let h = next.pop() catch { _ => break }
+        if !seen.insert(h.clone()) { continue }
+        n += 1
+        for p in r.commit(h)?.parents { if !seen.contains(p) { next.push(p.clone()) } }
+    }
+    n
+}

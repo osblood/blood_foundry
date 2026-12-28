@@ -1,0 +1,71 @@
+/// One side of a sync, with the other side at stdin and stdout: the same as ../rust/src/sync.rs.
+namespace foundry_interop
+
+priv layer foundry_server.sync.Line.Stdio: foundry_server.sync.Line needs { std.sys.Stdio } {
+    fn send(m: foundry.Message) fails { foundry.Error } {
+        let out: Vec<u8> = []
+        out.push_u32_be(m.data.len().to_u32())
+        out.push(m.kind.number())
+        try { std.sys.Stdio.write_out(out)?; std.sys.Stdio.write_out(m.data)? } catch { e => fail .SyncSilent("$e") }
+    }
+    fn receive() -> foundry.Message fails { foundry.Error } {
+        let head = come(5)?
+        let n = std.bytes.load_u32_be(head, 0).to_u64()
+        let .Some(kind) = foundry.Kind.of(head[4]) else { fail .Sync("kind ${head[4]}") }
+        foundry.Message { kind, data: come(n)? }
+    }
+}
+
+priv fn come(n: u64) -> Vec<u8> needs { std.sys.Stdio } fails { foundry.Error } {
+    let into = std.bytes.Bytes.with_capacity(n)
+    while into.len() < n {
+        let got = try { std.sys.Stdio.read_in_max(mut into, n - into.len())? } catch { e => fail .SyncSilent("$e") }
+        if got == 0 { fail .Sync("the other side is gone") }
+    }
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// `how`: the role, whether the other may write, its keys, whether it is the owner.
+priv fn sync(path: str, store: str, how: Vec<str>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, foundry.Signer }
+{
+    let shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer { foundry_server.Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+    let authors = how[2].clone()
+    let other = foundry_server.sync.Other {
+        answers: how[0] == "asks", may_write: how[1] == "yes", is_owner: how[3] == "yes",
+        authors: if authors == "any" { .None } else if authors == "none" { .Some([]) } else { .Some([a.clone() for a in std.text.split(authors, ",")]) },
+    }
+    sync_on(shelf, path, store, other)
+}
+
+priv fn sync_on(shelf: std.sync.Mutex<foundry_server.Shelf>, path: str, store: str, other: foundry_server.sync.Other)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, foundry.Signer }
+{
+    let router = rpcbin.Peer { service: "hero_router", path: "", session: rpcbin.no_session() }
+    let told = provide { foundry_server.House.At("", store, router, 0, shelf), foundry_server.sync.Line.Stdio } { try sync_one(path, store, other) }
+    match told {
+        .Ok(o) => {
+            let word = match o.outcome { .Validated => "validated", .Incomplete => "incomplete", .Unverified => "unverified", _ => "?" }
+            std.sys.Stdio.eprintln("$word: files ${o.sent} ${o.received}, blocks ${o.blocks_sent} ${o.blocks_received}")
+            std.sys.Stdio.eprintln("heads \"${std.text.join(["${h.0} ${h.1}" for h in o.heads], ", ")}\"")
+            std.sys.Stdio.eprintln("declined ${o.declined} \"${o.declined_why}\"")
+        },
+        .Err(e) => std.sys.Stdio.eprintln("error: ${foundry_server.fault_of(e).text}"),
+    }
+}
+
+priv fn sync_one(path: str, store: str, other: foundry_server.sync.Other) -> foundry_server.sync.Outcome
+    needs { foundry_server.sync.Line, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, foundry.Signer } fails { foundry.Error }
+{
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    foundry_server.sync.round(mut r, other)?
+}
+
+/// One commit with one text. `what`: the author, the file, the text.
+priv fn commit(path: str, store: str, what: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = with_store(path, store)?
+    defer foundry.Repo.close(move r)
+    let _ = r.change(foundry.Change { author: what[0].clone(), message: "${what[0]} writes ${what[1]}", put: [foundry.File.text(what[1], what[2])] })?
+}

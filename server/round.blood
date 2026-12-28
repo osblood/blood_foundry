@@ -1,0 +1,304 @@
+/// One round of sync between two copies of a repository. Both sides do the same, at the same time:
+/// they tell what they have, ask for what they miss, look at what comes, and take it whole or not.
+namespace foundry_server.sync
+
+/// Brings messages to the other side and back, in order, each once.
+pub service Line {
+    fn send(m: foundry.Message) fails { foundry.Error }
+    /// Waits for the next.
+    fn receive() -> foundry.Message fails { foundry.Error }
+}
+
+priv const NOT_ALLOWED: str = "write-not-allowed"
+priv const MOST_BLOCK_ROUNDS: u64 = 10
+
+/// Who the other side is, and what it may do here.
+pub struct Other {
+    /// This side began. It is the other that decides then whether this side may write there.
+    pub answers: bool
+    pub limits: foundry.Limits = foundry.Limits {}
+    pub may_write: bool = true
+    /// The keys that are proven to be its own, when it is here through a share: only what these
+    /// made comes in. An empty list: it may only read.
+    pub authors: Option<Vec<str>> = .None
+    /// This copy is one that was shared by it. Then it may take nothing of what is made here.
+    pub is_owner: bool = false
+    /// `off`, `advisory` or `required`, and the keys that are always trusted.
+    pub signing: str = "off"
+    pub root_keys: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct Outcome {
+    pub sent: u64 = 0
+    pub received: u64 = 0
+    pub blocks_sent: u64 = 0
+    pub blocks_received: u64 = 0
+    pub outcome: foundry_server.repo.SyncOutcome = .Incomplete
+    /// The branches of the other side when it was done.
+    pub heads: Vec<(str, str)> = []
+    /// What the owner of a share did not take, and why.
+    pub declined: u64 = 0
+    pub declined_why: str = ""
+    /// Commits that are here now, or would be, without a good signature.
+    pub unsigned: Vec<str> = []
+    /// This side has something it had not.
+    pub changed: bool = false
+}
+
+priv fn say(k: foundry.Kind, data: Vec<u8>) needs { Line } fails { foundry.Error } { Line.send(foundry.Message { kind: k, data: data.clone() })? }
+
+priv fn hear() -> foundry.Message needs { Line } fails { foundry.Error } {
+    let m = Line.receive()?
+    match m.kind {
+        .Abort => fail .Sync("peer aborted the session: ${foundry.abort_parse(m.data)}"),
+        .Refuse => fail .Sync("peer refused the session after accepting it"),
+        _ => m,
+    }
+}
+
+priv fn hear_a(k: foundry.Kind) -> Vec<u8> needs { Line } fails { foundry.Error } {
+    let m = hear()?
+    if m.kind != k { fail .Sync("expected $k, got ${m.kind}") }
+    m.data
+}
+
+/// A list in one or more messages, until the one that ends it.
+priv fn hear_hashes(k: foundry.Kind, end: foundry.Kind, what: str) -> Vec<str> needs { Line } fails { foundry.Error } {
+    let out: Vec<str> = []
+    loop {
+        let m = hear()?
+        if m.kind == end { return out }
+        if m.kind != k { fail .Sync("expected $k, got ${m.kind}") }
+        for h in foundry.hashes_parse(m.data, what)? { out.push(h.clone()) }
+        if out.len() > foundry.MAX_HASHES { fail .Sync("peer $what exceeds wire limit") }
+    }
+}
+
+priv fn hear_blocks() -> Vec<str> needs { Line } fails { foundry.Error } {
+    let out: Vec<str> = []
+    loop {
+        let m = hear()?
+        if m.kind is .BlockNeedsEnd { return out }
+        if !(m.kind is .BlockNeeds) { fail .Sync("expected BlockNeeds, got ${m.kind}") }
+        for n in foundry.blocks_parse(m.data)? { out.push(n.clone()) }
+        if out.len() > foundry.MAX_HASHES { fail .Sync("peer blob need list exceeds resource limit") }
+    }
+}
+
+priv fn set_of(all: Vec<str>) -> Set<str> { let out: Set<str> = Set.with_capacity(all.len()); for h in all { let _ = out.insert(h.clone()) }; out }
+
+/// Does a round. When it fails, the other side is told why.
+fn round(mut r: foundry.Repo, other: Other) -> Outcome
+    needs { Line, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Net, std.tasks.Tasks, foundry.Signer } fails { foundry.Error }
+{
+    try { driven(mut r, other)? } catch {
+        e => {
+            Line.send(foundry.Message { kind: .Abort, data: foundry.abort_bytes(told_as(e)) }) catch { _ => () }
+            fail e
+        }
+    }
+}
+
+/// The error without what stands before it for a caller.
+priv fn told_as(e: foundry.Error) -> str {
+    let text = foundry_server.fault_of(e).text
+    if text.starts_with("sync failed: ") { text[13..text.len()].clone() } else { text }
+}
+
+/// What came, looked at.
+priv struct Looked { priv no: Option<Refused>, priv signings: Vec<Signing>, priv lists: Map<str, foundry.LargeFile> }
+
+priv fn driven(mut r: foundry.Repo, other: Other) -> Outcome
+    needs { Line, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Net, std.tasks.Tasks, foundry.Signer } fails { foundry.Error }
+{
+    let l = other.limits
+    let out = Outcome {}
+    let (own, all) = r.outline()?
+    say(.Plan, own.bytes(l.plan.to_u64())?)?
+    let plan = foundry.Outline.parse(hear_a(.Plan)?, l)?
+    say(.Hashes, foundry.hashes_bytes(all)?)?
+    say(.HashesEnd, [])?
+    let theirs = set_of(hear_hashes(.Hashes, .HashesEnd, "peer hash inventory")?)
+    let ours = set_of(all)
+    let want = [h.clone() for h in plan.order if !ours.contains(h)]
+    let they_miss = [h.clone() for h in own.order if !theirs.contains(h)]
+
+    // 1: it may write, 2: it may only read, 3: it wanted to write and may not.
+    let reader = match other.authors { .Some(ids) => ids.len() == 0, .None => false }
+    let status: u8 = if other.answers { if reader { 2 } else { 1 } } else if other.may_write { 1 } else if want.len() == 0 || reader { 2 } else { 3 }
+    if status != 1 { want.clear() }
+    if want.len() > l.frames.to_u64() { fail .Sync("needed artifact count exceeds negotiated frame limit") }
+    say(.Needs, foundry.hashes_bytes(want)?)?
+    say(.NeedsEnd, [])?
+    let asked = hear_hashes(.Needs, .NeedsEnd, "peer need list")?
+    if !other.answers { check_asked(asked, own, they_miss, l, other.is_owner)? }
+    send_files(mut r, own, asked, l)?
+    out.sent = asked.len()
+    if !other.answers {
+        say(.WriteStatus, [status])?
+        if status == 3 { fail .SyncRefused(NOT_ALLOWED) }
+    }
+
+    let got = foundry.Arrived.nothing()
+    let wanted = set_of(want)
+    loop {
+        let m = hear()?
+        if m.kind is .ArtifactsEnd { break }
+        if !(m.kind is .Artifact) { fail .Sync("expected Artifact, got ${m.kind}") }
+        if status != 1 { fail .SyncRefused(NOT_ALLOWED) }
+        let (hash, at) = foundry.artifact_parse(m.data)?
+        if !wanted.contains(hash) || got.has(hash) { fail .Sync("peer sent an unrequested or duplicate artifact") }
+        if m.data.len() - at > l.frame.to_u64() { fail .Sync("peer artifact exceeds negotiated frame limit") }
+        got.add(hash, m.data[at..m.data.len()], l.round)?
+    }
+    if got.len() != want.len() { fail .Sync("peer ended artifact stream before every requested object arrived") }
+    out.received = got.len()
+    if other.answers { out.declined = may_send(hear_a(.WriteStatus)?, asked, own, they_miss, l, other.is_owner)? }
+    if reader { plan = own.clone() }
+
+    let tip: Option<str> = if other.authors is .Some(_) && (try r.tip("")) is .Ok(t) { .Some(t.clone()) } else { .None }
+    let looked = if got.len() == 0 {
+        r.outline_holds(plan)?
+        Looked { no: .None, signings: [], lists: r.live_lists(plan)? }
+    } else {
+        r.as_if(got, plan) { mut r =>
+            let no = refused(mut r, plan, got, other.authors, tip)?
+            let good = no is .None
+            Looked { no, signings: if good && other.signing != "off" { signings(mut r, plan, got, other.root_keys)? } else { [] }, lists: if good { r.live_lists(plan)? } else { Map.new() } }
+        }?
+    }
+    let declined: Option<str> = .None
+    if looked.no is .Some(no) {
+        let why = "commit ${no.commit} refused: ${no.why}"
+        if other.authors is .None { fail .SyncRefused(why) }
+        declined = .Some(foundry.one_line(why))
+        // The round goes on, and brings the other side what it misses.
+        got = foundry.Arrived.nothing()
+        plan = own.clone()
+    }
+    let bare = unsigned(looked.signings)?
+    out.unsigned = [b.commit.clone() for b in bare]
+    let blocked = other.signing == "required" && bare.len() > 0
+
+    let lists = looked.lists.clone()
+    let mine = r.live_lists(own)?
+    for h in mine.keys() { if mine.get_view(h) is .Some(f) { lists.insert(h.clone(), f.to_owned()) } }
+    let batch = foundry.sha3_hex(plan.bytes(foundry.MAX_ROUND)?)
+    let whole = move_blocks(mut r, lists, batch, other, status == 1, mut out)?
+    let applied = whole && !blocked && (r.is_writable() || got.len() == 0)
+    if applied {
+        if got.len() > 0 { let _ = r.take_arrived(got, plan)?; out.changed = true }
+        if r.is_writable() { r.expect_blocks(batch, [])? }
+    }
+
+    let done = applied && r.is_whole()?
+    say(.Receipt, (foundry.Receipt { complete: done, heads: [(b.name.clone(), b.tip.clone()) for b in r.branches()?], declined: declined.clone() }).bytes(l.frame.to_u64())?)?
+    let theirs = foundry.Receipt.parse(hear_a(.Receipt)?, l.frame.to_u64())?
+    if theirs.declined is .Some(why) {
+        if !other.is_owner { fail .Sync("peer declined this side's commits but is not the owner of its share") }
+        out.declined = asked.len()
+        out.declined_why = why.clone()
+    }
+    out.heads = theirs.heads.clone()
+    out.outcome = if blocked { .Unverified } else if done && theirs.complete { .Validated } else { .Incomplete }
+    out
+}
+
+/// What the other side asks for must be what it misses. The owner of a share may ask for nothing.
+priv fn check_asked(asked: Vec<str>, own: foundry.Outline, they_miss: Vec<str>, l: foundry.Limits, owner: bool) fails { foundry.Error } {
+    if asked.len() > l.frames.to_u64() { fail .Sync("peer need list exceeds negotiated frame limit") }
+    let seen: Set<str> = Set.new()
+    for h in asked { if !own.nodes.contains(h) || !seen.insert(h.clone()) { fail .Sync("peer need list is duplicate or outside frozen plan") } }
+    if asked != they_miss && !(owner && asked.len() == 0) { fail .Sync("peer need list does not match the frozen inventory comparison") }
+}
+
+/// Reads whether this side may write there. Gives how much it did not take.
+priv fn may_send(status: Vec<u8>, asked: Vec<str>, own: foundry.Outline, they_miss: Vec<str>, l: foundry.Limits, owner: bool) -> u64 fails { foundry.Error } {
+    if status.len() != 1 { fail .Sync("malformed write status") }
+    match status[0] {
+        1 => { check_asked(asked, own, they_miss, l, false)?; 0 }
+        2 => {
+            if asked.len() > 0 { fail .Sync("peer reported read-only but asked for artifacts") }
+            if they_miss.len() > 0 && !owner { fail .Sync("peer reported read-only without refusing pending writes") }
+            they_miss.len()
+        }
+        3 => fail .SyncDenied(NOT_ALLOWED),
+        _ => fail .Sync("unknown sync write status"),
+    }
+}
+
+/// In the order of the plan, so that each comes after what it needs.
+priv fn send_files(mut r: foundry.Repo, own: foundry.Outline, asked: Vec<str>, l: foundry.Limits) needs { Line, std.sys.Fs } fails { foundry.Error } {
+    let wanted = set_of(asked)
+    if wanted.len() > l.frames.to_u64() { fail .Sync("peer requested artifacts outside the frozen inventory") }
+    for h in asked { if !own.nodes.contains(h) { fail .Sync("peer requested artifacts outside the frozen inventory") } }
+    let all: u64 = 0
+    for h in own.order {
+        if !wanted.contains(h) { continue }
+        let content = r.artifact(h)?
+        all += content.len()
+        if content.len() > l.frame.to_u64() { fail .Sync("artifact $h exceeds negotiated frame limit") }
+        if all > l.round { fail .Sync("requested artifacts exceed negotiated session limit") }
+        say(.Artifact, foundry.artifact_bytes(h, content))?
+    }
+    say(.ArtifactsEnd, [])?
+}
+
+/// Both sides bring each other blocks of large files, until neither misses one. A list can itself be
+/// in blocks, so new names can show up in a next round.
+priv fn move_blocks(mut r: foundry.Repo, lists: Map<str, foundry.LargeFile>, batch: str, other: Other, may_take: bool, mut out: Outcome) -> bool
+    needs { Line, foundry_server.House, std.sys.Fs, std.sys.Clock } fails { foundry.Error }
+{
+    let store = foundry_server.the_store()?
+    let stops = !other.answers && !may_take
+    let whole = false
+    for _ in 0..MOST_BLOCK_ROUNDS {
+        let (names, known) = store.named_blocks(lists)?
+        if r.is_writable() { r.expect_blocks(batch, names)? }
+        let miss = store.missing(names)?
+        if stops { miss.clear() }
+        let asked: Vec<str> = []
+        if other.answers {
+            asked = hear_blocks()?
+            say_blocks(miss)?
+            take_blocks(mut r, true, mut out)?
+            send_blocks(store, asked, mut out)?
+        } else {
+            say_blocks(miss)?
+            asked = hear_blocks()?
+            send_blocks(store, asked, mut out)?
+            take_blocks(mut r, may_take, mut out)?
+        }
+        whole = known && store.missing(names)?.len() == 0
+        if stops || (whole && asked.len() == 0 && miss.len() == 0) { break }
+    }
+    whole
+}
+
+priv fn say_blocks(names: Vec<str>) needs { Line } fails { foundry.Error } { say(.BlockNeeds, foundry.blocks_bytes(names)?)?; say(.BlockNeedsEnd, [])? }
+
+priv fn send_blocks(s: foundry.Store, names: Vec<str>, mut out: Outcome) needs { Line, std.sys.Fs } fails { foundry.Error } {
+    for n in names {
+        let .Some(data) = s.sealed(n)? else { continue }
+        say(.Block, foundry.block_bytes(n, data)?)?
+        out.blocks_sent += 1
+    }
+    say(.BlocksEnd, [])?
+}
+
+priv fn take_blocks(mut r: foundry.Repo, may: bool, mut out: Outcome) needs { Line, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let some: Vec<(str, Vec<u8>)> = []
+    loop {
+        let m = hear()?
+        if m.kind is .BlocksEnd { break }
+        if !(m.kind is .Block) { fail .Sync("expected Block, got ${m.kind}") }
+        if !may { fail .SyncRefused(NOT_ALLOWED) }
+        if m.data.len() < 24 { fail .Sync("truncated blob message") }
+        some.push((std.enc.hex_str(m.data[0..24]), m.data[24..m.data.len()].to_vec()))
+        out.blocks_received += 1
+        // Each has to wait for the disk, so some go together.
+        if some.len() == 16 { r.keep_blocks(some)?; some.clear() }
+    }
+    if some.len() > 0 { r.keep_blocks(some)? }
+}

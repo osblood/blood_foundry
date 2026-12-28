@@ -55,7 +55,7 @@ priv fn check_path(path: str) fails { Error } {
     }
 }
 
-priv fn check_code(code: str) fails { Error } {
+pub fn check_project_code(code: str) fails { Error } {
     if code.len() == 0 || code.len() > 128 { fail .Invalid("a project code has 1 to 128 characters") }
     for i in 0..code.len() {
         let b = std.text.ascii_lower(code.byte(i))

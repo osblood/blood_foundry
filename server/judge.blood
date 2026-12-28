@@ -1,0 +1,239 @@
+/// Whether commits that another Hero sends may come in. All of it is asked of the repository as it
+/// would be with them in it: see `foundry.Repo.as_if`.
+namespace foundry_server.sync
+
+/// Clocks may differ so much.
+priv const AHEAD_MS: i64 = 300_000
+priv const SHARE_AHEAD_MS: i64 = 30_000
+/// Joins are made again to look at them, so there is an end to how many.
+priv const MOST_JOINS: u64 = 32
+
+priv const NEEDS_ADMIN: str = "change .foundry/ (its .foundry/ differs from a parent's: needs admin at every parent and at the receiver's tip)"
+
+/// The list of users as a commit has it.
+priv enum Listed { None, Unreadable, Users(foundry_server.Users) }
+
+/// What a commit says about who may do what: its files under `.foundry`, and the list among them.
+priv struct Rules { priv files: Vec<(str, str)>, priv users: Listed }
+
+/// One commit that is not taken, and why.
+@derive(Eq, Show)
+pub struct Refused { pub commit: str, pub why: str }
+
+/// Reads each commit once.
+priv struct Court { priv known: Map<str, Rules> = Map.new(), priv joins: u64 = 0, priv lists: Option<Vec<foundry_server.Users>> = .None }
+
+priv fn rules_at(mut c: Court, mut r: foundry.Repo, commit: str) -> Rules needs { std.sys.Fs } fails { foundry.Error } {
+    if c.known.get_cloned(commit) is .Some(k) { return k }
+    let out = Rules { files: [], users: .None }
+    for e in r.tree(commit)? {
+        if e.path != ".foundry" && !e.path.starts_with(".foundry/") { continue }
+        out.files.push((e.path.clone(), e.hash.clone()))
+        if e.path == foundry_server.USERS { out.users = match foundry_server.Users.parse(r.artifact(e.hash)?) { .Some(u) => Listed.Users(u), .None => Listed.Unreadable } }
+    }
+    c.known.insert(commit.clone(), out.clone())
+    out
+}
+
+/// What the list gives to one of these keys. That anyone may read makes nobody a writer.
+priv fn given(u: foundry_server.Users, keys: Vec<str>) -> Option<foundry_server.Right> { u.right_of(keys) }
+
+priv fn may(g: Option<foundry_server.Right>, needs_admin: bool) -> bool {
+    match g { .Some(.Admin) => true, .Some(.Write) => !needs_admin, _ => false }
+}
+
+priv fn right_word(g: Option<foundry_server.Right>, some: str, none: str) -> str { match g { .Some(.Admin) => "$some Admin", .Some(.Write) => "$some Write", .Some(.Read) => "$some Read", .None => none.clone() } }
+
+priv fn date_wrong(mut r: foundry.Repo, m: foundry.Manifest, now: i64, ahead: i64, parents: bool) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    let .Some(ms) = foundry.time_ms(m.time) else { return .Some("its date '${m.time}' cannot be read") }
+    if ms > now + ahead { return .Some("it is dated ${m.time}, more than ${ahead / 1000} s ahead of this Hero's clock") }
+    if !parents { return .None }
+    for p in m.parents {
+        let before = r.commit(p)?.time
+        if foundry.time_ms(before) is .Some(b) && ms < b { return .Some("it is dated ${m.time}, before its parent $p ($before)") }
+    }
+    .None
+}
+
+/// A tag card that is not the one for the branch of the first parent.
+priv fn odd_tag(mut r: foundry.Repo, m: foundry.Manifest) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    if m.tags.len() == 0 { return .None }
+    let allowed: Vec<str> = []
+    if m.parents.len() > 0 {
+        let b = r.commit(m.parents[0])?.branch
+        allowed = ["*branch * $b", "*sym-$b *"]
+    }
+    for t in m.tags { if !allowed.contains(t) { return .Some(t.clone()) } }
+    .None
+}
+
+/// `authors` `.None`: the list in each commit's parent says who may have made it, whoever brings it.
+/// With `authors`, the keys that are proven to be the sender's, only commits by those come in, and
+/// the list as this Hero has it now, in `tip`, must let them write.
+fn refused(mut r: foundry.Repo, plan: foundry.Outline, got: foundry.Arrived, authors: Option<Vec<str>>, tip: Option<str>) -> Option<Refused>
+    needs { std.sys.Fs, std.sys.Clock } fails { foundry.Error }
+{
+    let c = Court {}
+    let now = foundry_server.now_ms()
+    for hash in plan.order {
+        if !got.has(hash) || !is_commit(plan, hash) { continue }
+        let m = foundry.Manifest.parse(r.artifact(hash)?)?
+        let why = match authors {
+            .Some(ids) => why_not_from(mut c, mut r, hash, m, ids, tip, now)?,
+            .None => why_not(mut c, mut r, plan, hash, m, now)?,
+        }
+        if why is .Some(w) { return .Some(Refused { commit: hash.clone(), why: w.clone() }) }
+    }
+    .None
+}
+
+priv fn is_commit(plan: foundry.Outline, hash: str) -> bool { plan.nodes.get_view(hash) is .Some(n) && n.kind is .Commit }
+
+/// `.Some("")`: it is a join, and a right one.
+priv fn join_wrong(mut c: Court, mut r: foundry.Repo, hash: str, m: foundry.Manifest) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    if m.author.trim() != foundry.JOINER || m.parents.len() < 2 { return .None }
+    c.joins += 1
+    if c.joins > MOST_JOINS { return .Some("more than $MOST_JOINS reconcile merges in one round") }
+    if r.is_join(hash)? { .Some("") } else { .Some("a reconcile merge that is not the reconcile of its parents") }
+}
+
+priv fn why_not(mut c: Court, mut r: foundry.Repo, plan: foundry.Outline, hash: str, m: foundry.Manifest, now: i64) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    if date_wrong(mut r, m, now, AHEAD_MS, false)? is .Some(w) { return .Some(w.clone()) }
+    if join_wrong(mut c, mut r, hash, m)? is .Some(w) { return if w.len() == 0 { .None } else { .Some(w.clone()) } }
+    let own = rules_at(mut c, mut r, hash)?
+    let before = if m.parents.len() > 0 { rules_at(mut c, mut r, m.parents[0])? } else { Rules { files: [], users: .None } }
+    let admin = own.files != before.files
+    let users = match before.users {
+        .None => return .None,
+        .Unreadable => return .Some("the access list at its parent cannot be read; ${foundry_server.USERS} admits nothing"),
+        .Users(u) => u.clone(),
+    }
+    let author = m.author.trim().lower()
+    let g = given(users, [author.clone()])
+    if may(g, admin) { return .None }
+    let held = right_word(g, "it is listed as", "it is not listed")
+    if !admin {
+        let .Some(why) = not_by_history(mut c, mut r, plan, hash, m, author, now)? else { return .None }
+        held = "$held at its parent, $why"
+    }
+    .Some("author '${m.author}' may not ${if admin { "change .foundry/ (needs admin)" } else { "change content (needs write)" }}: $held")
+}
+
+/// Who may write now may not have been allowed to when the work began, or not any more. It comes in
+/// when any list in the history made its author a writer, and it changes no rules.
+priv fn not_by_history(mut c: Court, mut r: foundry.Repo, plan: foundry.Outline, hash: str, m: foundry.Manifest, author: str, now: i64) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    if c.lists is .None {
+        let lists: Vec<foundry_server.Users> = []
+        for h in plan.order { if is_commit(plan, h) && rules_at(mut c, mut r, h)?.users is .Users(u) && !lists.contains(u) { lists.push(u.clone()) } }
+        c.lists = .Some(lists)
+    }
+    let lists: Vec<foundry_server.Users> = c.lists.clone() ?? []
+    if !lists.any({ u => may(given(u, [author.clone()]), false) }) { return .Some("and no access list in the history it arrives with makes it a writer") }
+    let own = rules_at(mut c, mut r, hash)?.files
+    for p in m.parents {
+        let there = rules_at(mut c, mut r, p)?
+        if there.files != own { return .Some("and its .foundry/ differs from a parent's (needs admin at its parent)") }
+        if !(there.users is .Users(_)) { return .Some("and a parent carries no readable access list") }
+    }
+    if date_wrong(mut r, m, now, AHEAD_MS, true)? is .Some(w) { return .Some("and $w") }
+    if odd_tag(mut r, m)? is .Some(t) { return .Some("and it carries the tag card 'T $t'") }
+    .None
+}
+
+priv fn why_not_from(mut c: Court, mut r: foundry.Repo, hash: str, m: foundry.Manifest, authors: Vec<str>, tip: Option<str>, now: i64) -> Option<str> needs { std.sys.Fs } fails { foundry.Error } {
+    let ids = [a.trim().lower() for a in authors if a.trim().len() > 0]
+    let author = m.author.trim()
+    if ids.len() == 0 { return .Some("author '$author': this peer may not write here (read-only share)") }
+    if date_wrong(mut r, m, now, SHARE_AHEAD_MS, true)? is .Some(w) { return .Some(w.clone()) }
+    if join_wrong(mut c, mut r, hash, m)? is .Some(w) { return if w.len() == 0 { .None } else { .Some(w.clone()) } }
+    if !ids.contains(author.lower()) { return .Some("author '$author' is not the sending Hero's own identity (${std.text.join(ids, ", ")})") }
+    if m.parents.len() == 0 { return .Some("a commit with no parent cannot be brought in by a share") }
+    if odd_tag(mut r, m)? is .Some(t) { return .Some("it carries the tag card 'T $t', which a share may not bring in") }
+    let own = rules_at(mut c, mut r, hash)?.files
+    let admin = false
+    let always = true
+    for p in m.parents {
+        let there = rules_at(mut c, mut r, p)?
+        if there.files != own { admin = true }
+        match there.users {
+            .Users(u) => if !may(given(u, ids), true) { always = false },
+            .None => return .Some("a parent has no access list, so it names no writer"),
+            .Unreadable => return .Some("the access list at a parent cannot be read; it admits nothing"),
+        }
+    }
+    let here = match tip { .Some(t) => rules_at(mut c, mut r, t)?.users, .None => Listed.None }
+    let g = match here {
+        .Users(u) => given(u, ids),
+        .None => return .Some("the receiver's trunk tip has no access list, so it names no writer"),
+        .Unreadable => return .Some("the access list at the receiver's trunk tip cannot be read; it admits nothing"),
+    }
+    if !may(g, admin) { return .Some("author '$author' may not ${if admin { NEEDS_ADMIN } else { "change content (needs write at the receiver's tip)" }}: ${right_word(g, "it is", "it is not listed")} there") }
+    if admin && !always { return .Some("author '$author' may not $NEEDS_ADMIN: it is not admin at every parent") }
+    .None
+}
+
+// ---- signatures ----
+
+/// A signature that hero_router has to look at.
+priv struct ToAsk { priv armored: str, priv certificate: str, priv fingerprint: str, priv admin: bool, priv bound: bool }
+
+/// A commit with its signatures. `why`: those that need no asking, for they do not count.
+pub struct Signing { priv commit: str, priv text: Vec<u8>, priv author: str, priv rules_changed: bool, priv ask: Vec<ToAsk>, priv why: Vec<str> }
+
+/// What there is to ask of the commits that came. Nothing is asked here: the repository is locked.
+fn signings(mut r: foundry.Repo, plan: foundry.Outline, got: foundry.Arrived, roots: Vec<str>) -> Vec<Signing> needs { std.sys.Fs } fails { foundry.Error } {
+    let c = Court {}
+    let out: Vec<Signing> = []
+    for hash in plan.order {
+        if !got.has(hash) || !is_commit(plan, hash) { continue }
+        let text = r.artifact(hash)?
+        let m = foundry.Manifest.parse(text)?
+        let own = rules_at(mut c, mut r, hash)?.files
+        let before = if m.parents.len() > 0 { rules_at(mut c, mut r, m.parents[0])? } else { Rules { files: [], users: .None } }
+        let s = Signing { commit: hash.clone(), text, author: m.author.clone(), rules_changed: own != before.files, ask: [], why: [] }
+        let all = r.signatures(hash)?
+        if all.len() == 0 { s.why.push("commit arrived with no signature") }
+        for x in all {
+            if x.purpose != foundry.COMMIT_PURPOSE { s.why.push("a signature has purpose ${x.purpose}, not ${foundry.COMMIT_PURPOSE}"); continue }
+            let root = roots.contains(x.fingerprint.lower())
+            let user: Option<foundry_server.User> = match before.users { .Users(u) => u.signer(x.fingerprint), _ => .None }
+            let .Some(user) = user else {
+                s.why.push(if root { "issuer ${x.fingerprint} is a configured root key but has no roster certificate to verify against" } else { "issuer ${x.fingerprint} is not in the roster as of the parent commit" })
+                continue
+            }
+            let .Some(certificate) = user.certificate.clone() else { s.why.push("roster entry for ${x.fingerprint} carries no certificate"); continue }
+            let admin = root || match before.users { .Users(u) => u.admins.any({ a => (a.fingerprint.clone() ?? "").lower() == x.fingerprint.lower() }), _ => false }
+            let bound = user.pubkey.lower() == m.author.lower() || user.name == .Some(m.author.clone())
+            s.ask.push(ToAsk { armored: x.armored.clone(), certificate, fingerprint: x.fingerprint.clone(), admin, bound })
+        }
+        out.push(move s)
+    }
+    out
+}
+
+/// The commits without a good signature. Fails when one of them changes who may do what.
+fn unsigned(all: Vec<Signing>) -> Vec<Refused> needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { foundry.Error } {
+    let out: Vec<Refused> = []
+    let worst = ""
+    for s in all {
+        let good = false
+        let by_admin = false
+        let why = s.why.clone()
+        for a in s.ask {
+            if good && by_admin { break }
+            match foundry_server.checked(a.armored, s.text, a.certificate) {
+                .Err(f) => why.push("verifier unavailable: ${f.text}"),
+                .Ok(v) => {
+                    let green = v.cryptographically_valid && v.identity_valid && v.subkey_valid && v.not_expired && v.not_revoked
+                    if green && a.admin { by_admin = true }
+                    if green && a.bound { good = true } else if green { why.push("signature by ${a.fingerprint} verifies but does not match author '${s.author}'") } else { why.push("signature by ${a.fingerprint} did not verify: ${if v.detail.len() == 0 { "one or more checks failed" } else { v.detail.clone() }}") }
+                }
+            }
+        }
+        let text = std.text.join(why, "; ")
+        if !good { out.push(Refused { commit: s.commit.clone(), why: text.clone() }) }
+        if s.rules_changed && !by_admin && worst.len() == 0 { worst = "chain of trust: commit ${s.commit} changes .foundry/ without a verified admin or root-key signature${if good || text.len() == 0 { "" } else { ": $text" }}" }
+    }
+    if worst.len() > 0 { fail .SyncRefused(worst) }
+    out
+}

@@ -1,0 +1,182 @@
+/// The rounds that go on now: what came for each and was not read yet, what has to be done, and
+/// how each round of before went.
+namespace foundry_server.sync
+
+/// More at the same time are not begun by others.
+priv const MOST_ROUNDS: u64 = 64
+
+/// Something for a task to do.
+pub enum Job {
+    /// Another foundry asks for a round.
+    Answer { came: Came, first: foundry.Envelope }
+    /// `event`: something was written here just now.
+    Go { name: str, route: foundry_server.SyncRoute, event: bool }
+    /// The first round of a copy that joined.
+    Join { code: str, name: str, route: foundry_server.SyncRoute }
+}
+
+priv struct Inbox { priv from: str, priv waiting: Vec<foundry.Envelope>, priv gone: bool = false }
+
+pub struct HubState {
+    priv open: Map<str, Inbox>
+    priv running: Set<str>
+    /// To be done once more when it is ready.
+    priv again: Set<str>
+    pub tries: Map<str, Attempt>
+    priv waits: Map<str, Wait>
+    pub last: Map<str, Session>
+    pub joins: Map<str, Joined>
+    priv told: Map<str, u64>
+}
+
+/// How the last round went that this side began.
+pub struct Attempt {
+    pub state: foundry_server.repo.SyncAttemptStatus
+    pub address: str
+    pub detail: str = ""
+    pub heads: Vec<(str, str)> = []
+    pub at: i64
+    pub applied_at: i64 = 0
+    pub applied_heads: Vec<(str, str)> = []
+    pub own_heads: Vec<(str, str)> = []
+    pub stale_at: i64 = 0
+}
+
+/// The branches of the other after the last good round, whoever began it.
+pub struct Session { pub at: i64, pub heads: Vec<(str, str)> }
+
+/// The first round of a copy: `.None` as long as it runs.
+pub struct Joined { pub name: str, pub done: Option<Result<str, str>> = .None }
+
+/// A Hero that did not answer is left alone for longer each time.
+priv struct Wait { priv failures: u64, priv until: i64, priv event_used: bool, priv hero: str }
+
+priv const LADDER_MS: [i64; 4] = [60_000, 300_000, 900_000, 3_600_000]
+
+pub fn HubState.new() -> HubState { HubState { open: Map.new(), running: Set.new(), again: Set.new(), tries: Map.new(), waits: Map.new(), last: Map.new(), joins: Map.new(), told: Map.new() } }
+
+@derive(Copy, Eq, Show)
+pub enum Given { New, Taken, Foreign }
+
+pub shareable service Hub {
+    fn own() -> str
+    fn ask(j: Job)
+    /// Keeps the messages of a round. False when there are too many rounds.
+    fn open(id: str, hero: str, own: bool) -> bool
+    fn close(id: str)
+    fn give(id: str, from: str, e: foundry.Envelope) -> Given
+    /// What came since the last time.
+    fn take(id: str) -> Vec<foundry.Envelope>
+    fn begin(pair: str, again: bool) -> bool
+    /// True when it was asked for once more in between.
+    fn end(pair: str) -> bool
+    /// Whether that Hero may be asked again already.
+    fn may(pair: str, hero: str, event: bool) -> bool
+    fn went(pair: str, hero: str, how: Went)
+    fn forget(name: str)
+    /// The repository is no more: nothing of it counts for the next one of that name.
+    fn gone(name: str)
+    fn note(pair: str, a: Attempt)
+    fn tried(pair: str) -> Option<Attempt>
+    fn met(pair: str, s: Session)
+    fn last(pair: str) -> Option<Session>
+    fn join(code: str, j: Option<Joined>)
+    fn joined(code: str) -> Option<Joined>
+    /// Whether to say this again: not more than once a minute.
+    fn is_news(what: str) -> bool
+    /// Rounds that are over, and may still be asked to send something again.
+    fn after(w: Wire)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Went { Well, Badly, Refused }
+
+pub layer Hub.Here(own: str, state: std.sync.Mutex<HubState>, answers: std.sync.Channel<Job>, goes: std.sync.Channel<Job>, ends: std.sync.Channel<Wire>): Hub needs { std.sys.Clock } {
+    fn own() -> str { own.clone() }
+    fn ask(j: Job) {
+        let _ = match j { .Answer { .. } => std.sync.Channel.try_send(answers, j.clone()), _ => std.sync.Channel.try_send(goes, j.clone()) }
+    }
+    fn open(id: str, hero: str, own: bool) -> bool {
+        state.with { mut s =>
+            if s.open.contains(id) || (!own && s.open.len() >= MOST_ROUNDS) { return false }
+            s.open.insert(id.clone(), Inbox { from: hero.clone(), waiting: [] })
+            true
+        }
+    }
+    fn close(id: str) { state.with { mut s => { let _ = s.open.remove(id) } } }
+    fn give(id: str, from: str, e: foundry.Envelope) -> Given { state.with { mut s => s.give(id, from, e) } }
+    fn take(id: str) -> Vec<foundry.Envelope> { state.with { mut s => s.take(id) } }
+    fn begin(pair: str, again: bool) -> bool {
+        state.with { mut s =>
+            if s.running.contains(pair) { if again { let _ = s.again.insert(pair.clone()) }; return false }
+            s.running.insert(pair.clone())
+        }
+    }
+    fn end(pair: str) -> bool { state.with { mut s => { let _ = s.running.remove(pair); s.again.remove(pair) } } }
+    fn may(pair: str, hero: str, event: bool) -> bool { let now = clock_ms(); state.with { mut s => s.may(pair, hero, event, now) } }
+    fn went(pair: str, hero: str, how: Went) { let now = clock_ms(); state.with { mut s => s.went(pair, hero, how, now) } }
+    fn forget(name: str) { state.with { mut s => for k in s.waits.keys() { if k.starts_with("$name\n") { let _ = s.waits.remove(k) } } } }
+    fn gone(name: str) { state.with { mut s => s.gone(name) } }
+    fn note(pair: str, a: Attempt) { state.with { mut s => s.tries.insert(pair.clone(), a.clone()) } }
+    fn tried(pair: str) -> Option<Attempt> { state.with { mut s => s.tries.get_cloned(pair) } }
+    fn met(pair: str, x: Session) { state.with { mut s => s.last.insert(pair.clone(), x.clone()) } }
+    fn last(pair: str) -> Option<Session> { state.with { mut s => s.last.get_cloned(pair) } }
+    fn join(code: str, j: Option<Joined>) { state.with { mut s => match j { .Some(x) => s.joins.insert(code.clone(), x.clone()), .None => { let _ = s.joins.remove(code) } } } }
+    fn joined(code: str) -> Option<Joined> { state.with { mut s => s.joins.get_cloned(code) } }
+    fn is_news(what: str) -> bool {
+        let now = clock_ms().to_u64()
+        state.with { mut s =>
+            if s.told.get_cloned(what) is .Some(t) && now - t < 60_000 { return false }
+            if s.told.len() >= 256 { s.told.clear() }
+            s.told.insert(what.clone(), now)
+            true
+        }
+    }
+    fn after(w: Wire) { let _ = std.sync.Channel.try_send(ends, w.clone()) }
+}
+
+pub fn clock_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+
+/// The name of a round between a repository and another foundry.
+pub fn pair_of(name: str, fingerprint: str) -> str { "$name\n$fingerprint" }
+
+fn HubState.give(mut s: HubState, id: str, from: str, e: foundry.Envelope) -> Given {
+    let .Some(box) = s.open.remove(id) else { return .New }
+    if box.from != from { s.open.insert(id.clone(), box); return .Foreign }
+    box.waiting.push(e.clone())
+    s.open.insert(id.clone(), box)
+    .Taken
+}
+
+fn HubState.take(mut s: HubState, id: str) -> Vec<foundry.Envelope> {
+    let .Some(box) = s.open.remove(id) else { return [] }
+    s.open.insert(id.clone(), Inbox { from: box.from.clone(), waiting: [] })
+    box.waiting
+}
+
+fn HubState.gone(mut s: HubState, name: str) {
+    let start = "$name\n"
+    for k in s.waits.keys() { if k.starts_with(start) { let _ = s.waits.remove(k) } }
+    for k in s.tries.keys() { if k.starts_with(start) { let _ = s.tries.remove(k) } }
+    for k in s.last.keys() { if k.starts_with(start) { let _ = s.last.remove(k) } }
+}
+
+fn HubState.may(mut s: HubState, pair: str, hero: str, event: bool, now: i64) -> bool {
+    let .Some(w) = s.waits.get_cloned(pair) else { return true }
+    if w.hero != hero || now >= w.until { return true }
+    if !event || w.event_used { return false }
+    s.waits.insert(pair.clone(), Wait { event_used: true, ..w })
+    true
+}
+
+fn HubState.went(mut s: HubState, pair: str, hero: str, how: Went, now: i64) {
+    let w = match how {
+        .Well => { let _ = s.waits.remove(pair); return },
+        .Refused => Wait { failures: 0, until: now + LADDER_MS[0], event_used: true, hero: hero.clone() },
+        .Badly => {
+            let failures = match s.waits.get_view(pair) { .Some(b) => if b.hero == hero { b.failures + 1 } else { 1 }, .None => 1 }
+            Wait { failures, until: now + LADDER_MS[std.num.min(failures, 4) - 1], event_used: false, hero: hero.clone() }
+        }
+    }
+    s.waits.insert(pair.clone(), w)
+}

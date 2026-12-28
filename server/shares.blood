@@ -17,7 +17,7 @@ priv fn key_of(raw: str, what: str) -> str fails { rpcbin.Fault } {
 }
 
 /// The key of a person in upper case, or "" when it is none.
-fn person_in(raw: str) -> str { let k = raw.trim().lower(); if k.len() == 40 && foundry_server.is_hex(k) { k.upper() } else { "" } }
+pub fn person_in(raw: str) -> str { let k = raw.trim().lower(); if k.len() == 40 && foundry_server.is_hex(k) { k.upper() } else { "" } }
 
 /// The topic on which a foundry hears others. Each has its own, so this one never takes a message
 /// that is for another foundry on the same Hero.
@@ -125,7 +125,7 @@ fn reply_rule(own: str) -> foundry_server.others.AccessRule { foundry_server.oth
 priv fn late() -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32000, text: "hero_router did not answer within ${PERSON_MS / 1000}s" } }
 
 /// Whom a Hero acts for, or "" when the router does not know.
-priv fn person_of(hero: str) -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+pub fn person_of(hero: str) -> str needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
     let router = foundry_server.House.router()
     try { with_timeout(std.time.millis(PERSON_MS)) { asked_person(router, hero)? } } catch { std.tasks.Timeout => fail late(), _ => ? }
 }
@@ -202,7 +202,7 @@ fn share_grant(req: ShareGrantInput) -> RepoShareInvite
     RepoShareInvite { repo_name: req.repo_name.clone(), project_code: code, owner_foundry_fingerprint: own, owner_router_key: here, to_person: person, description }
 }
 
-priv fn code_of(name: str) -> str needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+pub fn code_of(name: str) -> str needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(name)?
     defer foundry_server.done(move r)
     r.project_code()?
