@@ -5,17 +5,41 @@ NAME    := blood_foundry
 BLOOD   ?= $(or $(shell command -v blood),$(HOME)/.local/blood/blood)
 export PATH := $(dir $(BLOOD)):$(PATH)
 BIN     := $(or $(PATH_BIN),$(HOME)/hero/bin)
-SOCKET  := $(or $(PATH_SOCKETS),$(HOME)/hero/var/sockets)/local/$(NAME)/rpc_bin.sock
+OSCHEMA_REPO ?= ../blood_oschema
+OSCHEMA := $(OSCHEMA_REPO)/target/bin/oschema
+# The contract is that of hero_foundry, and its schemas are here once.
+GEN     := services/hero_foundry/oschemas hero_foundry server foundry_server
+# What goes in the program: services/NAME, with a copy of those schemas, for a link can not be packed.
+# The folder is named after what is in it, so an old file never stays between new ones.
+PACKED   = target/pack/$(shell cd services && find -L $(NAME)/service.otoml $(NAME)/oschemas -type f | LC_ALL=C sort | xargs cksum | cat - ../Makefile | cksum | cut -d' ' -f1)
 LINES   ?= 100
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help build install check lint test test-integration test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack build install check lint test test-integration test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
 
 ##@ Build
+gen: libs pack ## Write server/gen from services/: the code, and the files that go in the program
+	@[ -e $(OSCHEMA_REPO)/lib.mk ] || lab repo pull blood_code/blood_oschema
+	@$(MAKE) --no-print-directory -C $(OSCHEMA_REPO) generator > /dev/null
+	@$(OSCHEMA) gen $(GEN)
+	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) server foundry_server ""
+
+pack:
+	@mkdir -p $(PACKED)/services/$(NAME)/oschemas $(PACKED)/gen
+	@cp services/$(NAME)/service.otoml $(PACKED)/services/$(NAME)/
+	@cp -RL services/$(NAME)/oschemas/. $(PACKED)/services/$(NAME)/oschemas/
+	@# The sentences for AI name the service they are of, and here that is this one.
+	@cd services/$(NAME)/oschemas/ && for f in $$(find . -name '*.otoml'); do sed 's/^\(module *= *\)"hero_foundry"/\1"$(NAME)"/' $$f > $(CURDIR)/$(PACKED)/services/$(NAME)/oschemas/$$f; done
+
+gen-check: pack ## Fail when server/gen is not what services/ says (after `make gen`)
+	@$(OSCHEMA) check $(GEN)
+	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) $(PACKED) foundry_server "" > /dev/null
+	@for f in $(PACKED)/gen/carried*; do cmp -s $$f server/gen/$${f##*/} || { echo "server/gen/$${f##*/} is old: make gen"; exit 1; }; done
+
 build: libs ## The server and the command line client, in target/
 	@mkdir -p target
 	blood build foundry_server.main -o target/foundry_server
@@ -26,7 +50,7 @@ install: build ## Build and put both in ~/hero/bin
 	install -D target/foundry_client $(BIN)/$(NAME)_client
 
 ##@ Check and test
-check: libs libs-check ## Types, and whether lib/ is what blood_lib has committed
+check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
 	blood --all-errors check
 
 lint: libs ## What the linter says of our own code
@@ -52,26 +76,18 @@ bench: build ## Time, CPU and memory of this server; RUST=<hero_foundry> measure
 
 ##@ Run
 run: install ## Build, install and restart it
-	@hero_proc -q service stop $(NAME) 2>/dev/null || true
-	@$(MAKE) --no-print-directory start
+	@$(BIN)/$(NAME) --restart
 
 start: ## Start it, through hero_proc
-	@[ -x $(BIN)/$(NAME) ] || { echo "not installed: make run"; exit 1; }
-	@hero_proc -q service add $(NAME) --description "Foundry repositories, served by Blood" --after hero_router
-	@hero_proc -q service add-job $(NAME) $(NAME) --exec "exec $(BIN)/$(NAME)"
-	@hero_proc service start $(NAME)
-	@for i in $$(seq 100); do $(BIN)/$(NAME)_client $(NAME) list >/dev/null 2>&1 && { echo "answers at $(SOCKET)"; exit 0; }; sleep 0.1; done; echo "it does not answer: make logs"; exit 1
-
 stop: ## Stop it
-	@hero_proc service stop $(NAME)
-
-restart: stop start ## Stop and start it
-
+restart: ## Stop and start it
 status: ## Does it run?
-	@hero_proc service status $(NAME)
+start stop restart status:
+	@[ -x $(BIN)/$(NAME) ] || { echo "not installed: make run"; exit 1; }
+	@$(BIN)/$(NAME) --$@
 
 logs: ## The last LINES lines
-	@hero_proc service logs $(NAME) -n $(LINES)
+	@$(BIN)/$(NAME) --logs -n $(LINES)
 
 ##@ Repo
 clean: ## Remove what was built in target/. Repositories and the running server stay

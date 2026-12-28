@@ -4,12 +4,14 @@ Package {
     name: "foundry_server"
     entry: "foundry_server.main"
     caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler]
-    // Its layers lead to libzstd, which is C. Itself it names one C function: see memory.blood.
-    ffi: Ffi { symbols: ["mallopt", "malloc_trim"] }
+    // Its layers lead to libzstd, which is C. Itself it names two C functions, see memory.blood, and has
+    // services/blood_foundry inside it: `make gen` packs that.
+    ffi: Ffi { symbols: ["mallopt", "malloc_trim", "hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
     deps: [
         Dep { name: "zstd", source: .Path { path: "../lib/zstd" }, allow_ffi: true }
         Dep { name: "foundry", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio] }
         Dep { name: "rpcbin", source: .Path { path: "../lib/rpcbin" } }
+        Dep { name: "command_line", source: .Path { path: "../lib/command_line" } }
         Dep { name: "toml", source: .Blood }
     ]
 }

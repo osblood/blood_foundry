@@ -18,7 +18,7 @@ server=
 stop() { [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; server=; }; }
 trap 'stop; rm -rf "$dir" "$(dirname "$socket")"' EXIT
 start() {
-    target/foundry_server "$name" "$dir/repositories" "$dir/dedupestor" & server=$!
+    target/foundry_server --server "$name" "$dir/repositories" "$dir/dedupestor" & server=$!
     # A server that was killed leaves its socket, so the file says nothing: ask.
     for _ in $(seq 100); do target/foundry_client "$name" list > /dev/null 2>&1 && return; sleep 0.05; done
     echo "the server did not start" >&2; exit 1

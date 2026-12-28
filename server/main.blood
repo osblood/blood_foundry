@@ -1,13 +1,22 @@
 /// The server: its wiring, and its start and stop.
 ///
-///     foundry_server                       serves on its socket until it is told to stop
-///     foundry_server NAME FOLDER STORE     under another name, with other data
-///     foundry_server ids                   the id of each method, as hero_foundry has it
+///     blood_foundry --server                      serves on its socket until it is told to stop
+///     blood_foundry --server NAME FOLDER STORE    under another name, with other data
+///     blood_foundry ids                           the id of each method, as hero_foundry has it
+///
+/// `--start`, `--stop`, `--meta` and the others are those of every Blood program: see `command_line`.
 namespace foundry_server
 
 /// Not `hero_foundry`: that is the Rust server, and its data is its own.
 pub const NAME: str = "blood_foundry"
 pub const VERSION: str = "0.1.0"
+
+priv const OWN: str = "
+  ids                  the id of each method, as hero_foundry has it
+  --server NAME FOLDER STORE
+                       under another name: the folder of its repositories, and the one
+                       for large files
+"
 
 /// What runs for each call. Each method asks first whether the caller may: see access.blood.
 priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
@@ -24,18 +33,23 @@ priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys
 
 pub fn main() -> u8 {
     provide { Allocator } { few_pools() }
-    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd } {
+    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd, Inside } {
         let args = std.os.args()
-        if args.contains("ids") {
+        let inside = carried()
+        let about = command_line.About { name: NAME, version: VERSION, line: "Repositories with their whole history in one file", own: OWN, carried: inside.clone() }
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if args[0] == "ids" && args.len() == 1 {
             for m in rpc_methods("hero_foundry") { std.sys.Stdio.write_out("${std.enc.hex_str(m.id)} ${m.full}\n") ?? () }
             return 0
         }
-        let name = if args.len() > 0 { args[0].clone() } else { NAME }
+        // All three or none: another name on the data of the real one would be a second server there.
+        if args[0] != "--server" || (args.len() != 1 && args.len() != 4) || args[1..].any({ a => a.starts_with("-") }) { return command_line.wrong_command(NAME) }
+        let name = if args.len() > 1 { args[1].clone() } else { NAME }
         let home = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
-        let root = if args.len() > 1 { args[1].clone() } else { "$home/$NAME/repositories" }
-        let blocks = if args.len() > 2 { args[2].clone() } else { "$home/$NAME/dedupestor" }
+        let root = if args.len() > 1 { args[2].clone() } else { "$home/$NAME/repositories" }
+        let blocks = if args.len() > 1 { args[3].clone() } else { "$home/$NAME/dedupestor" }
         try { std.sys.Fs.make_dir_all(root)? } catch { e => { std.sys.Stdio.eprintln("$root: ${e.kind}"); return 1 } }
-        let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name) }
+        let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name), carried: inside }
         // Before the first task starts: a thread that does not hold these signals back is
         // ended by them, and the whole server with it.
         let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }

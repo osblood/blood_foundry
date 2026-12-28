@@ -27,7 +27,7 @@ for one in "$@"; do
     rm -rf "$dir"; mkdir -p "$dir/repositories"
     if [ "$kind" = blood ]; then
         name=test_blood_foundry end=
-        "$bin" "$name" "$dir/repositories" "$dir/store" > "$dir/log" 2>&1 & server=$!
+        "$bin" --server "$name" "$dir/repositories" "$dir/store" > "$dir/log" 2>&1 & server=$!
     else
         name=hero_foundry end=.test
         HERO_SOCKET_SUFFIX=.test "$bin" --server --path "$dir/repositories" --block-store-root "$dir/store" > "$dir/log" 2>&1 & server=$!

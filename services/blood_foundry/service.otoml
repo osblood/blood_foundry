@@ -1,0 +1,17 @@
+O:
+format      = "hero.service/1"
+name        = "blood_foundry"
+title       = "Blood Foundry"
+line        = "Repositories with their whole history in one file"
+description = "Keeps repositories with their history, staged writes, trash, access and issues, with the methods of hero_foundry. Those that are not written yet say so."
+status      = "construction"
+tags        = []
+
+[[programs]]
+name = "blood_foundry"
+kind = "daemon"
+dir  = "server"
+line = "The server (--server) and the standard commands."
+
+[run]
+args = ["--server"]

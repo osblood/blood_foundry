@@ -16,12 +16,15 @@ make                                    # everything else
 | `client/` | the typed client, and a small command line |
 | `services/` | the contracts, copied from `hero_foundry` |
 | `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files |
-| `lib/` | the shared libraries rpcbin and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, and `lib.rev` says with which commit it was pushed |
+| `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, and `lib.rev` says with which commit it was pushed |
 
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its
 repositories in `~/hero/var/blood_foundry`. It speaks binary RPC, and hero_router turns
 JSON calls into that. What it does not do yet is in
 [the manual](docs/blood_foundry_manual/03_server.md).
+
+`blood_foundry --meta` shows what the program says about itself: its schemas are in it, and
+hero_router reads them there. After a change in `services/`: `make gen`.
 
 ## The library
 
