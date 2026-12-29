@@ -1,11 +1,11 @@
 # The Window
 
-**`blood_foundry_app` is a native window on the foundry of this Hero. It looks and works like GitHub, and is made with BloodHeroUI.**
+**`hfoundry_app` is a native window on the foundry of this Hero. It looks and works like GitHub, and is made with BloodHeroUI.**
 
 ```bash
 make install-app
-blood_foundry_app              # all repositories
-blood_foundry_app my_project   # one of them
+hfoundry_app              # all repositories
+hfoundry_app my_project   # one of them
 ```
 
 | Page | What you do there |

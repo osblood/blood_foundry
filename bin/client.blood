@@ -1,4 +1,4 @@
-/// Program entry for `blood_foundry_client`.
+/// Program entry for `hfoundry_client`.
 namespace foundry_client
 
 pub fn main() -> u8 {

@@ -2,6 +2,8 @@
 # which do not build Blood, so this one calls `blood`.
 
 NAME    := blood_foundry
+# The programs: hfoundry (the service), hfoundry_client and hfoundry_app. The service keeps the name blood_foundry.
+PROGRAM := hfoundry
 BLOOD   ?= $(or $(shell command -v blood),$(HOME)/.local/blood/blood)
 export PATH := $(dir $(BLOOD)):$(PATH)
 BIN     := $(or $(PATH_BIN),$(HOME)/hero/bin)
@@ -45,19 +47,19 @@ build: libs ## The server and the command line client, in target/
 	$(BLOOD) build foundry_server.main -o target/foundry_server
 	$(BLOOD) build foundry_client.main -o target/foundry_client
 
-install: build ## Build and put both in ~/hero/bin
+install: build install-app ## Build and put the three programs in ~/hero/bin
 	@# A new file, then a rename: macOS stops a program whose file is written over while it runs.
 	@mkdir -p $(BIN)
-	cp target/foundry_server $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
-	cp target/foundry_client $(BIN)/$(NAME)_client.new && mv -f $(BIN)/$(NAME)_client.new $(BIN)/$(NAME)_client
+	cp target/foundry_server $(BIN)/$(PROGRAM).new && mv -f $(BIN)/$(PROGRAM).new $(BIN)/$(PROGRAM)
+	cp target/foundry_client $(BIN)/$(PROGRAM)_client.new && mv -f $(BIN)/$(PROGRAM)_client.new $(BIN)/$(PROGRAM)_client
 
 app: libs ## The window, in target/foundry_app
 	@mkdir -p target
 	$(BLOOD) build foundry_app.main -o target/foundry_app
 
-install-app: app ## Build the window and put it in ~/hero/bin, as blood_foundry_app
+install-app: app ## Build the window and put it in ~/hero/bin, as hfoundry_app
 	@mkdir -p $(BIN)
-	cp target/foundry_app $(BIN)/$(NAME)_app.new && mv -f $(BIN)/$(NAME)_app.new $(BIN)/$(NAME)_app
+	cp target/foundry_app $(BIN)/$(PROGRAM)_app.new && mv -f $(BIN)/$(PROGRAM)_app.new $(BIN)/$(PROGRAM)_app
 
 ##@ Check and test
 check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
@@ -89,18 +91,18 @@ bench: build ## Time, CPU and memory of this server; RUST=<hero_foundry> measure
 
 ##@ Run
 run: install ## Build, install and restart it
-	@$(BIN)/$(NAME) --restart
+	@$(BIN)/$(PROGRAM) --restart
 
 start: ## Start it, through hero_proc
 stop: ## Stop it
 restart: ## Stop and start it
 status: ## Does it run?
 start stop restart status:
-	@[ -x $(BIN)/$(NAME) ] || { echo "not installed: make run"; exit 1; }
-	@$(BIN)/$(NAME) --$@
+	@[ -x $(BIN)/$(PROGRAM) ] || { echo "not installed: make run"; exit 1; }
+	@$(BIN)/$(PROGRAM) --$@
 
 logs: ## The last LINES lines
-	@$(BIN)/$(NAME) --logs -n $(LINES)
+	@$(BIN)/$(PROGRAM) --logs -n $(LINES)
 
 ##@ Repo
 clean: ## Remove what was built in target/. Repositories and the running server stay
