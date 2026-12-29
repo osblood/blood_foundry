@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. All 121 methods are written.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`, and each of them as a file system for the network drive of hero_router.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -26,6 +26,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Files | read, write, delete, move, copy, find, folders, large files, writes that check what was there |
 | History | commits, differences, files of an older commit, tags, branches, merge |
 | Staging | `repo_stage` answers at once and shows in the files; it is committed after 10 seconds without another |
+| Network drive | each repository is a file system, over the shared interface `vfs`: see below |
 | Moving | `repo_export` gives a whole repository as one file, `repo_import` makes one of it or adds it to a copy |
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
@@ -38,12 +39,12 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 ## What does not work yet
 
-All 121 methods answer. Two of them have nothing to tell here: `repo_list_write_locks`, because only WebDAV makes such locks, and `repo_get_health`, because no writes wait in a row.
+All methods of hero_foundry answer. One of them has nothing to tell here: `repo_get_health`, because no writes wait in a row.
 
 | Missing | What it means |
 |---|---|
-| HTTP: WebDAV, `/api/files`, `/api/repos`, `/api/commit` | the repositories cannot be opened as a network drive, and programs that use these addresses do not work |
-| Calls over 2 MB | hero_router gives those to the HTTP door of a service, and there is none. A file of up to about 1.5 MB can be written in one call; larger ones come in by web sync, sync or `repo_import` |
+| `/api/files`, `/api/repos`, `/api/commit` | programs that use these HTTP addresses of hero_foundry do not work. WebDAV is not on this list: hero_router makes it out of `vfs` |
+| Calls over 2 MB from another Hero | a file of up to about 1.5 MB can be written with `repo_write_file`. Larger ones come in over `vfs`, web sync, sync or `repo_import` |
 | `.hfignore` | a staged file that it names is committed all the same |
 | Blocks of large files in HeroDB | they are always in files |
 | A notice to the owner when a Hero joins | the list of the share does show it |
@@ -87,7 +88,7 @@ Other than in Rust:
 - **A share is for the `blood_foundry` of the other Hero.** A Rust foundry asks `hero_foundry` to let it in, and does not find this one.
 - **No notice** is given to the owner when a Hero joins.
 
-- **Staged files over 64 KiB** are committed at once.
+- **Files over 64 KiB that `repo_stage` gets** are committed at once. Those of the network drive are staged.
 
 **A staged write does not wait for the disk**, here and in Rust. It is still there after a crash of the program, but the last ones can be lost when the power fails. A commit is on the disk when it is answered.
 
@@ -96,6 +97,32 @@ Other than in Rust:
 **Two copies that both went on become one again.** A branch with more than one end is joined in one commit, the same one in Blood and Rust. What cannot be merged stays beside the file, as `NAME.conflict-HASH.EXT`.
 
 **The signing policy stays on this Hero**, in `db.foundry.policy.json` beside the repository. With `advisory` a commit that cannot be signed lands and is counted; with `required` it is refused.
+
+## As a network drive
+
+**A repository is a file system for hero_router, and hero_router shows it as WebDAV.** They speak the domain `vfs`: 20 methods in binary, the same in every service. Its schemas are from `hero_lib_osis`. There is no HTTP and no WebDAV in this program.
+
+```
+Finder, Explorer, …  --WebDAV-->  hero_router  --vfs, binary-->  blood_foundry
+```
+
+An admin opens the drive with `router.drive_open`; the answer has the address. It shows `local/blood_foundry/<repository>/`.
+
+| What a program does | What happens here |
+|---|---|
+| Saves a file | it is staged, and on the disk before the answer. Ten saves are one commit |
+| Saves a large file | it comes in parts of at most 1 MB. Nobody sees it before it is whole. Its content goes to the store, and its list is staged |
+| Reads a part | only the blocks that it lies in are read |
+| Moves or copies, also a folder | no content is read or sent |
+| Deletes | it is gone from the drive, and stays in the history. It does not go to the trash, as with the WebDAV of hero_foundry |
+| Locks a file | `repo_list_write_locks` shows it, and the other methods do not write on trunk there for anyone else |
+| Saves on an old version | it is refused, and nothing is written over |
+
+- **Who sees what** is as for the other methods. Who may only read gets a drive that cannot be changed.
+- **`.foundry` can be read, not changed**, and links can not be written.
+- **A folder stays when its last file goes.** A `.gitkeep` keeps it, which the drive does not show.
+- **An upload ends** an hour after the last part, and when this program stops.
+- **Not offered:** the features `blocks` and `changes` of the interface. hero_router does not use them yet.
 
 ## Called as JSON
 

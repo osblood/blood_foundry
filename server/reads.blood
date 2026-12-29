@@ -69,7 +69,7 @@ fn list_files(repo_name: str, branch: str, directory: str) -> Vec<FileEntry> nee
     let tip = tip_or_empty(mut r, branch)?
     let start = std.text.trim_matches(directory, "/").clone()
     let files: Vec<foundry.FileInfo> = if tip.len() > 0 { r.files(tip)? } else { [] }
-    let folder = folder_of(with_staged(files, waiting), if start.len() == 0 { "" } else { "$start/" })
+    let folder = folder_of(with_staged(mut r, files, waiting)?, if start.len() == 0 { "" } else { "$start/" })
     told(mut r, tip, folder, start, true)?
 }
 
@@ -148,7 +148,7 @@ priv fn base64_of(data: Vec<u8>) -> FileContentB64 {
 fn read_file(repo_name: str, branch: str, path: str) -> FileContent needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(repo_name)?
     defer foundry_server.done(move r)
-    if staged_content(repo_name, branch, path, MAX_TEXT)? is .Some(data) { return content_of(path, data) }
+    if staged_content(mut r, repo_name, branch, path, MAX_TEXT)? is .Some(data) { return content_of(path, data) }
     let tip = r.tip(branch)?
     content_of(path, r.read_at_most(tip, path, MAX_TEXT)?)
 }
@@ -156,7 +156,7 @@ fn read_file(repo_name: str, branch: str, path: str) -> FileContent needs { foun
 fn read_b64(repo_name: str, branch: str, path: str) -> FileContentB64 needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let r = foundry_server.reading(repo_name)?
     defer foundry_server.done(move r)
-    if staged_content(repo_name, branch, path, MAX_FILE)? is .Some(data) { return base64_of(data) }
+    if staged_content(mut r, repo_name, branch, path, MAX_FILE)? is .Some(data) { return base64_of(data) }
     let tip = r.tip(branch)?
     base64_of(r.read_at_most(tip, path, MAX_FILE)?)
 }
@@ -282,7 +282,7 @@ fn find_files(req: FindFilesInput) -> FindFilesResult needs { foundry_server.Hou
     let files: Vec<foundry.FileInfo> = if waiting.len() == 0 { r.find(r.tip(req.branch)?, req.pattern)? } else {
         let tip = tip_or_empty(mut r, req.branch)?
         let all: Vec<foundry.FileInfo> = if tip.len() > 0 { r.files(tip)? } else { [] }
-        [f.clone() for f in with_staged(all, waiting) if foundry.matches(req.pattern, f.path)]
+        [f.clone() for f in with_staged(mut r, all, waiting)? if foundry.matches(req.pattern, f.path)]
     }
     for f in files {
         if !f.path.starts_with(start) { continue }
@@ -300,8 +300,8 @@ fn stat_file(req: StatFileInput) -> StatResult needs { foundry_server.House, std
     defer foundry_server.done(move r)
     for w in waiting_on(req.repo_name, "")? {
         if w.path != req.path { continue }
-        return match w.data {
-            .Some(data) => StatResult { path: req.path.clone(), exists: true, hash: foundry.sha3_hex(data), size: data.len(), file_type: "Regular" },
+        return match r.staged_info(w)? {
+            .Some(f) => StatResult { path: req.path.clone(), exists: true, hash: f.hash.clone(), size: f.size ?? 0, file_type: kind_of(f) },
             .None => StatResult { path: req.path.clone() },
         }
     }

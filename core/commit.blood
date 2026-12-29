@@ -17,6 +17,10 @@ pub struct Change {
     pub author: str
     pub message: str
     pub put: Vec<File> = []
+    /// Large files whose content is in the store already: `data` is the list that `Repo.keep_large` gave.
+    pub lists: Vec<File> = []
+    /// Content that the repository has already, at the path it is to have now: no content is read for it.
+    pub again: Vec<Entry> = []
     /// Paths to take away. One that is not there fails.
     pub remove: Vec<str> = []
     /// The commit this change was made on. When the branch has moved since, it fails `.Moved`.
@@ -43,6 +47,8 @@ pub struct Snapshot {
 priv struct Tree {
     priv fresh: Vec<File>
     priv kept: Vec<Entry> = []
+    /// Content that is here already, at a path that the commit before did not have it.
+    priv again: Vec<Entry> = []
     /// Paths of `fresh` whose data is the list of a large file.
     priv large: Set<str> = Set.new()
 }
@@ -61,6 +67,12 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
     let branch = or_trunk(c.branch)
     let old: Vec<Entry> = if r.store is .Some(_) && tip_of(mut r, branch)? is .Some(t) { r.tree(t)? } else { [] }
     let ready = store_large(mut r, c.put, old)?
+    for f in c.lists {
+        let .Some(store) = r.store.clone() else { fail .NotFound("a store for ${f.path}") }
+        for b in store.blocks_of(LargeFile.parse(f.data)?)? { ready.blocks.push(std.enc.hex_str(b.address)) }
+        ready.files.push(f.clone())
+        let _ = ready.large.insert(f.path.clone())
+    }
     let commit = atomic(mut r) { mut r =>
         // Inside the transaction no other writer can move the tip under us.
         let tip = tip_of(mut r, branch)?
@@ -81,8 +93,13 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
             }
             fresh.push(File { path: f.path.clone(), data: f.data.clone(), mode })
         }
-        if c.only_new && tip is .Some(_) && c.remove.len() == 0 && !fresh.any({ f => !is_same(kept, f, ready.large.contains(f.path)) }) { return "" }
+        if c.only_new && tip is .Some(_) && c.remove.len() == 0 && !fresh.any({ f => !is_same(kept, f, ready.large.contains(f.path)) }) && !c.again.any({ e => entry_of(kept, e.path) != .Some(e.clone()) }) { return "" }
+        for e in c.again {
+            if gone.contains(e.path) { fail .Invalid("put and removed at once: ${e.path}") }
+            if !r.has(e.hash)? { fail .NotFound("content ${e.hash}") }
+        }
         for f in fresh { let _ = gone.insert(f.path.clone()) }
+        for e in c.again { let _ = gone.insert(e.path.clone()) }
         kept.retain() { e => !gone.contains(e.path) }
         // A new branch says its name; a commit on a branch only follows its parent.
         let about = About {
@@ -90,7 +107,7 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
             parents: if tip is .Some(t) { [t.clone()] } else { [] },
             branch: if tip is .None { .Some(branch.clone()) } else { .None },
         }
-        add_commit(mut r, Tree { fresh: move fresh, kept: move kept, large: ready.large.clone() }, about)?
+        add_commit(mut r, Tree { fresh: move fresh, kept: move kept, again: c.again.clone(), large: ready.large.clone() }, about)?
     }?
     landed(mut r, ready.blocks)?
     r.packed.clear()
@@ -161,6 +178,7 @@ priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs
     let mtime = julian(ms)
 
     let entries = t.kept.clone()
+    for e in t.again { check_path(e.path)?; entries.push(e.clone()) }
     for f in t.fresh {
         check_path(f.path)?
         if f.mode is .Some(m) && (m.len() == 0 || m.contains(" ") || m.contains("\n")) { fail .Invalid("not a mode: $m") }
@@ -177,7 +195,7 @@ priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs
     let m = Manifest { time: time_text(ms), author: about.author.clone(), message: about.message.clone(), parents: parents.clone() }
     m.files = move cards
     // The sum over all content needs all content: only a commit told whole has it.
-    if t.kept.len() == 0 { m.content_sum = .Some(content_sum(t)) }
+    if t.kept.len() + t.again.len() == 0 { m.content_sum = .Some(content_sum(t)) }
     let branch = match about.branch {
         .Some(b) => b.clone(),
         .None => if parent_rows.len() > 0 { branch_of(mut r, parent_rows[0])? } else { TRUNK },
@@ -220,7 +238,7 @@ priv fn add_commit(mut r: Repo, t: Tree, about: About) -> str needs { std.sys.Fs
     }
     // Who looks at this commit next does not have to read it.
     // A small file with the name of a list may be one after all: that is for `name_large` to say.
-    let plain = !t.fresh.any({ f => f.path.ends_with(LARGE_SUFFIX) })
+    let plain = !t.fresh.any({ f => f.path.ends_with(LARGE_SUFFIX) }) && !t.again.any({ e => e.path.ends_with(LARGE_SUFFIX) })
     follow(mut r, rid, entries)?
     r.entries = move entries
     r.listed = if plain { hash.clone() } else { "" }

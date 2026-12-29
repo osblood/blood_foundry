@@ -123,6 +123,7 @@ priv fn needed(mut r: Repo, store: Store) -> Set<str> needs { std.sys.Fs } fails
         for a in addresses(mut r, "SELECT DISTINCT locator FROM sync_pending_locator", [])? { let _ = out.insert(a.clone()) }
     }
     add_staged(store, "${folder_of(r.file)}/staging", mut out)?
+    for list in lists_that_wait(r.file)? { for b in store.blocks_of(LargeFile.parse(list)?)? { let _ = out.insert(std.enc.hex_str(b.address)) } }
     out
 }
 
@@ -296,4 +297,50 @@ priv fn store_large(mut r: Repo, files: Vec<File>, old: Vec<Entry>) -> Ready nee
         let _ = out.large.insert(f.path.clone())
     }
     out
+}
+
+/// Puts the content of a large file in the store, for a commit that comes later. Gives its list, which is what is
+/// staged or committed for it. Until then its blocks are safe as long as the list is staged, and else ten minutes.
+///
+/// `ahead` is what `keep_ahead` gave for parts of it.
+pub fn Repo.keep_large(mut r: Repo, path: str, data: [u8], ahead: Vec<Block>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    if !r.writable { fail .ReadOnly }
+    let .Some(store) = r.store.clone() else { fail .NotFound("a store for $path") }
+    check_path(path)?
+    let known = Known {}
+    for b in ahead { known.own.insert(std.enc.hex_str(b.key), b) }
+    // The version that is there now has most of the blocks already.
+    let now: Option<Entry> = if tip_of(mut r, TRUNK)? is .Some(t) { list(mut r, t)?; entry_of(r.entries, path) } else { .None }
+    if now is .Some(e) && e.large {
+        if (try store.blocks_of(LargeFile.parse(r.artifact(e.hash)?)?)) is .Ok(all) { for b in all { known.named.insert(std.enc.hex_str(b.key), b) } }
+    }
+    put_large(store, r.source, path, data, known)?.bytes()
+}
+
+/// Stores the first blocks of `data`, which is the next part of a large file that is still coming in, so that little is
+/// left to do when it is whole. Gives how many bytes these are: the next part begins there.
+pub fn Repo.keep_ahead(mut r: Repo, data: [u8]) -> (u64, Vec<Block>) needs { std.sys.Fs, std.sys.Clock, zstd.Zstd } fails { Error } {
+    if !r.writable { fail .ReadOnly }
+    let .Some(store) = r.store.clone() else { fail .NotFound("a store") }
+    // Where the last one ends is not known before more has come.
+    let lengths = chunk_lengths(data)
+    let _ = lengths.pop() ?? 0
+    let size: u64 = 0
+    for n in lengths { size += n }
+    if size == 0 { return (0, []) }
+    let index = open_index(store)?
+    defer Repo.close(move index)
+    (size, put_blocks(mut index, store, r.source, "", data[0..size], .File, Known {})?.blocks.clone())
+}
+
+/// A part of content that lies in this repository or in its store. `content` is the artifact `hash`, when it is not
+/// here yet: then it waits for a commit.
+pub fn Repo.part(mut r: Repo, hash: str, large: bool, content: Option<Vec<u8>>, offset: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let data = match content { .Some(d) => d.clone(), .None => r.artifact(hash)? }
+    if large {
+        let .Some(store) = r.store.clone() else { fail .NotFound("a store for $hash") }
+        return store.part(LargeFile.parse(data)?, offset, size)?
+    }
+    let from_ = std.num.min(offset, data.len())
+    data[from_..from_ + std.num.min(size, data.len() - from_)].to_vec()
 }

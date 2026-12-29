@@ -577,7 +577,7 @@ priv fn hidden(other: rpcbin.Peer) needs { std.sys.Net } fails { rpcbin.Fault, W
     }
 }
 
-priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_server.websync.WebsyncApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
+priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_server.vfs.VfsApi, foundry_server.websync.WebsyncApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
     repositories()?
     say("ok: repositories")
     files()?
@@ -611,6 +611,61 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move last })?
     syncs()?
     webs()?
+    drives()?
+}
+
+/// A repository as a drive, as hero_router calls it for WebDAV.
+priv fn drives() needs { foundry_server.repo.RepoApi, foundry_server.vfs.VfsApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+    let all = foundry_server.vfs.VfsApi.vfs_list(.None)?.items
+    holds(all.any({ d => d.id == REPO && d.name == REPO && d.features == [.Write] }) && foundry_server.vfs.VfsApi.vfs_get(REPO)?.id == REPO, "each repository is a drive")?
+    refused(try foundry_server.vfs.VfsApi.vfs_get("test_none"), -32000, "not found: repository test_none")?
+    let none = foundry_server.vfs.VfsCheck {}
+    let at = foundry_server.vfs.VfsPath { vfs: REPO, path: "drive" }
+    holds(foundry_server.vfs.VfsApi.dir_create(at)?.kind is .Dir && foundry_server.vfs.VfsApi.dir_list(foundry_server.vfs.DirListReq { vfs: REPO, path: "drive" })?.items.len() == 0, "a new folder is empty")?
+    refused(try foundry_server.vfs.VfsApi.dir_create(at), -32002, "'drive' is there already")?
+    let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
+    // Any bytes, for a drive has no text.
+    let one = foundry_server.vfs.VfsApi.file_put(foundry_server.vfs.FilePutReq { vfs: REPO, path: "drive/a", data: rpcbin.Bin { bytes: [0u8, 255, 10, 200] }, check: foundry_server.vfs.VfsCheck { absent: true } })?
+    let read_ = foundry_server.vfs.FileReadReq { vfs: REPO, path: "drive/a", etag: one.etag.clone(), offset: 1, size: 2 }
+    holds(one.size == 4 && foundry_server.vfs.VfsApi.file_read(read_)?.bytes == [255u8, 10], "a part of a file")?
+    refused(try foundry_server.vfs.VfsApi.file_put(foundry_server.vfs.FilePutReq { vfs: REPO, path: "drive/a", data: rpcbin.Bin { bytes: [] }, check: foundry_server.vfs.VfsCheck { etag: .Some("old") } }), -32002, "'drive/a' is another version now")?
+    // The other methods see it, and it is no commit yet.
+    holds(foundry_server.repo.RepoApi.repo_stat_file(foundry_server.repo.StatFileInput { repo_name: REPO, path: "drive/a" })?.hash == one.etag, "a file of the drive in the other methods")?
+    // In parts, in any order.
+    let up = foundry_server.vfs.VfsApi.upload_open(foundry_server.vfs.VfsChangeReq { vfs: REPO, path: "drive/large", check: none.clone() })?
+    let piece: Vec<u8> = Vec.with_capacity(900_000)
+    let x: u64 = 1
+    for _ in 0..900_000u64 { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); piece.push((x >> 56).to_u8()) }
+    for n in [2u64, 0, 1] { let _ = foundry_server.vfs.VfsApi.upload_write(foundry_server.vfs.UploadWriteReq { upload: up.id.clone(), offset: n * 900_000, data: rpcbin.Bin { bytes: piece.clone() } })? }
+    holds(foundry_server.vfs.VfsApi.dir_list(foundry_server.vfs.DirListReq { vfs: REPO, path: "drive" })?.items.len() == 1, "half a file is not shown")?
+    let large = foundry_server.vfs.VfsApi.upload_commit(foundry_server.vfs.UploadCommitReq { upload: up.id.clone(), size: 2_700_000 })?
+    let tail = foundry_server.vfs.VfsApi.file_read(foundry_server.vfs.FileReadReq { vfs: REPO, path: "drive/large", etag: large.etag.clone(), offset: 1_800_000, size: 1_000_000 })?
+    holds(large.size == 2_700_000 && tail.bytes == piece, "a large file in three parts")?
+    refused(try foundry_server.vfs.VfsApi.upload_commit(foundry_server.vfs.UploadCommitReq { upload: up.id.clone(), size: 2_700_000 }), -32000, "this upload is over")?
+    let gone = foundry_server.vfs.VfsApi.upload_open(foundry_server.vfs.VfsChangeReq { vfs: REPO, path: "drive/never", check: none.clone() })?
+    holds(foundry_server.vfs.VfsApi.upload_abort(gone.id)? && !foundry_server.vfs.VfsApi.upload_abort(gone.id)?, "an upload that is given up")?
+    let lock = foundry_server.vfs.VfsApi.lock_take(foundry_server.vfs.LockTakeReq { vfs: REPO, path: "drive/a", seconds: 60 })?
+    let held = foundry_server.repo.RepoApi.repo_list_write_locks(REPO)?.locks
+    holds(held.len() == 1 && held[0].path == "drive/a" && held[0].holder == lock.holder && held[0].expires_at > held[0].acquired_at, "the lock in the list of write locks")?
+    refused(try foundry_server.vfs.VfsApi.path_delete(foundry_server.vfs.VfsChangeReq { vfs: REPO, path: "drive", check: none.clone() }), -32003, "'drive/a' is in use")?
+    holds(foundry_server.vfs.VfsApi.lock_renew(foundry_server.vfs.LockRenewReq { lock: lock.id.clone(), seconds: 90 })?.id == lock.id && foundry_server.vfs.VfsApi.lock_release(lock.id)?, "a lock is renewed and given back")?
+    let move_ = foundry_server.vfs.VfsMoveReq { vfs: REPO, r#from: "drive", to: "disk", check: none.clone() }
+    let _ = foundry_server.vfs.VfsApi.path_copy(move_)?
+    refused(try foundry_server.vfs.VfsApi.path_move(move_), -32002, "'disk' is there already")?
+    let _ = foundry_server.vfs.VfsApi.path_move(foundry_server.vfs.VfsMoveReq { replace: true, ..move_.clone() })?
+    refused(try foundry_server.vfs.VfsApi.entry_get(at), -32000, "'drive' is not there")?
+    holds(foundry_server.vfs.VfsApi.dir_list(foundry_server.vfs.DirListReq { vfs: REPO, path: "disk" })?.items.len() == 2, "a folder moved over another")?
+    let f = foundry_server.repo.RepoApi.repo_flush(foundry_server.repo.FlushInput { repo_name: REPO })?
+    let log = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 1 })?
+    holds(f.commit == log[0].hash && foundry_server.repo.RepoApi.repo_get_commit(foundry_server.repo.GetCommitInput { repo_name: REPO, hash: f.commit.clone() })?.parents.contains(tip), "all of it is one commit")?
+    let there = foundry_server.vfs.VfsApi.entry_get(foundry_server.vfs.VfsPath { vfs: REPO, path: "disk/large" })?
+    holds(there.etag == large.etag && there.size == 2_700_000, "the same version after the commit")?
+    holds(foundry_server.vfs.VfsApi.path_delete(foundry_server.vfs.VfsChangeReq { vfs: REPO, path: "disk", check: none.clone() })?, "a folder with all in it is deleted")?
+    // What it does not offer, it says.
+    refused(try foundry_server.vfs.VfsApi.file_blocks(foundry_server.vfs.FileBlocksReq { vfs: REPO, path: "x", etag: "x", offset: 0 }), -32003, "")?
+    refused(try foundry_server.vfs.VfsApi.upload_blocks(foundry_server.vfs.UploadBlocksReq { upload: "x", offset: 0, blocks: [] }), -32001, "")?
+    refused(try foundry_server.vfs.VfsApi.change_list(foundry_server.vfs.ChangeListReq { vfs: REPO }), -32001, "")?
+    say("ok: a repository as a drive")
 }
 
 /// What this Hero does by itself is by the person it belongs to, or by its key when that is not one.
@@ -677,7 +732,7 @@ pub fn main() -> u8 {
         try {
             let peer = foundry_client.connect(args[0])?
             defer { foundry_client.disconnect(peer) ?? () }
-            provide { foundry_server.repo.RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer), foundry_server.issues.IssuesApi.Remote(peer), foundry_server.websync.WebsyncApi.Remote(peer) } {
+            provide { foundry_server.repo.RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer), foundry_server.issues.IssuesApi.Remote(peer), foundry_server.websync.WebsyncApi.Remote(peer), foundry_server.vfs.VfsApi.Remote(peer) } {
                 if args[2] == "all" { everything(args[0], args[1], peer)? } else { remains()? }
             }
             0

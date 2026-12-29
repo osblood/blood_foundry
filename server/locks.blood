@@ -1,0 +1,203 @@
+/// What is going on in the drives: uploads that are not finished, and locks. Both are in memory and end by themselves.
+namespace foundry_server.vfs
+
+/// An upload nobody writes to is over after so many seconds.
+pub const UPLOAD_SECS: i64 = 3600
+/// The longest that a lock is given for. It can be renewed.
+priv const LOCK_SECS: i64 = 3600
+
+@derive(Copy, Eq, Show)
+pub enum Why { NotFound, Forbidden, Changed, Locked, NoSpace, NotSupported, Other }
+
+/// Why a drive does not do something. `Other` is a fault of this program.
+pub struct Trouble {
+    pub why: Why
+    pub text: str
+    /// With `.Changed`: the version that is there now.
+    pub etag: Option<str> = .None
+    /// With `.Locked`: who has it.
+    pub holder: str = ""
+}
+
+pub fn trouble(why: Why, text: str) -> Trouble { Trouble { why, text: text.clone() } }
+
+/// A lock. It belongs to `owner`, a person at their router, and `holder` is who the others see.
+pub struct Lock { pub id: str, pub vfs: str, pub path: str, pub owner: str, pub holder: str, pub from_: i64, pub ends_at: i64 }
+
+@derive(Copy)
+pub struct Span { pub from_: u64, pub to: u64 }
+
+pub struct Upload {
+    pub vfs: str
+    pub path: str
+    pub owner: str
+    pub check: VfsCheck
+    pub temp: str
+    /// What is written, in order; parts that touch are one.
+    pub parts: Vec<Span> = []
+    pub ends_at: i64 = 0
+    /// So much from its start is in the store already.
+    pub stored: u64 = 0
+    /// Somebody is at it to store more.
+    pub busy: bool = false
+}
+
+pub struct Table { priv locks: Map<str, Lock>, priv uploads: Map<str, Upload>, priv blocks: Map<str, Vec<foundry.Block>> }
+
+pub fn Table.new() -> Table { Table { locks: Map.new(), uploads: Map.new(), blocks: Map.new() } }
+
+/// An upload is stored in steps of at least so much.
+priv const STEP: u64 = 4 << 20
+
+/// Is `path` the same as `of`, or in it?
+pub fn is_in(path: str, of: str) -> bool { of == "" || path == of || path.starts_with("$of/") }
+
+/// Forgets what is over, and gives the files of uploads that can go.
+pub fn Table.tidy(mut d: Table, now: i64) -> Vec<str> {
+    d.locks.retain { _k, l => l.ends_at > now }
+    let old = [u.temp.clone() for (_k, u) in d.uploads.entries() if u.ends_at <= now]
+    d.uploads.retain { _k, u => u.ends_at > now }
+    let left = [k.clone() for (k, _b) in d.blocks.entries() if !d.uploads.contains(k)]
+    for k in left { let _ = d.blocks.remove(k) }
+    old
+}
+
+/// The locks of a file system that hold now, by path.
+pub fn Table.held(d: Table, vfs: str, now: i64) -> Vec<Lock> {
+    let out = [l.clone() for (_k, l) in d.locks.entries() if l.vfs == vfs && l.ends_at > now]
+    out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    out
+}
+
+/// The first of `locks` that a change of `path` meets: on it, on a folder it is in, or on something in it.
+pub fn meets(locks: Vec<Lock>, path: str) -> Option<Lock> {
+    for l in locks { if is_in(path, l.path) || is_in(l.path, path) { return .Some(l.clone()) } }
+    .None
+}
+
+priv fn until(secs: u64, now: i64) -> i64 { now + std.num.max(1, std.num.min(secs, LOCK_SECS.to_u64())).to_i64() }
+
+priv fn locked(l: Lock) -> Trouble { Trouble { why: .Locked, text: "'${l.path}' is in use", holder: l.holder.clone() } }
+
+/// `l` for `secs` from now, unless it meets another.
+pub fn Table.lock(mut d: Table, l: Lock, secs: u64, now: i64) -> Lock fails { Trouble } {
+    if meets(d.held(l.vfs, now), l.path) is .Some(other) { fail locked(other) }
+    let made = Lock { from_: now, ends_at: until(secs, now), ..l.clone() }
+    d.locks.insert(l.id.clone(), made.clone())
+    made
+}
+
+pub fn Table.renew(mut d: Table, id: str, secs: u64, owner: str, now: i64) -> Lock fails { Trouble } {
+    if d.locks.get_cloned(id) is .Some(l) && l.owner == owner && l.ends_at > now {
+        let longer = Lock { ends_at: until(secs, now), ..l }
+        d.locks.insert(id.clone(), longer.clone())
+        return longer
+    }
+    fail trouble(.NotFound, "this lock is over")
+}
+
+/// `false`: this owner has no such lock.
+pub fn Table.unlock(mut d: Table, id: str, owner: str) -> bool {
+    if d.locks.get_cloned(id) is .Some(l) && l.owner == owner { d.locks.remove(id) is .Some(_) } else { false }
+}
+
+pub fn Upload.received(u: Upload) -> u64 { let n: u64 = 0; for p in u.parts { n += p.to - p.from_ }; n }
+
+/// `from_` to `to` is written now.
+pub fn Upload.add(mut u: Upload, from_: u64, to: u64) {
+    if to <= from_ { return }
+    let one = Span { from_, to }
+    let (before, after): (Vec<Span>, Vec<Span>) = ([], [])
+    for p in u.parts {
+        if p.to < one.from_ { before.push(p.clone()) } else if p.from_ > one.to { after.push(p.clone()) } else { one = Span { from_: std.num.min(one.from_, p.from_), to: std.num.max(one.to, p.to) } }
+    }
+    before.push(one)
+    for p in after { before.push(p.clone()) }
+    u.parts = before
+}
+
+/// Is all of a file of `size` bytes there, and nothing more?
+pub fn Upload.whole(u: Upload, size: u64) -> bool { if size == 0 { u.parts.len() == 0 } else { u.parts.len() == 1 && u.parts[0].from_ == 0 && u.parts[0].to == size } }
+
+pub fn Table.open(mut d: Table, id: str, u: Upload, now: i64) -> Upload {
+    let made = Upload { ends_at: now + UPLOAD_SECS, ..u.clone() }
+    d.uploads.insert(id.clone(), made.clone())
+    made
+}
+
+/// The upload `id` of this owner.
+pub fn Table.upload(d: Table, id: str, owner: str, now: i64) -> Upload fails { Trouble } {
+    if d.uploads.get_cloned(id) is .Some(u) && u.owner == owner && u.ends_at > now { return u }
+    fail trouble(.NotFound, "this upload is over")
+}
+
+/// Notes what was written, and gives the upload as it is now.
+pub fn Table.wrote(mut d: Table, id: str, from_: u64, to: u64, now: i64) -> Upload fails { Trouble } {
+    let .Some(u) = d.uploads.get_cloned(id) else { fail trouble(.NotFound, "this upload is over") }
+    u.add(from_, to)
+    u.ends_at = now + UPLOAD_SECS
+    d.uploads.insert(id.clone(), u.clone())
+    u
+}
+
+/// The part that the caller has to store now, if there is enough of it and nobody else is at it.
+pub fn Table.next(mut d: Table, id: str) -> Option<Span> {
+    let .Some(u) = d.uploads.get_cloned(id) else { return .None }
+    if u.busy || u.parts.len() == 0 || u.parts[0].from_ > 0 || u.parts[0].to < u.stored + STEP { return .None }
+    let part = Span { from_: u.stored, to: u.parts[0].to }
+    u.busy = true
+    d.uploads.insert(id.clone(), u)
+    .Some(part)
+}
+
+/// `size` more bytes are stored, as `blocks`.
+pub fn Table.stored(mut d: Table, id: str, size: u64, blocks: Vec<foundry.Block>) {
+    let .Some(u) = d.uploads.get_cloned(id) else { return }
+    u.busy = false
+    u.stored += size
+    d.uploads.insert(id.clone(), u)
+    let all = d.blocks.remove(id) ?? []
+    for b in blocks { all.push(b.clone()) }
+    d.blocks.insert(id.clone(), all)
+}
+
+pub fn Table.blocks(d: Table, id: str) -> Vec<foundry.Block> { d.blocks.get_cloned(id) ?? [] }
+
+/// Takes the upload away, so that it is finished or ended once.
+pub fn Table.take(mut d: Table, id: str) -> bool {
+    let _ = d.blocks.remove(id)
+    d.uploads.remove(id) is .Some(_)
+}
+
+/// What all calls share of it.
+pub shareable service Locks {
+    fn tidy() -> Vec<str>
+    fn held(vfs: str) -> Vec<Lock>
+    fn lock(l: Lock, secs: u64) -> Lock fails { Trouble }
+    fn renew(id: str, secs: u64, owner: str) -> Lock fails { Trouble }
+    fn unlock(id: str, owner: str) -> bool
+    fn open(id: str, u: Upload) -> Upload
+    fn upload(id: str, owner: str) -> Upload fails { Trouble }
+    fn wrote(id: str, from_: u64, to: u64) -> Upload fails { Trouble }
+    fn next(id: str) -> Option<Span>
+    fn stored(id: str, size: u64, blocks: Vec<foundry.Block>)
+    fn blocks(id: str) -> Vec<foundry.Block>
+    fn take(id: str) -> bool
+}
+
+pub layer Locks.Here(table: std.sync.Mutex<Table>): Locks needs { std.sys.Clock } {
+    fn tidy() -> Vec<str> { let now = seconds(); table.with { mut d => d.tidy(now) } }
+    fn held(vfs: str) -> Vec<Lock> { let now = seconds(); table.with { mut d => d.held(vfs, now) } }
+    fn lock(l: Lock, secs: u64) -> Lock fails { Trouble } { let now = seconds(); let r = table.with { mut d => try d.lock(l, secs, now) }; r? }
+    fn renew(id: str, secs: u64, owner: str) -> Lock fails { Trouble } { let now = seconds(); let r = table.with { mut d => try d.renew(id, secs, owner, now) }; r? }
+    fn unlock(id: str, owner: str) -> bool { table.with { mut d => d.unlock(id, owner) } }
+    fn open(id: str, u: Upload) -> Upload { let now = seconds(); table.with { mut d => d.open(id, u, now) } }
+    fn upload(id: str, owner: str) -> Upload fails { Trouble } { let now = seconds(); let r = table.with { mut d => try d.upload(id, owner, now) }; r? }
+    fn wrote(id: str, from_: u64, to: u64) -> Upload fails { Trouble } { let now = seconds(); let r = table.with { mut d => try d.wrote(id, from_, to, now) }; r? }
+    fn next(id: str) -> Option<Span> { table.with { mut d => d.next(id) } }
+    fn stored(id: str, size: u64, blocks: Vec<foundry.Block>) { table.with { mut d => d.stored(id, size, blocks) } }
+    fn blocks(id: str) -> Vec<foundry.Block> { table.with { d => d.blocks(id) } }
+    fn take(id: str) -> bool { table.with { mut d => d.take(id) } }
+}
+
+pub fn seconds() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000) }

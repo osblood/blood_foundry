@@ -19,12 +19,86 @@ pub struct Pending {
     pub seq: u64 = 0
 }
 
-/// `data` is `.None` for a file that will be taken away.
+/// What is staged for a path. The numbers are in the file.
+@derive(Copy, Eq, Show)
+pub enum StagedKind {
+    /// `data` is the content.
+    Content
+    /// The file will be taken away.
+    Gone
+    /// `data` is the list of a large file: its content is in the store.
+    List
+    /// The repository has the content already: see `Staged.entry`.
+    Again
+}
+
 pub struct Staged {
     pub path: str
-    pub data: Option<Vec<u8>> = .None
+    pub kind: StagedKind = .Content
+    pub data: Vec<u8> = []
     pub author: str = ""
+    /// Milliseconds since 1970.
+    pub at: i64 = 0
 }
+
+pub fn Staged.is_there(w: Staged) -> bool { !(w.kind is .Gone) }
+
+/// Hash, mode and place of the content, as they will be in the commit. `.None` when it will be taken away.
+pub fn Staged.entry(w: Staged) -> Option<Entry> fails { Error } {
+    match w.kind {
+        .Gone => .None,
+        .Content => .Some(Entry { path: w.path.clone(), hash: sha3_hex(w.data), mode: .None, large: false }),
+        .List => .Some(Entry { path: w.path.clone(), hash: sha3_hex(w.data), mode: .None, large: true }),
+        .Again => {
+            let words = std.text.split_views(std.text.from_utf8_lossy(w.data), " ")
+            if words.len() != 3 { fail .Damaged("what is staged for ${w.path}") }
+            .Some(Entry { path: w.path.clone(), hash: "${words[0]}", mode: if words[2].len() == 0 { .None } else { .Some("${words[2]}") }, large: words[1] == "L" })
+        }
+    }
+}
+
+priv fn again_text(e: Entry) -> Vec<u8> { std.bytes.of_str("${e.hash} ${if e.large { "L" } else { "-" }} ${e.mode ?? ""}") }
+
+/// As a file of a commit, with its size.
+pub fn Repo.staged_info(mut r: Repo, w: Staged) -> Option<FileInfo> needs { std.sys.Fs } fails { Error } {
+    let .Some(e) = w.entry()? else { return .None }
+    match w.kind {
+        .List => .Some(FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: .None, size: .Some(LargeFile.parse(w.data)?.size) }),
+        .Again => .Some(info_of(mut r, e)?),
+        _ => .Some(FileInfo { path: e.path.clone(), hash: e.hash.clone(), mode: .None, size: .Some(w.data.len()) }),
+    }
+}
+
+/// The content that is staged, when it has no more than `max` bytes.
+pub fn Repo.staged_data(mut r: Repo, w: Staged, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let .Some(info) = r.staged_info(w)? else { fail .NotFound("file ${w.path}") }
+    if (info.size ?? 0) > max { fail .TooLarge { max } }
+    match w.kind {
+        .Again => { let .Some(e) = w.entry()? else { fail .NotFound("file ${w.path}") }; content_at(mut r, e, max)? }
+        .List => {
+            let .Some(store) = r.store.clone() else { fail .NotFound("a store for ${w.path}") }
+            store.read(LargeFile.parse(w.data)?, max)?
+        }
+        _ => w.data.clone(),
+    }
+}
+
+/// The lists of large files that are staged for the repository at `file`.
+priv fn lists_that_wait(file: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { Error } {
+    let path = "$file$STAGED_SUFFIX"
+    if !(try { std.sys.Fs.exists(path)? } catch { e => fail io(e) }) { return [] }
+    let s = Staging.open(path)?
+    defer Staging.close(move s)
+    let set = rows(mut s.side, "SELECT data FROM staged WHERE gone = 2", [])?
+    [bytes_at(set, i, 0) for i in 0..set.len()]
+}
+
+/// The staged writes of a repository are beside it, in a file with this at the end of its name.
+pub const STAGED_SUFFIX: str = ".staged"
+
+/// The state that a change was thought out on.
+@derive(Eq)
+pub struct Seen { pub tip: str, pub seq: u64 }
 
 pub struct Batch {
     pub author: str
@@ -33,6 +107,14 @@ pub struct Batch {
     pub remove: Vec<str> = []
     /// Paths that must not be there. When one is, nothing of this is staged.
     pub absent: Vec<str> = []
+    /// Large files whose content is in the store: `data` is what `Repo.keep_large` gave.
+    pub lists: Vec<File> = []
+    /// Content that the repository has already, at the path it is to have now.
+    pub again: Vec<Entry> = []
+    /// When trunk or what is staged is another by now, nothing is staged: `.Moved`.
+    pub seen: Option<Seen> = .None
+    /// Answer only when it is on the disk, also for a power failure.
+    pub safe: bool = false
 }
 
 priv const STAGED_TABLES: str = "CREATE TABLE IF NOT EXISTS staged(path TEXT PRIMARY KEY, seq INTEGER NOT NULL, gone INTEGER NOT NULL, data BLOB NOT NULL, author TEXT NOT NULL, at INTEGER NOT NULL);
@@ -72,31 +154,46 @@ pub fn Staging.pending(mut s: Staging) -> Pending needs { std.sys.Fs } fails { E
 
 /// All that waits, by path.
 pub fn Staging.files(mut s: Staging) -> Vec<Staged> needs { std.sys.Fs } fails { Error } {
-    staged_rows(rows(mut s.side, "SELECT path, gone, data, author FROM staged ORDER BY path", [])?)?
+    staged_rows(rows(mut s.side, "SELECT path, gone, data, author, at FROM staged ORDER BY path", [])?)?
+}
+
+/// What waits below a folder, at any depth, by path; an empty path is all.
+pub fn Staging.under(mut s: Staging, path: str) -> Vec<Staged> needs { std.sys.Fs } fails { Error } {
+    if path.len() == 0 { return s.files()? }
+    // `0` is the character after `/`.
+    staged_rows(rows(mut s.side, "SELECT path, gone, data, author, at FROM staged WHERE path > ?1 AND path < ?2 ORDER BY path", [txt("$path/"), txt("${path}0")])?)?
 }
 
 /// What waits for this path, or `.None`.
 pub fn Staging.file(mut s: Staging, path: str) -> Option<Staged> needs { std.sys.Fs } fails { Error } {
-    let found = staged_rows(rows(mut s.side, "SELECT path, gone, data, author FROM staged WHERE path = ?1", [txt(path)])?)?
+    let found = staged_rows(rows(mut s.side, "SELECT path, gone, data, author, at FROM staged WHERE path = ?1", [txt(path)])?)?
     match (try found.pop()) { .Ok(w) => .Some(move w), .Err(_) => .None }
 }
 
 priv fn staged_rows(set: bsqlite.RowSet) -> Vec<Staged> fails { Error } {
     let out: Vec<Staged> = []
     for i in 0..set.len() {
-        out.push(Staged { path: text_at(set, i, 0)?, data: if int_at(set, i, 1)? == 1 { .None } else { .Some(bytes_at(set, i, 2)) }, author: text_at(set, i, 3)? })
+        let kind = match int_at(set, i, 1)? { 0 => StagedKind.Content, 1 => StagedKind.Gone, 2 => StagedKind.List, 3 => StagedKind.Again, k => fail .Damaged("something of kind $k is staged") }
+        out.push(Staged { path: text_at(set, i, 0)?, kind, data: bytes_at(set, i, 2), author: text_at(set, i, 3)?, at: int_at(set, i, 4)? })
     }
     out
 }
 
 /// Stages all of `b`, or nothing: then it gives the paths of `absent` that are there.
 pub fn Staging.add(mut s: Staging, mut r: Repo, b: Batch) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    for f in b.put { check_path(f.path)? }
+    for path in b.new_paths() { check_path(path)? }
+    if b.safe { wait_for_disk(mut s.side, true)? }
+    defer { if b.safe { let _ = try wait_for_disk(mut s.side, false) } }
     atomic(mut s.side) { mut side =>
         // Under this lock nothing goes from here into a commit, so what is there stays there.
-        if tip_of(mut r, TRUNK)? is .Some(tip) { list(mut r, tip)? } else { r.listed = ""; r.entries.clear() }
+        let tip = tip_of(mut r, TRUNK)? ?? ""
+        if b.seen is .Some(seen) {
+            let n = number(mut side, "SELECT n FROM changes", [])? ?? 0
+            if seen.tip != tip || seen.seq.to_i64() != n { fail .Moved { branch: TRUNK, expected: seen.tip.clone(), found: tip.clone() } }
+        }
+        if tip.len() > 0 { list(mut r, tip)? } else { r.listed = ""; r.entries.clear() }
         let over: Map<str, bool> = Map.new()
-        for w in staged_rows(rows(mut side, "SELECT path, gone, '', author FROM staged", [])?)? { over.insert(w.path.clone(), w.data is .Some(_)) }
+        for w in staged_rows(rows(mut side, "SELECT path, gone, '', author, 0 FROM staged", [])?)? { over.insert(w.path.clone(), w.is_there()) }
         let present: Vec<str> = [p.clone() for p in b.absent if is_there(r.entries, over, p)]
         if present.len() > 0 { return present }
         let _ = run(mut side, "UPDATE changes SET n = n + 1", [])?
@@ -110,13 +207,24 @@ pub fn Staging.add(mut s: Staging, mut r: Repo, b: Batch) -> Vec<str> needs { st
                 let _ = run(mut side, "DELETE FROM staged WHERE path = ?1", [txt(path)])?
             }
         }
-        for f in b.put { over.insert(f.path.clone(), true) }
-        for f in b.put { check_place(r.entries, over, f.path)? }
-        for f in b.put {
-            let _ = run(mut side, "INSERT OR REPLACE INTO staged(path, seq, gone, data, author, at) VALUES (?1, ?2, 0, ?3, ?4, ?5)", [txt(f.path), num(seq), bsqlite.OwnedVal.Blob(f.data.clone()), txt(b.author), num(now_ms())])?
-        }
+        for path in b.new_paths() { over.insert(path.clone(), true) }
+        for path in b.new_paths() { check_place(r.entries, over, path)? }
+        for f in b.put { stage_row(mut side, f.path, 0, f.data, seq, b.author)? }
+        for f in b.lists { stage_row(mut side, f.path, 2, f.data, seq, b.author)? }
+        for e in b.again { stage_row(mut side, e.path, 3, again_text(e), seq, b.author)? }
         present
     }?
+}
+
+priv fn Batch.new_paths(b: Batch) -> Vec<str> {
+    let out = [f.path.clone() for f in b.put]
+    for f in b.lists { out.push(f.path.clone()) }
+    for e in b.again { out.push(e.path.clone()) }
+    out
+}
+
+priv fn stage_row(mut side: Repo, path: str, kind: i64, data: Vec<u8>, seq: i64, author: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let _ = run(mut side, "INSERT OR REPLACE INTO staged(path, seq, gone, data, author, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [txt(path), num(seq), num(kind), bsqlite.OwnedVal.Blob(data.clone()), txt(author), num(now_ms())])?
 }
 
 /// A commit with a file and a folder of one name is refused, and then what is staged would never
@@ -146,7 +254,7 @@ pub fn Staging.flush(mut s: Staging, mut r: Repo, message: str) -> (str, u64) ne
     wait_for_disk(mut s.side, true)?
     defer { let _ = try wait_for_disk(mut s.side, false) }
     atomic(mut s.side) { mut side =>
-        let all = staged_rows(rows(mut side, "SELECT path, gone, data, author FROM staged ORDER BY seq, path", [])?)?
+        let all = staged_rows(rows(mut side, "SELECT path, gone, data, author, at FROM staged ORDER BY seq, path", [])?)?
         if all.len() == 0 { return ("", 0) }
         let authors: Vec<str> = []
         for w in all { if !authors.contains(w.author) { authors.push(w.author.clone()) } }
@@ -178,11 +286,13 @@ priv fn commit_staged(mut r: Repo, all: Vec<Staged>, only: Option<str>, author: 
     let c = Change { author: author.clone(), message: message.clone(), only_new: true }
     for w in all {
         if only is .Some(who) && who != w.author { continue }
-        match w.data {
-            .Some(data) => c.put.push(File { path: w.path.clone(), data: data.clone() }),
-            .None => if there.contains(w.path) { c.remove.push(w.path.clone()) },
+        match w.kind {
+            .Content => c.put.push(File { path: w.path.clone(), data: w.data.clone() }),
+            .List => c.lists.push(File { path: w.path.clone(), data: w.data.clone() }),
+            .Again => if w.entry()? is .Some(e) { c.again.push(e.clone()) },
+            .Gone => if there.contains(w.path) { c.remove.push(w.path.clone()) },
         }
     }
-    if c.put.len() + c.remove.len() == 0 { return "" }
+    if c.put.len() + c.lists.len() + c.again.len() + c.remove.len() == 0 { return "" }
     r.change(c)?
 }

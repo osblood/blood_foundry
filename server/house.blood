@@ -180,7 +180,7 @@ pub fn names() -> Vec<str> needs { House, std.sys.Fs } fails { foundry.Error } {
     out
 }
 
-priv fn staged_file(file: str) -> str { "$file.staged" }
+priv fn staged_file(file: str) -> str { "$file${foundry.STAGED_SUFFIX}" }
 
 /// The staged writes of a repository, or `.None` when there never were any.
 pub fn staging_of(name: str) -> Option<foundry.Staging> needs { House, std.sys.Fs } fails { foundry.Error } {

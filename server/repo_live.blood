@@ -1,7 +1,7 @@
 /// What the domain `repo` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.repo
 
-pub layer RepoApi.Live: RepoApi needs { foundry_server.sync.Bus, foundry_server.sync.Hub, foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+pub layer RepoApi.Live: RepoApi needs { foundry_server.vfs.Locks, foundry_server.sync.Bus, foundry_server.sync.Hub, foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
     fn repo_list_files(req: ListFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_files(req.repo_name, req.branch, req.directory)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_recent_files(req: RecentFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { recent_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_read_file(req: ReadFileInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_file(req.repo_name, req.branch, req.path)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -20,17 +20,17 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.sync.Bus, foundry_server.
     fn repo_get_tag(req: RepoTagRefInput) -> Tag fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_tag(req.repo_name, req.name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_create_tag(req: CreateTagInput) -> Tag fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { create_tag(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_delete_tag(req: RepoTagRefInput) -> bool fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { delete_tag(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_write_file(req: WriteFileInput) -> WriteResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { write_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
-    fn repo_delete_file(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { delete_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_create_directory(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { create_directory(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_delete_directory(req: RepoDeleteDirInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; try { delete_directory(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
-    fn repo_move_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; try { move_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
-    fn repo_copy_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; try { copy_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_write_file(req: WriteFileInput) -> WriteResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.path.clone()])?; try { write_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_file(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.path.clone()])?; try { delete_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_directory(req: RepoPathOpInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.path.clone()])?; try { create_directory(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_delete_directory(req: RepoDeleteDirInput) -> PathCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.path.clone()])?; try { delete_directory(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_move_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.source.clone(), req.destination.clone()])?; try { move_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
+    fn repo_copy_file(req: RepoPathPairOpInput) -> SourceDestCommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.source.clone(), req.destination.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.destination.clone()])?; try { copy_file(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
     fn repo_find_files(req: FindFilesInput) -> FindFilesResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { find_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_stat_file(req: StatFileInput) -> StatResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { stat_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [k.clone() for (k, _) in req.files.entries()])?; try { create_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [k.clone() for (k, _) in req.files.entries()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [k.clone() for (k, _) in req.files.entries()])?; try { create_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_merge_branches(req: MergeBranchesInput) -> MergeReport fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { merge_branches(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_stage(req: StageInput) -> StageResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, stage_paths(req))?; try { stage(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_stage(req: StageInput) -> StageResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, stage_paths(req))?; foundry_server.vfs.uncontested(req.repo_name, req.branch, stage_paths(req))?; try { stage(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_flush(req: FlushInput) -> FlushResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { flush(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_staging_info(req: StagingInfoInput) -> StagingInfo fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { staging_info(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_staged_paths(req: StagingInfoInput) -> StagedPaths fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { staged_paths(req)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -69,7 +69,7 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.sync.Bus, foundry_server.
     fn repo_get_health(repo_name: str) -> RepoHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoHealth { state: .Unobserved } }
     fn repo_get_sync_completeness(repo_name: str) -> RepoSyncCompleteness fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { completeness(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_get_sync_health(repo_name: str) -> RepoSyncHealth fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; try { foundry_server.sync.health(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn repo_list_write_locks(repo_name: str) -> RepoWriteLocks fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; RepoWriteLocks { repo_name: repo_name.clone() } }
+    fn repo_list_write_locks(repo_name: str) -> RepoWriteLocks fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Read)?; write_locks(repo_name) }
     fn repo_export(repo_name: str) -> ExportResult fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { export(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_import(req: ImportInput) -> ImportResult fails { rpcbin.Fault } { may_import(req)?; try { import(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_init(path: str) -> RepoOpenResult fails { rpcbin.Fault } { foundry_server.admin_only("repo_init")?; try { init(path)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -88,3 +88,10 @@ priv fn completeness(name: str) -> RepoSyncCompleteness needs { foundry_server.H
         unreadable: c.unreadable.to_u32(), unowned_present: c.unowned.to_u32(), observed_tip: c.seen_tip, phase_ran: c.blocks_ran,
     }
 }
+
+/// What is locked in a drive. The locks of other Heroes are not known here.
+priv fn write_locks(name: str) -> RepoWriteLocks needs { foundry_server.vfs.Locks } {
+    RepoWriteLocks { repo_name: name.clone(), announcement_interval_seconds: 60, locks: [RepoWriteLock { path: l.path.clone(), holder: l.holder.clone(), acquired_at: when(l.from_), expires_at: when(l.ends_at) } for l in foundry_server.vfs.Locks.held(name)] }
+}
+
+priv fn when(secs: i64) -> str { "${foundry.time_text(secs * 1000)[0..19]}+00:00" }

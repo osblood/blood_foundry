@@ -1,0 +1,503 @@
+/// A repository as a file system: trunk, with what is staged on top of it. Every change is staged, so that saving
+/// ten times does not make ten commits. The content of a large file goes to the store at once, and only its list is
+/// staged; a move or a copy stages which content it is, and reads none of it.
+namespace foundry_server.vfs
+
+/// What one call carries at most.
+pub const MOST_BYTES: u64 = 1_000_000
+pub const MOST_ITEMS: u64 = 1000
+
+/// A folder is there as long as a file is in it. These keep an empty one, and are not shown.
+priv const MARK: str = ".gitkeep"
+priv const RUST_MARK: str = ".hfkeep"
+
+/// Another can stage something between looking and staging. Then it looks again, this many times.
+priv const TRIES: u64 = 50
+
+/// The caller, as the owner of uploads and locks: the person and their router, not the session. So an upload goes on
+/// in a new session.
+pub fn owner() -> str needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { "box" } else { "${who.user_key ?? ""}@${who.router_key ?? ""}" }
+}
+
+priv fn gone(path: str) -> Trouble { trouble(.NotFound, "'$path' is not there") }
+
+/// What the library says, in the words of a file system.
+fn of_library(e: foundry.Error) -> Trouble {
+    let text = foundry_server.fault_of(e).text
+    match e {
+        .NotFound(_) | .NotARepository(_) => trouble(.NotFound, text),
+        .ReadOnly => trouble(.Forbidden, text),
+        .Exists(_) | .Moved { .. } => trouble(.Changed, text),
+        .Invalid(_) | .TooLarge { .. } => trouble(.NotSupported, text),
+        .Io { path, why } => if no_room(why) { trouble(.NoSpace, "there is no room on the disk") } else { trouble(.Other, "$path: $why") },
+        _ => trouble(.Other, text),
+    }
+}
+
+/// Full, over the quota, or too large a file: the numbers of Linux and macOS.
+priv fn no_room(why: str) -> bool { let codes: [i32; 4] = [28, 122, 27, 69]; for c in codes { if why == "${std.sys.IoKind.Other { code: c }}" { return true } }; false }
+
+priv fn of_disk(e: std.sys.IoError, path: str) -> Trouble { of_library(.Io { path: path.clone(), why: "${e.kind}" }) }
+
+/// What the rules of access say, in the words of a file system.
+priv fn let_in(vfs: str, right: foundry_server.Right) needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    foundry_server.allow(vfs, right) catch { f => fail trouble(match f.code { -32002 => .NotFound, -32001 => .Forbidden, _ => .Other }, f.text) }
+}
+
+/// Refuses what is no path, and says a name that only Foundry may use is not there.
+priv fn check_path(path: str) fails { Trouble } {
+    if path == "" { return }
+    for i in 0..path.len() { let c = path.byte(i); if c < 32 || c == 127 || c == '\\' { fail trouble(.NotSupported, "a character that cannot be in a path: '$path'") } }
+    for part in path.split("/") {
+        if part == "" { fail trouble(.NotSupported, "an empty name in the path '$path'") }
+        if part == "." || part == ".." { fail trouble(.NotSupported, "no . or .. in the path '$path'") }
+    }
+    if is_hidden(path) { fail gone(path) }
+}
+
+priv fn is_hidden(path: str) -> bool {
+    let name = name_of(path)
+    name == MARK || name == RUST_MARK || name.ends_with(foundry.LARGE_SUFFIX) || is_in(path, ".incoming") || is_in(path, ".trash/.groups")
+}
+
+/// `.foundry` says who may do what. It is only changed by the methods for it, never as a file.
+priv fn is_fixed(path: str) -> bool { is_in(path, ".foundry") }
+
+fn name_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { _ => return path.clone() }; path[at + 1..path.len()].clone() }
+
+priv fn folder_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { _ => return "" }; path[0..at].clone() }
+
+priv fn below(folder: str, name: str) -> str { if folder == "" { name.clone() } else { "$folder/$name" } }
+
+/// What is at a path.
+priv struct Node {
+    priv dir: bool
+    priv info: Option<foundry.FileInfo> = .None
+    priv entry: Option<foundry.Entry> = .None
+    /// When the content is not in the repository yet.
+    priv waits: Option<foundry.Staged> = .None
+    priv secs: i64 = 0
+}
+
+priv fn Node.etag(n: Node) -> str { match n.info { .Some(f) => f.hash.clone(), .None => "" } }
+
+/// What a call sees: trunk and what is staged.
+priv linear struct View { priv r: foundry.Repo, priv vfs: str, priv tip: str, priv seq: u64, priv born: i64 }
+
+priv fn seen(vfs: str, write: bool) -> View needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = if write { foundry_server.writing_only(vfs)? } else { foundry_server.reading(vfs)? }
+    errdefer foundry.Repo.close(move r)
+    // First what is staged: when a commit comes in between, its files are seen twice and not never.
+    let seq = match foundry_server.staging_of(vfs)? { .Some(s) => { defer foundry_server.staging_done(move s); s.pending()?.seq }, .None => 0 }
+    let tip = match (try r.tip("")) { .Ok(t) => t.clone(), .Err(.NotFound(_)) => "", .Err(e) => fail e }
+    let born = if tip.len() == 0 { 0 } else { (foundry_server.seconds_of(r.commit(tip)?) ?? 0).to_i64() }
+    View { r: move r, vfs: vfs.clone(), tip, seq, born }
+}
+
+priv fn View.close(move v: View) needs { foundry_server.House, std.sys.Fs } {
+    let View { r, .. } = move v
+    foundry_server.done(move r)
+}
+
+/// What is staged for one path, and below a folder.
+priv fn View.waits(v: View, path: str) -> Option<foundry.Staged> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let .Some(s) = foundry_server.staging_of(v.vfs)? else { return .None }
+    defer foundry_server.staging_done(move s)
+    s.file(path)?
+}
+
+priv fn View.wait_below(v: View, path: str) -> Vec<foundry.Staged> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let .Some(s) = foundry_server.staging_of(v.vfs)? else { return [] }
+    defer foundry_server.staging_done(move s)
+    s.under(path)?
+}
+
+/// The state that a change is thought out on.
+priv fn View.state(v: View) -> foundry.Seen { foundry.Seen { tip: v.tip.clone(), seq: v.seq } }
+
+priv fn View.node(mut v: View, path: str, dated: bool) -> Option<Node> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    if path == "" { return .Some(Node { dir: true, secs: v.born }) }
+    let over: Option<foundry.Staged> = v.waits(path)?
+    if over is .Some(w) && w.is_there() {
+        return .Some(Node { dir: false, info: v.r.staged_info(w)?, entry: w.entry()?, secs: w.at / 1000, waits: if w.kind is .Again { .None } else { .Some(w.clone()) } })
+    }
+    if over is .None && v.tip.len() > 0 && v.r.entry(v.tip, path)? is .Some(e) {
+        let secs: Option<u64> = if dated { v.r.changed_at(v.tip, [path.clone()])?.get_cloned(path) } else { .None }
+        return .Some(Node { dir: false, info: v.r.stat(v.tip, path)?, entry: .Some(e), secs: match secs { .Some(t) => t.to_i64(), .None => v.born } })
+    }
+    let waiting = v.wait_below(path)?
+    if waiting.any({ w => w.is_there() }) || (v.tip.len() > 0 && v.r.is_folder(v.tip, path, taken_away(waiting))?) { .Some(Node { dir: true, secs: v.born }) } else { .None }
+}
+
+priv fn taken_away(waiting: Vec<foundry.Staged>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for w in waiting { if !w.is_there() { let _ = out.insert(w.path.clone()) } }
+    out
+}
+
+/// Every file below a folder, by path, and what waits of them.
+priv fn View.files(mut v: View, path: str) -> Vec<(foundry.Entry, Option<foundry.Staged>)> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let waiting = v.wait_below(path)?
+    let over: Set<str> = Set.new()
+    for w in waiting { let _ = over.insert(w.path.clone()) }
+    let out: Vec<(foundry.Entry, Option<foundry.Staged>)> = []
+    if v.tip.len() > 0 { for e in v.r.under(v.tip, path)? { if !over.contains(e.path) { out.push((e.clone(), .None)) } } }
+    for w in waiting { if w.entry()? is .Some(e) { out.push((e, if w.kind is .Again { .None } else { .Some(w.clone()) })) } }
+    out
+}
+
+/// May this caller change what is at `path`? A link is only shown: its content is a path, not a text to save over.
+priv fn is_free(path: str, n: Node) -> bool { !is_fixed(path) && !(n.info is .Some(f) && f.mode == .Some("l")) }
+
+priv fn told(path: str, n: Node, may_write: bool) -> VfsEntry {
+    let size: u64 = match n.info { .Some(f) => f.size ?? 0, .None => 0 }
+    VfsEntry { name: name_of(path), kind: if n.dir { .Dir } else { .File }, size, etag: n.etag(), modified: rpcbin.Time { secs: n.secs }, writable: may_write && is_free(path, n) }
+}
+
+fn may_write(vfs: str) -> bool needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } {
+    (try foundry_server.allow(vfs, .Write)).is_ok() && (foundry_server.is_writable(vfs) ?? false)
+}
+
+fn info(vfs: str) -> VfsInfo needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } {
+    VfsInfo { id: vfs.clone(), name: vfs.clone(), features: if may_write(vfs) { [.Write] } else { [] } }
+}
+
+/// The repositories that this caller may see.
+fn listed(after: str) -> VfsPage needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let out = VfsPage {}
+    for name in foundry_server.names() catch { e => fail of_library(e) } {
+        if name <= after || !foundry_server.may_read(name) { continue }
+        if out.items.len() == MOST_ITEMS { out.next = .Some(out.items[MOST_ITEMS - 1].id.clone()); break }
+        out.items.push(info(name))
+    }
+    out
+}
+
+fn looked_up(vfs: str) -> VfsInfo needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let_in(vfs, .Read)?
+    // This Hero itself is let in everywhere, also where nothing is.
+    let _ = foundry_server.file_of(vfs) catch { e => fail of_library(e) }
+    info(vfs)
+}
+
+fn one(vfs: str, path: str) -> VfsEntry needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let_in(vfs, .Read)?
+    check_path(path)?
+    let found: Option<Node> = try { let v = seen(vfs, false)?; defer View.close(move v); v.node(path, true)? } catch { e => fail of_library(e) }
+    let .Some(n) = found else { fail gone(path) }
+    told(path, n, may_write(vfs))
+}
+
+fn folder(vfs: str, path: str, after: str) -> VfsEntries needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let_in(vfs, .Read)?
+    check_path(path)?
+    let write = may_write(vfs)
+    let found: Option<VfsEntries> = try { let v = seen(vfs, false)?; defer View.close(move v); v.page(path, after, write)? } catch { e => fail of_library(e) }
+    match found { .Some(all) => all, .None => fail gone(path) }
+}
+
+/// `.None` when there is no such folder.
+priv fn View.page(mut v: View, path: str, after: str, write: bool) -> Option<VfsEntries> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    if path != "" { match v.node(path, false)? { .Some(n) => if !n.dir { return .None }, .None => return .None } }
+    let base = if v.tip.len() > 0 { v.r.folder(v.tip, path)? } else { foundry.Folder {} }
+    let waiting = v.wait_below(path)?
+    let away = taken_away(waiting)
+    let folders: Map<str, bool> = Map.new()
+    for name in base.folders { folders.insert(name.clone(), true) }
+    let files: Map<str, Node> = Map.new()
+    for f in base.files { files.insert(name_of(f.path), Node { dir: false, info: .Some(f.clone()), secs: v.born }) }
+    let start = if path == "" { 0 } else { path.len() + 1 }
+    for w in waiting {
+        let slash = std.bytes.find_byte(w.path, start, w.path.len(), '/')
+        let name = w.path[start..slash].clone()
+        if slash == w.path.len() {
+            if w.is_there() { files.insert(name, Node { dir: false, info: v.r.staged_info(w)?, secs: w.at / 1000, waits: .Some(w.clone()) }) } else { let _ = files.remove(name) }
+        } else if w.is_there() { folders.insert(name, true) } else if folders.get_cloned(name) is .Some(_) && !waiting.any({ x => x.is_there() && is_in(x.path, below(path, name)) }) && !v.r.is_folder(v.tip, below(path, name), away)? { let _ = folders.remove(name) }
+    }
+    let names = folders.keys()
+    for name in files.keys() { names.push(name.clone()) }
+    names.retain { n => n > after && !is_hidden(below(path, n)) }
+    names.sort()
+    let out = VfsEntries {}
+    if names.len() > MOST_ITEMS { names.truncate(MOST_ITEMS); out.next = .Some(names[MOST_ITEMS - 1].clone()) }
+    let dates: Map<str, u64> = if v.tip.len() == 0 { Map.new() } else { v.r.changed_at(v.tip, [below(path, n) for n in names if files.get_cloned(n) is .Some(f) && f.waits is .None])? }
+    for name in names {
+        let full = below(path, name)
+        let n = files.get_cloned(name) ?? Node { dir: true, secs: v.born }
+        if dates.get_cloned(full) is .Some(t) { n.secs = t.to_i64() }
+        out.items.push(told(full, n, write))
+    }
+    .Some(out)
+}
+
+/// A part of one version of a file. Shorter than asked only at the end.
+fn part(req: FileReadReq) -> Vec<u8> needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let_in(req.vfs, .Read)?
+    check_path(req.path)?
+    let r: Result<Vec<u8>, str> = try {
+        let v = seen(req.vfs, false)?
+        defer View.close(move v)
+        let .Some(n) = v.node(req.path, false)? else { fail foundry.Error.NotFound("file ${req.path}") }
+        let .Some(e) = n.entry else { fail foundry.Error.NotFound("file ${req.path}") }
+        if e.hash != req.etag { .Err(e.hash.clone()) } else {
+            let own: Option<Vec<u8>> = match n.waits { .Some(w) => .Some(w.data.clone()), .None => .None }
+            .Ok(v.r.part(e.hash, e.large, own, req.offset, std.num.min(req.size.to_u64(), MOST_BYTES))?)
+        }
+    } catch { e => fail of_library(e) }
+    match r { .Ok(data) => data.clone(), .Err(now) => fail Trouble { why: .Changed, text: "'${req.path}' is another version now", etag: .Some(now.clone()) } }
+}
+
+/// What must be so before anything is done for a change of `path`.
+priv fn may_change(vfs: str, path: str, mine: Option<str>) needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let_in(vfs, .Read)?
+    let_in(vfs, .Write)?
+    check_path(path)?
+    if path == "" { fail trouble(.Forbidden, "the repository itself stays as it is") }
+    if is_fixed(path) { fail trouble(.Forbidden, "'.foundry' says who may do what: it has its own methods") }
+    let me = owner()
+    let others = [l.clone() for l in Locks.held(vfs) if !(l.owner == me && mine == .Some(l.id.clone()))]
+    if meets(others, path) is .Some(l) { fail locked(l) }
+}
+
+/// Is what is there what the caller expects?
+priv fn expect(there: Option<Node>, path: str, check: VfsCheck) fails { Trouble } {
+    let now: Option<str> = match there { .Some(n) => .Some(n.etag()), .None => .None }
+    if check.absent && now is .Some(_) { fail Trouble { why: .Changed, text: "'$path' is there already", etag: now } }
+    if check.etag is .Some(_) && check.etag != now { fail Trouble { why: .Changed, text: "'$path' is another version now", etag: now } }
+}
+
+/// A change that `plan` thinks out on the state it is given. When another was first, it thinks again.
+/// `fails E` is what `plan` adds.
+@inline
+priv fn changed(vfs: str, plan: |mut View| -> foundry.Batch from { plan } fails E) needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, E } {
+    let left = TRIES
+    loop {
+        left -= 1
+        let v = seen(vfs, true)?
+        defer View.close(move v)
+        let b = plan(mut v)?
+        match (try v.stage(b)) {
+            .Ok(_) => return,
+            .Err(e) => if !(e is .Moved { .. }) || left == 0 { fail e },
+        }
+    }
+}
+
+/// Stages `b`, if nothing is another than when `v` was opened.
+priv fn View.stage(mut v: View, b: foundry.Batch) needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let made = foundry.Batch { author: foundry_server.author_on(v.r.path()), seen: .Some(v.state()), safe: true, ..b.clone() }
+    let s = foundry_server.staging_made(v.vfs)?
+    defer foundry_server.staging_done(move s)
+    let _ = s.add(mut v.r, made)?
+    let p = s.pending()?
+    if p.files >= foundry_server.MAX_FILES || p.bytes >= foundry_server.MAX_BYTES { let _ = s.flush(mut v.r, foundry_server.FLUSHED)? }
+}
+
+/// Could a file come here? Gives what is there now.
+priv fn View.place(mut v: View, path: str, check: VfsCheck) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, Trouble } {
+    let there = v.node(path, false)?
+    expect(there, path, check)?
+    if there is .Some(n) {
+        if n.dir { fail trouble(.Changed, "'$path' is a folder") }
+        if !is_free(path, n) { fail trouble(.Forbidden, "'$path' is a link") }
+    }
+    v.has_folder(path)?
+}
+
+priv fn View.has_folder(mut v: View, path: str) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, Trouble } {
+    if !(v.node(folder_of(path), false)? is .Some(n) && n.dir) { fail trouble(.NotFound, "the folder of '$path' is not there") }
+}
+
+/// Saves `data` as the file at `path`.
+fn put(vfs: str, path: str, data: [u8], check: VfsCheck, ahead: Vec<foundry.Block> = []) -> VfsEntry needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    may_change(vfs, path, check.lock)?
+    try { let v = seen(vfs, true)?; defer View.close(move v); v.place(path, check)? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+    // The slow part, and once: also when another stages something meanwhile.
+    let large = data.len > foundry.LARGE
+    let held: Vec<u8> = if large { try { let r = foundry_server.writing_only(vfs)?; defer foundry_server.done(move r); r.keep_large(path, data, ahead)? } catch { e => fail of_library(e) } } else { data.to_vec() }
+    let file = foundry.File { path: path.clone(), data: held.clone() }
+    try { changed(vfs) { mut v =>
+        v.place(path, check)?
+        if large { foundry.Batch { author: "", lists: [file.clone()] } } else { foundry.Batch { author: "", put: [file.clone()] } }
+    }? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+    VfsEntry { name: name_of(path), kind: .File, size: data.len, etag: foundry.sha3_hex(held), modified: rpcbin.Time { secs: seconds() }, writable: true }
+}
+
+/// An empty folder is a file in it that no drive shows.
+priv fn mark(folder: str) -> foundry.File { foundry.File { path: below(folder, MARK), data: [] } }
+
+fn make_dir(vfs: str, path: str) -> VfsEntry needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    may_change(vfs, path, .None)?
+    try { changed(vfs) { mut v =>
+        if v.node(path, false)? is .Some(n) { fail Trouble { why: .Changed, text: "'$path' is there already", etag: .Some(n.etag()) } }
+        v.has_folder(path)?
+        foundry.Batch { author: "", put: [mark(path)] }
+    }? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+    one(vfs, path)?
+}
+
+/// The mark for the folder that `path` was in, when nothing else is left there. A folder goes only when it is deleted.
+priv fn View.stays(mut v: View, path: str, leaves: Set<str>) -> Vec<foundry.File> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let up = folder_of(path)
+    if up == "" || v.files(up)?.any({ f => !leaves.contains(f.0.path) }) { [] } else { [mark(up)] }
+}
+
+fn delete(vfs: str, path: str, check: VfsCheck) needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    may_change(vfs, path, check.lock)?
+    try { changed(vfs) { mut v =>
+        let there = v.node(path, false)?
+        let .Some(n) = there else { fail gone(path) }
+        expect(there, path, check)?
+        let leaves: Vec<str> = if n.dir { [f.0.path.clone() for f in v.files(path)?] } else { [path.clone()] }
+        let put = v.stays(path, set_of(leaves))?
+        foundry.Batch { author: "", remove: leaves, put }
+    }? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+}
+
+priv fn set_of(names: Vec<str>) -> Set<str> { let out: Set<str> = Set.new(); for n in names { let _ = out.insert(n.clone()) }; out }
+
+/// Moves or copies a file, or a folder with all in it.
+fn carry(req: VfsMoveReq, move_: bool) -> VfsEntry needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    let (a, b) = (req.r#from.clone(), req.to.clone())
+    may_change(req.vfs, b, req.check.lock)?
+    if move_ { may_change(req.vfs, a, req.check.lock)? } else { check_path(a)?; if a == "" { fail trouble(.NotSupported, "a repository is not copied into itself") } }
+    if is_in(a, b) || is_in(b, a) { fail trouble(.NotSupported, "one of the two is in the other") }
+    try { changed(req.vfs) { mut v =>
+        let source = v.node(a, false)?
+        let .Some(n) = source else { fail gone(a) }
+        expect(source, a, VfsCheck { absent: false, ..req.check.clone() })?
+        v.has_folder(b)?
+        let there = v.node(b, false)?
+        if there is .Some(o) && !req.replace { fail Trouble { why: .Changed, text: "'$b' is there already", etag: .Some(o.etag()) } }
+        if there is .Some(o) && !is_free(b, o) { fail trouble(.Forbidden, "'$b' is a link") }
+        let entry = n.entry
+        let files: Vec<(foundry.Entry, Option<foundry.Staged>)> = if n.dir { v.files(a)? } else if entry is .Some(e) { [(e.clone(), n.waits.clone())] } else { [] }
+        let out = foundry.Batch { author: "" }
+        if move_ { for f in files { out.remove.push(f.0.path.clone()) }; out.put = v.stays(a, set_of(out.remove))? }
+        if there is .Some(o) { if o.dir { for f in v.files(b)? { out.remove.push(f.0.path.clone()) } } else { out.remove.push(b.clone()) } }
+        for (e, waits) in files {
+            let to = "$b${e.path[a.len()..e.path.len()]}"
+            match waits {
+                .None => out.again.push(foundry.Entry { path: to, ..e.clone() }),
+                .Some(w) => { let f = foundry.File { path: to, data: w.data.clone() }; if e.large { out.lists.push(f) } else { out.put.push(f) } }
+            }
+        }
+        out
+    }? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+    one(req.vfs, b)?
+}
+
+/// An id that nobody can guess.
+priv fn new_id() -> str needs { std.sys.Random } fails { Trouble } {
+    let b = std.sys.Random.bytes(16) catch { _ => fail trouble(.Other, "this machine gives no random numbers") }
+    std.enc.hex_str(b)
+}
+
+/// Where the files of uploads are: beside the repositories, in a folder that no list shows.
+priv fn uploads() -> str needs { foundry_server.House } { "${foundry_server.House.root()}/.uploads" }
+
+/// Removes what is over, also what an earlier run of this program left.
+priv fn sweep() needs { foundry_server.House, Locks, std.sys.Fs, std.sys.Clock } {
+    for old in Locks.tidy() { std.sys.Fs.remove(old) ?? () }
+    let before = seconds() - UPLOAD_SECS
+    for e in std.sys.Fs.list(uploads()) ?? [] {
+        let file = "${uploads()}/${e.name}"
+        if (try std.sys.Fs.stat(file)) is .Ok(s) && s.kind is .File && s.modified.ns / 1_000_000_000 < before { std.sys.Fs.remove(file) ?? () }
+    }
+}
+
+priv fn shown(id: str, u: Upload) -> VfsUpload { VfsUpload { id: id.clone(), path: u.path.clone(), received: u.received(), ends_at: rpcbin.Time { secs: u.ends_at } } }
+
+fn begin(req: VfsChangeReq) -> VfsUpload needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    may_change(req.vfs, req.path, req.check.lock)?
+    try { let v = seen(req.vfs, true)?; defer View.close(move v); v.place(req.path, req.check)? } catch { Trouble { why, text, etag, holder } => fail Trouble { why, text, etag, holder }, e => fail of_library(e) }
+    std.sys.Fs.make_dir_all(uploads()) catch { e => fail of_disk(e, "the folder for uploads") }
+    sweep()
+    let id = new_id()?
+    let temp = "${uploads()}/$id"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 384) catch { e => fail of_disk(e, "the upload") }
+    std.sys.Fs.close_quiet(move fd)
+    shown(id, Locks.open(id, Upload { vfs: req.vfs.clone(), path: req.path.clone(), owner: owner(), check: req.check.clone(), temp }))
+}
+
+priv fn too_long(n: u64) fails { Trouble } { if n > MOST_BYTES { fail trouble(.NotSupported, "more than $MOST_BYTES bytes in one call") } }
+
+/// Stores what has come in of an upload, a step at a time. Else all of a large file would have to go to the disk in the one
+/// call that finishes it, and hero_router waits half a minute for a call.
+priv fn store_ahead(id: str, u: Upload) needs { foundry_server.House, Locks, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } {
+    let .Some(part) = Locks.next(id) else { return }
+    let done = try {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(u.temp)) catch { e => fail of_disk(e, "the upload") }
+        defer { std.ReadMap.close(move map) ?? () }
+        let r = foundry_server.writing_only(u.vfs) catch { e => fail of_library(e) }
+        defer foundry_server.done(move r)
+        r.keep_ahead(map.view_of()[part.from_..part.to]) catch { e => fail of_library(e) }
+    }
+    // What goes wrong here is tried again at the end, and told then.
+    match done { .Ok((size, blocks)) => Locks.stored(id, size, blocks), .Err(_) => Locks.stored(id, 0, []) }
+}
+
+fn write_part(req: UploadWriteReq) -> VfsUpload needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd } fails { Trouble } {
+    let data = req.data.bytes
+    if data.len() > MOST_BYTES { fail trouble(.Other, "more than $MOST_BYTES bytes in one call") }
+    let u = Locks.upload(req.upload, owner())?
+    // Who lost the right to write in the middle of it does not go on.
+    foundry_server.allow(u.vfs, .Write) catch { _ => fail trouble(.NotFound, "this upload is over") }
+    if req.offset > MOST_FILE { fail trouble(.NoSpace, "that is too large") }
+    let fd = std.sys.Fs.open(u.temp, .WriteOnlyNoFollow) catch { _ => fail trouble(.NotFound, "this upload is over") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let done: u64 = 0
+    while done < data.len() {
+        let n = std.sys.Fs.write_at(fd, req.offset + done, data[done..data.len()]) catch { e => fail of_disk(e, "the upload") }
+        if n == 0 { fail trouble(.NoSpace, "there is no room for the upload") }
+        done += n
+    }
+    let now = Locks.wrote(req.upload, req.offset, req.offset + data.len())?
+    store_ahead(req.upload, now)
+    shown(req.upload, now)
+}
+
+/// 256 GB: a list of a million blocks is the longest there is, and they can be small.
+priv const MOST_FILE: u64 = 1 << 38
+
+fn finish(req: UploadCommitReq) -> VfsEntry needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    let u = Locks.upload(req.upload, owner())?
+    if !u.whole(req.size) { fail trouble(.Changed, "the upload has ${u.received()} bytes and is not the whole file of ${req.size}") }
+    // The file is mapped and not read, so that a large one takes no memory.
+    let done = if req.size == 0 { put(u.vfs, u.path, [], u.check)? } else {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(u.temp)) catch { e => fail of_disk(e, "the upload") }
+        defer { std.ReadMap.close(move map) ?? () }
+        put(u.vfs, u.path, map.view_of(), u.check, Locks.blocks(req.upload))?
+    }
+    let _ = Locks.take(req.upload)
+    std.sys.Fs.remove(u.temp) ?? ()
+    done
+}
+
+fn abort(id: str) -> bool needs { Locks, rpcbin.Caller, std.sys.Fs } {
+    let .Ok(u) = try Locks.upload(id, owner()) else { return false }
+    let there = Locks.take(id)
+    std.sys.Fs.remove(u.temp) ?? ()
+    there
+}
+
+priv fn lock_told(l: Lock) -> VfsLock { VfsLock { id: l.id.clone(), path: l.path.clone(), holder: l.holder.clone(), ends_at: rpcbin.Time { secs: l.ends_at } } }
+
+fn take_lock(req: LockTakeReq) -> VfsLock needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    may_change(req.vfs, req.path, .None)?
+    lock_told(Locks.lock(Lock { id: new_id()?, vfs: req.vfs.clone(), path: req.path.clone(), owner: owner(), holder: foundry_server.author(), from_: 0, ends_at: 0 }, req.seconds.to_u64())?)
+}
+
+fn renew_lock(req: LockRenewReq) -> VfsLock needs { Locks, rpcbin.Caller } fails { Trouble } { lock_told(Locks.renew(req.lock, req.seconds.to_u64(), owner())?) }
+
+/// For the methods of `repo` that write on trunk: a path that somebody else has locked in a drive is not theirs to
+/// change. The text is that of hero_foundry.
+pub fn uncontested(name: str, branch: str, paths: Vec<str>) needs { Locks, rpcbin.Caller } fails { rpcbin.Fault } {
+    if branch.trim().len() > 0 && branch.trim() != foundry.TRUNK { return }
+    let me = foundry_server.author()
+    let others = [l.clone() for l in Locks.held(name) if l.holder != me]
+    if others.len() == 0 { return }
+    for p in paths { if meets(others, std.text.trim_matches(p, "/").clone()) is .Some(l) { fail foundry_server.refused("path '$p' is locked by '${l.holder}'") } }
+}

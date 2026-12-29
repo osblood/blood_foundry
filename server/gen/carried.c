@@ -1,4 +1,4 @@
-/* Written by `oschema meta`. Do not edit. It has 027bcf92bffe7e848978c7c5b0d5257fb7f011a333b76e51cf48be4c3c164d8c. */
+/* Written by `oschema meta`. Do not edit. It has d99f88d6fbcd465982ae5b7cf5ccf94577b45ee20c20671ec29156f98c8e1e99. */
 #include <stdint.h>
 
 #ifdef __APPLE__

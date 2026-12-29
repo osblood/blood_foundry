@@ -1,0 +1,247 @@
+/// A repository as a drive: what a program sees after each thing it does, before and after a commit.
+namespace foundry_server.vfs
+
+priv fn person(key: str) -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: rpcbin.no_session() }, user_key: .Some(key.clone()), router_key: .Some("r"), ends_at: rpcbin.Time { secs: 0 } } }
+priv fn box() -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: rpcbin.no_session() }, box: true, ends_at: rpcbin.Time { secs: 0 } } }
+
+/// Bytes that no packing makes smaller, and other ones for another seed.
+priv fn noise(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let x = seed * 2 + 1
+    for _ in 0..n { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); out.push((x >> 56).to_u8()) }
+    out
+}
+
+@derive(Copy)
+priv enum Case { C0, C1, C2, C3, C4, C5, C6, C7, C8 }
+
+/// Runs one of the cases below in an empty repository `a`. A test can not hand over what it does: that needs the drive.
+priv fn in_drive(case_: Case) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble, std.sys.IoError } {
+    let shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer { foundry_server.Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+    let table = std.sync.Mutex.new(Table.new())
+    defer { let _ = std.sync.Mutex.into_inner(move table) }
+    opened(case_, shelf, table)?
+}
+
+/// A part of its own, because a layer can hold only what was given.
+priv fn opened(case_: Case, shelf: std.sync.Mutex<foundry_server.Shelf>, table: std.sync.Mutex<Table>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble, std.sys.IoError } {
+    provide { foundry_server.House.At("/r", "/blocks", rpcbin.Peer { service: "", path: "", session: [] }, 1000, shelf), Locks.Here(table), rpcbin.Caller.Is(box()) } {
+        std.sys.Fs.make_dir_all("/r/a")?
+        foundry.Repo.close(foundry.Repo.create("/r/a/db.foundry", .None)?)
+        match case_ { .C0 => case_0()?, .C1 => case_1()?, .C2 => case_2()?, .C3 => case_3()?, .C4 => case_4()?, .C5 => case_5()?, .C6 => case_6()?, .C7 => case_7()?, .C8 => case_8()? }
+    }
+}
+
+priv fn names(path: str) -> Vec<str> needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    [if e.kind is .Dir { "${e.name}/" } else { "${e.name} ${e.size}" } for e in folder("a", path, "")?.items]
+}
+
+priv fn save(path: str, text: str) -> str needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    put("a", path, std.bytes.of_str(text), VfsCheck {})?.etag
+}
+
+priv fn read_all(path: str, offset: u64, size: u32) -> Vec<u8> needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { Trouble } {
+    part(FileReadReq { vfs: "a", path: path.clone(), etag: one("a", path)?.etag, offset, size })?
+}
+
+priv fn commit() -> u64 needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = foundry_server.writing("a")?
+    defer foundry_server.done(move r)
+    r.log(.None, 100)?.len()
+}
+
+priv fn in_commit(c: foundry.Change) needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = foundry_server.writing("a")?
+    defer foundry_server.done(move r)
+    let _ = r.change(c)?
+}
+
+priv fn why<T>(r: Result<T, Trouble>) -> Option<Why> { match r { .Ok(_) => .None, .Err(t) => .Some(t.why) } }
+
+priv fn moved(from_: str, to: str) -> VfsMoveReq { VfsMoveReq { vfs: "a", r#from: from_.clone(), to: to.clone(), replace: false, check: VfsCheck {} } }
+
+test "what is saved is there at once, and many saves are one commit" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C0)? } }
+
+priv fn case_0() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    assert names("")? == [] && one("a", "")?.kind is .Dir && why(try one("a", "x")) == .Some(.NotFound)
+    assert why(try save("d/x", "1")) == .Some(.NotFound)
+    let _ = make_dir("a", "d")?
+    assert names("")? == ["d/"] && names("d")? == [] && why(try make_dir("a", "d")) == .Some(.Changed)
+    let first = save("d/x", "one")?
+    for i in 0..10u64 { let _ = save("d/x", "text $i")? }
+    assert names("d")? == ["x 6"] && read_all("d/x", 0, 100)? == std.bytes.of_str("text 9") && read_all("d/x", 5, 100)? == std.bytes.of_str("9") && read_all("d/x", 6, 1)? == []
+    // An old version is neither read nor written over.
+    assert why(try part(FileReadReq { vfs: "a", path: "d/x", etag: first.clone(), offset: 0, size: 1 })) == .Some(.Changed)
+    assert why(try put("a", "d/x", [], VfsCheck { etag: .Some(first.clone()) })) == .Some(.Changed) && why(try put("a", "d/x", [], VfsCheck { absent: true })) == .Some(.Changed)
+    let before = one("a", "d/x")?.etag
+    assert commit()? == 1
+    // After the commit nothing looks other than before.
+    assert names("d")? == ["x 6"] && one("a", "d/x")?.etag == before && read_all("d/x", 0, 100)? == std.bytes.of_str("text 9")
+    let _ = put("a", "d/x", std.bytes.of_str("new"), VfsCheck { etag: .Some(before) })?
+    assert names("d")? == ["x 3"] && commit()? == 2
+}
+
+test "a folder stays when its last file goes, and goes when it is deleted" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C1)? } }
+
+priv fn case_1() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    let _ = make_dir("a", "d")?
+    let _ = make_dir("a", "d/e")?
+    let _ = save("d/e/x", "1")?
+    for round in 0..2u64 {
+        if round == 1 { let _ = commit()? }
+        delete("a", "d/e/x", VfsCheck {})?
+        assert names("d")? == ["e/"] && names("d/e")? == []
+        let _ = save("d/e/x", "1")?
+    }
+    delete("a", "d", VfsCheck {})?
+    assert names("")? == [] && why(try one("a", "d/e/x")) == .Some(.NotFound) && why(try one("a", "d")) == .Some(.NotFound)
+    let _ = commit()?
+    assert names("")? == [] && why(try delete("a", "d", VfsCheck {})) == .Some(.NotFound)
+    // A folder that comes back holds only what is new.
+    let _ = make_dir("a", "d")?
+    assert names("d")? == []
+}
+
+test "a large file is read in parts, and moved without being read" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C2)? } }
+
+priv fn case_2() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    let data = noise(700_000, 1)
+    let e = put("a", "big", data, VfsCheck {})?
+    for round in 0..2u64 {
+        if round == 1 { assert commit()? == 1 }
+        assert one("a", "big")?.size == 700_000 && one("a", "big")?.etag == e.etag
+        for at in [0u64, 1, 65_535, 262_144, 400_001, 699_999] {
+            let end = std.num.min(at + 300_000, 700_000)
+            assert read_all("big", at, 300_000)? == data[at..end].to_vec()
+        }
+        assert read_all("big", 700_000, 9)? == [] && read_all("big", 0, 900_000)? == data
+    }
+    let _ = carry(moved("big", "other"), true)?
+    assert names("")? == ["other 700000"] && read_all("other", 0, 900_000)? == data
+    let _ = carry(moved("other", "copy"), false)?
+    let _ = commit()?
+    assert names("")? == ["copy 700000", "other 700000"] && read_all("copy", 699_000, 9_000)? == data[699_000..700_000].to_vec()
+    let r = foundry_server.reading("a")?
+    defer foundry_server.done(move r)
+    assert r.missing(r.tip("")?)? == []
+}
+
+test "the blocks of what is only staged are not cleaned up" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C3)? } }
+
+priv fn case_3() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    let data = noise(300_000, 2)
+    let _ = put("a", "big", data, VfsCheck {})?
+    // Nothing but the staged list still holds them.
+    let r = foundry_server.writing_only("a")?
+    defer foundry_server.done(move r)
+    assert r.free_blocks()? == 0
+    assert read_all("big", 0, 300_000)? == data && commit()? == 1 && read_all("big", 0, 300_000)? == data
+}
+
+test "move and copy, with what is staged and what is in a commit" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C4)? } }
+
+priv fn case_4() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    for d in ["d", "d/in", "to"] { let _ = make_dir("a", d)? }
+    let _ = save("d/old", "old")?
+    let _ = save("d/in/deep", "deep")?
+    let _ = commit()?
+    let _ = save("d/new", "newer")?
+    assert why(try carry(moved("d", "d/in/x"), true)) == .Some(.NotSupported) && why(try carry(moved("d", "to"), true)) == .Some(.Changed) && why(try carry(moved("no", "x"), true)) == .Some(.NotFound) && why(try carry(moved("d", "no/x"), true)) == .Some(.NotFound)
+    let _ = carry(moved("d", "to/d"), false)?
+    assert names("to/d")? == ["in/", "new 5", "old 3"] && names("to/d/in")? == ["deep 4"]
+    let _ = save("to/d/old", "changed")?
+    assert carry(VfsMoveReq { replace: true, ..moved("d", "to/d") }, true)?.kind is .Dir
+    assert names("")? == ["to/"] && names("to/d")? == ["in/", "new 5", "old 3"]
+    let n = commit()?
+    assert names("")? == ["to/"] && names("to/d")? == ["in/", "new 5", "old 3"] && read_all("to/d/in/deep", 0, 9)? == std.bytes.of_str("deep")
+    // As an office program saves: beside it, and then over it.
+    let _ = save("to/tmp", "version 2")?
+    let _ = carry(VfsMoveReq { replace: true, ..moved("to/tmp", "to/d/old") }, true)?
+    assert commit()? == n + 1 && read_all("to/d/old", 0, 99)? == std.bytes.of_str("version 2") && names("to")? == ["d/"]
+}
+
+test "a lock keeps others out, and an upload belongs to who began it" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C5)? } }
+
+priv fn case_5() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble, std.sys.IoError } {
+    let _ = make_dir("a", "d")?
+    let _ = save("d/x", "1")?
+    let lock = take_lock(LockTakeReq { vfs: "a", path: "d/x", seconds: 60 })?
+    assert why(try take_lock(LockTakeReq { vfs: "a", path: "d", seconds: 60 })) == .Some(.Locked)
+    assert why(try save("d/x", "2")) == .Some(.Locked) && why(try delete("a", "d", VfsCheck {})) == .Some(.Locked) && why(try carry(moved("d", "e"), true)) == .Some(.Locked)
+    let _ = save("d/y", "beside")?
+    let _ = put("a", "d/x", [50u8], VfsCheck { lock: .Some(lock.id.clone()) })?
+    assert (try uncontested("a", "", ["d/x"])).is_ok()
+    provide { rpcbin.Caller.Is(person("ada")) } {
+        assert (try uncontested("a", "", ["/d/"])) is .Err(f) && f.text == "path '/d/' is locked by 'box'" && (try uncontested("a", "other", ["d/x"])).is_ok()
+        assert !Locks.unlock(lock.id, owner()) && why(try renew_lock(LockRenewReq { lock: lock.id.clone(), seconds: 5 })) == .Some(.NotFound)
+    }
+    assert renew_lock(LockRenewReq { lock: lock.id.clone(), seconds: 100_000 })?.ends_at.secs <= seconds() + 3600 && Locks.unlock(lock.id, owner()) && !Locks.unlock(lock.id, owner())
+
+    let data = noise(2_500_000, 3)
+    let up = begin(VfsChangeReq { vfs: "a", path: "d/big", check: VfsCheck { absent: true } })?
+    for k in [2u64, 0] { let _ = write_part(UploadWriteReq { upload: up.id.clone(), offset: k * 1_000_000, data: rpcbin.Bin { bytes: data[k * 1_000_000..std.num.min((k + 1) * 1_000_000, 2_500_000)].to_vec() } })? }
+    let done = UploadCommitReq { upload: up.id.clone(), size: 2_500_000 }
+    assert why(try finish(done)) == .Some(.Changed) && names("d")? == ["x 1", "y 6"]
+    provide { rpcbin.Caller.Is(person("ada")) } { assert why(try finish(done)) == .Some(.NotFound) && !abort(up.id) }
+    assert write_part(UploadWriteReq { upload: up.id.clone(), offset: 1_000_000, data: rpcbin.Bin { bytes: data[1_000_000..2_000_000].to_vec() } })?.received == 2_500_000
+    assert finish(done)?.size == 2_500_000 && why(try finish(done)) == .Some(.NotFound) && std.sys.Fs.list(uploads())?.len() == 0
+    assert read_all("d/big", 1_900_000, 900_000)? == data[1_900_000..2_500_000].to_vec()
+    let empty = begin(VfsChangeReq { vfs: "a", path: "d/none", check: VfsCheck {} })?
+    assert finish(UploadCommitReq { upload: empty.id, size: 0 })?.size == 0
+    let over = begin(VfsChangeReq { vfs: "a", path: "d/never", check: VfsCheck {} })?
+    assert abort(over.id) && !abort(over.id) && std.sys.Fs.list(uploads())?.len() == 0
+}
+
+test "who may not see it is told it is not there, and the rules are no file to change" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C6)? } }
+
+priv fn case_6() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    let _ = save("x", "1")?
+    let users = "version = 1\nadmins = []\nwriters = []\n[[readers]]\npubkey = \"bob\"\n"
+    in_commit(foundry.Change { author: "a", message: "m", put: [foundry.File.text(".foundry/users.toml", users), foundry.File { path: "link", data: std.bytes.of_str("x"), mode: .Some("l") }] })?
+    assert listed("")?.items[0].features.len() == 1 && names("")? == [".foundry/", "link 1", "x 1"]
+    assert why(try delete("a", ".foundry", VfsCheck {})) == .Some(.Forbidden) && why(try save(".foundry/users.toml", "")) == .Some(.Forbidden) && why(try carry(moved("x", ".foundry/x"), false)) == .Some(.Forbidden)
+    assert why(try save("link", "")) == .Some(.Forbidden) && !one("a", "link")?.writable && one("a", "x")?.writable
+    for p in ["../x", "/x", "a//b", "x/", "a/./b"] { assert why(try save(p, "")) == .Some(.NotSupported) }
+    for p in ["x.hfblob", ".gitkeep", ".incoming/x", ".trash/.groups/x"] { assert why(try save(p, "")) == .Some(.NotFound) }
+    provide { rpcbin.Caller.Is(person("ada")) } {
+        assert listed("")?.items.len() == 0 && why(try one("a", "x")) == .Some(.NotFound) && why(try save("x", "2")) == .Some(.NotFound) && why(try looked_up("a")) == .Some(.NotFound)
+    }
+    provide { rpcbin.Caller.Is(person("bob")) } {
+        assert listed("")?.items[0].features.len() == 0 && read_all("x", 0, 9)? == std.bytes.of_str("1") && !one("a", "x")?.writable
+        assert why(try save("x", "2")) == .Some(.Forbidden) && why(try take_lock(LockTakeReq { vfs: "a", path: "x", seconds: 9 })) == .Some(.Forbidden)
+    }
+}
+
+test "a folder of many files comes in pages" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C7)? } }
+
+priv fn case_7() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, Trouble } {
+    in_commit(foundry.Change { author: "a", message: "m", put: [foundry.File.text("f${10_000 + i}", "x") for i in 0..1500u64] })?
+    let _ = save("f10999b", "staged")?
+    let first = folder("a", "", "")?
+    assert first.items.len() == 1000 && first.next == .Some("f10999")
+    let rest = folder("a", "", first.next ?? "")?
+    assert rest.items.len() == 501 && rest.next is .None && rest.items[0].name == "f10999b"
+}
+
+test "an upload is stored while it comes in, and what is written over it later counts" { provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { in_drive(.C8)? } }
+
+priv fn case_8() needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
+    let all: Vec<u8> = Vec.with_capacity(10_000_000)
+    let x: u64 = 7
+    for _ in 0..10_000_000u64 { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); all.push((x >> 56).to_u8()) }
+    let up = begin(VfsChangeReq { vfs: "a", path: "big", check: VfsCheck {} })?.id
+    // The first part comes last but one, so nothing can be stored before it.
+    for n in [1u64, 2, 3, 4, 5, 6, 7, 8] { let _ = write_part(UploadWriteReq { upload: up.clone(), offset: n * 1_000_000, data: rpcbin.Bin { bytes: all[n * 1_000_000..(n + 1) * 1_000_000].to_vec() } })? }
+    assert Locks.upload(up, owner())?.stored == 0
+    let _ = write_part(UploadWriteReq { upload: up.clone(), offset: 0, data: rpcbin.Bin { bytes: all[0..1_000_000].to_vec() } })?
+    let half = Locks.upload(up, owner())?
+    assert half.stored > 8_000_000 && half.stored < 9_000_000 && !half.busy && Locks.blocks(up).len() > 50
+    let _ = write_part(UploadWriteReq { upload: up.clone(), offset: 9_000_000, data: rpcbin.Bin { bytes: all[9_000_000..10_000_000].to_vec() } })?
+    // Other bytes in a part that is stored already.
+    for i in 0..5000u64 { all[2_000_000 + i] = 9 }
+    let _ = write_part(UploadWriteReq { upload: up.clone(), offset: 2_000_000, data: rpcbin.Bin { bytes: all[2_000_000..2_005_000].to_vec() } })?
+    assert finish(UploadCommitReq { upload: up.clone(), size: 10_000_000 })?.size == 10_000_000
+    for n in 0..10u64 { assert read_all("big", n * 1_000_000, 1_000_000)? == all[n * 1_000_000..(n + 1) * 1_000_000] }
+    assert Locks.blocks(up).len() == 0
+}

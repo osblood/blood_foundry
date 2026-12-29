@@ -1,0 +1,57 @@
+/// What the domain `vfs` does: the shared interface of a Hero for files. hero_router shows it as WebDAV, and nothing of
+/// that is here. This file is yours: `oschema` made it once, and never writes it again.
+namespace foundry_server.vfs
+
+/// Which errors a method declares, in the order of the schema: the place in it is the code.
+priv const READS: [Why; 2] = [.NotFound, .Forbidden]
+priv const VERSION: [Why; 3] = [.NotFound, .Forbidden, .Changed]
+priv const PUTS: [Why; 6] = [.NotFound, .Forbidden, .Changed, .Locked, .NoSpace, .NotSupported]
+priv const PARTS: [Why; 2] = [.NotFound, .NoSpace]
+priv const MAKES: [Why; 4] = [.NotFound, .Forbidden, .Changed, .NotSupported]
+priv const MOVES: [Why; 5] = [.NotFound, .Forbidden, .Changed, .Locked, .NotSupported]
+priv const LOCKS: [Why; 3] = [.NotFound, .Forbidden, .Locked]
+priv const ABSENT: [Why; 2] = [.NotFound, .NotSupported]
+priv const SYNC: [Why; 4] = [.NotFound, .Forbidden, .Changed, .NotSupported]
+
+@derive(std.Json)
+priv struct Told { priv message: str, priv etag: Option<str> = .None, priv holder: Option<str> = .None }
+@derive(std.Json)
+priv struct Data { priv error: Told }
+
+/// The declared error of a method. One that it does not declare goes as a fault of this program, with its text.
+fn fault(t: Trouble, declared: [Why]) -> rpcbin.Fault {
+    for i in 0..declared.len() {
+        if declared[i] == t.why { return rpcbin.declared(i, t.text, .Some(std.json.encode(Data { error: Told { message: t.text.clone(), etag: t.etag.clone(), holder: if t.why == .Locked { .Some(t.holder.clone()) } else { .None } } }))) }
+    }
+    rpcbin.Fault { status: 1, code: -32603, text: t.text.clone() }
+}
+
+pub layer VfsApi.Live: VfsApi needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } {
+    fn vfs_list(after: std.Option<str>) -> VfsPage fails { rpcbin.Fault } { listed(after ?? "") catch { t => fail fault(t, []) } }
+    fn vfs_get(vfs: str) -> VfsInfo fails { rpcbin.Fault } { looked_up(vfs) catch { t => fail fault(t, READS) } }
+    fn dir_list(req: DirListReq) -> VfsEntries fails { rpcbin.Fault } { folder(req.vfs, req.path, req.after ?? "") catch { t => fail fault(t, READS) } }
+    fn entry_get(req: VfsPath) -> VfsEntry fails { rpcbin.Fault } { one(req.vfs, req.path) catch { t => fail fault(t, READS) } }
+    fn file_read(req: FileReadReq) -> rpcbin.Bin fails { rpcbin.Fault } { rpcbin.Bin { bytes: part(req) catch { t => fail fault(t, VERSION) } } }
+    fn file_put(req: FilePutReq) -> VfsEntry fails { rpcbin.Fault } {
+        too_long(req.data.bytes.len()) catch { t => fail fault(t, PUTS) }
+        put(req.vfs, req.path, req.data.bytes, req.check) catch { t => fail fault(t, PUTS) }
+    }
+    fn upload_open(req: VfsChangeReq) -> VfsUpload fails { rpcbin.Fault } { begin(req) catch { t => fail fault(t, PUTS) } }
+    fn upload_write(req: UploadWriteReq) -> VfsUpload fails { rpcbin.Fault } { write_part(req) catch { t => fail fault(t, PARTS) } }
+    fn upload_commit(req: UploadCommitReq) -> VfsEntry fails { rpcbin.Fault } { finish(req) catch { t => fail fault(t, PUTS[0..5]) } }
+    fn upload_abort(upload: str) -> bool fails { rpcbin.Fault } { abort(upload) }
+    fn dir_create(req: VfsPath) -> VfsEntry fails { rpcbin.Fault } { make_dir(req.vfs, req.path) catch { t => fail fault(t, MAKES) } }
+    fn path_move(req: VfsMoveReq) -> VfsEntry fails { rpcbin.Fault } { carry(req, true) catch { t => fail fault(t, MOVES) } }
+    fn path_copy(req: VfsMoveReq) -> VfsEntry fails { rpcbin.Fault } { carry(req, false) catch { t => fail fault(t, PUTS) } }
+    fn path_delete(req: VfsChangeReq) -> bool fails { rpcbin.Fault } {
+        delete(req.vfs, req.path, req.check) catch { t => fail fault(t, PUTS[0..4]) }
+        true
+    }
+    fn lock_take(req: LockTakeReq) -> VfsLock fails { rpcbin.Fault } { take_lock(req) catch { t => fail fault(t, LOCKS) } }
+    fn lock_renew(req: LockRenewReq) -> VfsLock fails { rpcbin.Fault } { renew_lock(req) catch { t => fail fault(t, READS) } }
+    fn lock_release(lock: str) -> bool fails { rpcbin.Fault } { Locks.unlock(lock, owner()) }
+    // The features `blocks` and `changes` are not offered: `vfs_list` says so, and so do these.
+    fn file_blocks(req: FileBlocksReq) -> VfsFileBlocks fails { rpcbin.Fault } { fail fault(trouble(.NotSupported, "no blocks here"), SYNC) }
+    fn upload_blocks(req: UploadBlocksReq) -> std.Vec<VfsBlock> fails { rpcbin.Fault } { fail fault(trouble(.NotSupported, "no blocks here"), ABSENT) }
+    fn change_list(req: ChangeListReq) -> VfsChanges fails { rpcbin.Fault } { fail fault(trouble(.NotSupported, "no list of changes here"), ABSENT) }
+}

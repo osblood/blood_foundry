@@ -75,7 +75,7 @@ fn staged_paths(req: StagingInfoInput) -> StagedPaths needs { foundry_server.Hou
     let r = foundry_server.reading(req.repo_name)?
     defer foundry_server.done(move r)
     let out = StagedPaths { staged_seq: seq, total: all.len(), truncated: all.len() > 1000, trunk_tip: tip_or_empty(mut r, "")? }
-    for w in all { if out.paths.len() < 1000 { out.paths.push(StagedPath { path: w.path.clone(), deleted: w.data is .None }) } }
+    for w in all { if out.paths.len() < 1000 { out.paths.push(StagedPath { path: w.path.clone(), deleted: !w.is_there() }) } }
     out
 }
 
@@ -93,24 +93,20 @@ fn waiting_on(name: str, branch: str) -> Vec<foundry.Staged> needs { foundry_ser
 }
 
 /// The content of one file as it is staged; `.None` when nothing is staged for it.
-fn staged_content(name: str, branch: str, path: str, max: u64) -> Option<Vec<u8>> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+fn staged_content(mut r: foundry.Repo, name: str, branch: str, path: str, max: u64) -> Option<Vec<u8>> needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
     if !is_trunk(branch) { return .None }
     let .Some(s) = foundry_server.staging_of(name)? else { return .None }
     defer foundry_server.staging_done(move s)
     let .Some(w) = s.file(path)? else { return .None }
-    let .Some(data) = w.data else { fail .NotFound("file $path") }
-    if data.len() > max { fail .TooLarge { max } }
-    .Some(data.clone())
+    .Some(r.staged_data(w, max)?)
 }
 
 /// The files of a commit with what is staged over them, by path.
-fn with_staged(files: Vec<foundry.FileInfo>, waiting: Vec<foundry.Staged>) -> Vec<foundry.FileInfo> {
+fn with_staged(mut r: foundry.Repo, files: Vec<foundry.FileInfo>, waiting: Vec<foundry.Staged>) -> Vec<foundry.FileInfo> needs { std.sys.Fs } fails { foundry.Error } {
     let over: Set<str> = Set.new()
     for w in waiting { let _ = over.insert(w.path.clone()) }
     let out: Vec<foundry.FileInfo> = [f.clone() for f in files if !over.contains(f.path)]
-    for w in waiting {
-        if w.data is .Some(data) { out.push(foundry.FileInfo { path: w.path.clone(), hash: foundry.sha3_hex(data), mode: .None, size: .Some(data.len()) }) }
-    }
+    for w in waiting { if r.staged_info(w)? is .Some(f) { out.push(f.clone()) } }
     out.sort_by() { a, b => std.text.cmp(a.path, b.path) }
     out
 }

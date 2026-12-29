@@ -166,6 +166,36 @@ pub fn Repo.folder(mut r: Repo, commit: str, path: str) -> Folder needs { std.sy
     out
 }
 
+/// Every file below a folder, at any depth; an empty path is all.
+pub fn Repo.under(mut r: Repo, commit: str, path: str) -> Vec<Entry> needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    if path.len() == 0 { return r.entries.clone() }
+    let start = "$path/"
+    let out: Vec<Entry> = []
+    for i in place_of(r.entries, start)..r.entries.len() {
+        if !r.entries[i].path.starts_with(start) { break }
+        out.push(r.entries[i].clone())
+    }
+    out
+}
+
+/// Whether a file is below this folder that is not in `gone`.
+pub fn Repo.is_folder(mut r: Repo, commit: str, path: str, gone: Set<str>) -> bool needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    let start = "$path/"
+    for i in place_of(r.entries, start)..r.entries.len() {
+        if !r.entries[i].path.starts_with(start) { return false }
+        if !gone.contains(r.entries[i].path) { return true }
+    }
+    false
+}
+
+/// Path, hash and mode of one file.
+pub fn Repo.entry(mut r: Repo, commit: str, path: str) -> Option<Entry> needs { std.sys.Fs } fails { Error } {
+    list(mut r, commit)?
+    entry_of(r.entries, path)
+}
+
 pub fn Repo.stat(mut r: Repo, commit: str, path: str) -> Option<FileInfo> needs { std.sys.Fs } fails { Error } {
     list(mut r, commit)?
     let .Some(e) = entry_of(r.entries, path) else { return .None }

@@ -175,6 +175,30 @@ pub fn Store.blocks_of(s: Store, f: LargeFile) -> Vec<Block> needs { std.sys.Fs 
     fail .Damaged("lists of lists without an end: ${f.path}")
 }
 
+/// The bytes of a large file from `offset` on, at most `size` of them: only the blocks they lie in are read.
+pub fn Store.part(s: Store, f: LargeFile, offset: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let at = f.clone()
+    for _ in 0..MAX_DEPTH {
+        if at.kind is .List { at = LargeFile.parse(joined(s, at, MAX_ARTIFACT)?)?; continue }
+        if offset >= at.size { return [] }
+        let end = offset + std.num.min(size, at.size - offset)
+        let out = std.bytes.Bytes.with_capacity(end - offset)
+        let start: u64 = 0
+        for b in at.blocks {
+            let next = start + b.len.to_u64()
+            if start >= end { break }
+            if next > offset {
+                let data = s.block(b)?
+                out.push_bytes(data[std.num.max(offset, start) - start..std.num.min(end, next) - start])
+            }
+            start = next
+        }
+        if out.len() != end - offset { fail .Damaged("a large file: ${f.path}") }
+        return std.bytes.Bytes.into_vec(move out)
+    }
+    fail .Damaged("lists of lists without an end: ${f.path}")
+}
+
 /// Blocks that are likely there. They are not packed again, which is what takes the time.
 /// `own` were packed here. `named` are of an earlier version, whose list can come from anybody: each
 /// is read, and only counts when it holds what it says.
