@@ -36,7 +36,7 @@ pub fn Repo.attach(mut r: Repo, given: Store) needs { std.sys.Fs, std.sys.Random
     let said = source_said(r.file)?
     let known = word(mut index, "SELECT source_id FROM claim_sources WHERE checkout_path = ?1", [txt(path)])?
     let source = match said { .Some(id) => id.clone(), .None => match known { .Some(id) => id.clone(), .None => new_id()? } }
-    let project = project_number(mut index, r.project_urls()?)?
+    let project = project_number(mut index, urls_of(mut r)?)?
     let state = register(mut index, source, project, path)?
     if state is .Taken {
         // A copied folder has the id of the one it was copied from.
@@ -92,7 +92,7 @@ priv fn source_said(file: str) -> Option<str> needs { std.sys.Fs } fails { Error
 }
 
 /// What the project is known by: the `dedup-urls` setting, one on each line, or its code.
-priv fn Repo.project_urls(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+priv fn urls_of(mut r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Error } {
     let out: Vec<str> = []
     if r.config("dedup-urls")? is .Some(text) {
         for line in std.text.split_views(text, "\n") { if std.text.trim(line).len() > 0 { out.push(std.text.trim(line).clone()) } }

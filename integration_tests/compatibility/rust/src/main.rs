@@ -50,6 +50,11 @@ fn main() -> Res<()> {
         }
         ["sync", path, store, role, may_write, authors, owner] => sync::side(path, store, role, may_write, authors, owner),
         ["web", blood, root, work] => web::run(blood, root, work),
+        ["whole", path, store] => {
+            let c = hero_foundry_core::repo::completeness::evaluate(&with_store(Repository::open_rw(path)?, store)?).ok_or("no store")?;
+            println!("{} {} {:?} {:?} {} {}", c.state().as_str(), c.scope_labels().join(" "), c.unsatisfied_hex(), c.unresolved_files, c.unreadable, c.unowned_present);
+            Ok(())
+        }
         ["lose", path, store] => lose(path, store),
         ["many", path, store, branch, n] => many(path, store, branch, n.parse()?),
         _ => Err("see ../run.sh".into()),

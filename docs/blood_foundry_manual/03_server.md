@@ -31,13 +31,23 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Access | users, admins and `public_read`, asked for on each method |
 | Other Heroes | who may sync a repository, where it goes, the foundries that are known by name |
 | Sync | with foundries on other Heroes, through hero_router: at once after a change, and once a minute |
+| Web sync | give and take files of a repository, for a computer without a copy of it: list, browse, pull, push, both ways |
 | Sharing | share a repository with a person, let their Heroes join, give edit rights, end it |
 | Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
 | Projects | projects, issues, comments, milestones, boards, labels |
 
 ## What does not work yet
 
-**Web sync has its settings, but nobody can fetch or send files with it yet.** The nine methods say what is shown, to whom, and list it. The part that answers other Heroes is not written, so the lists of sessions and the counts stay empty.
+All 121 methods answer. Two of them have nothing to tell here: `repo_list_write_locks`, because only WebDAV makes such locks, and `repo_get_health`, because no writes wait in a row.
+
+| Missing | What it means |
+|---|---|
+| HTTP: WebDAV, `/api/files`, `/api/repos`, `/api/commit` | the repositories cannot be opened as a network drive, and programs that use these addresses do not work |
+| Calls over 2 MB | hero_router gives those to the HTTP door of a service, and there is none. A file of up to about 1.5 MB can be written in one call; larger ones come in by web sync, sync or `repo_import` |
+| `.hfignore` | a staged file that it names is committed all the same |
+| Blocks of large files in HeroDB | they are always in files |
+| A notice to the owner when a Hero joins | the list of the share does show it |
+| `resolve_reconcile_copies` of the library | two versions of an `.otoml` record are not merged field by field; both are kept |
 
 **Groups are asked for.** `local:GROUP` is a group of contacts in hero_communicator, `HERO:CIRCLE` a circle in hero_aggregator on that Hero. An answer holds for a minute. A group that cannot be asked about lets nobody in. This was tested with made-up answers only: neither service runs on this Hero.
 
@@ -45,8 +55,17 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 | Not tried yet | Why |
 |---|---|
-| A real join, and a sync between two Heroes | it needs a second Hero with `blood_foundry` |
-| Edit rights of a share | hero_router knows no admin user of this Hero, so it is refused |
+| A real join | hero_router knows no person for either Hero on this machine |
+| Edit rights of a share | the same: it is refused |
+
+**Web sync has its own topic**, `foundry.websync.` and the start of the fingerprint, because `foundry.websync` is heard by the `hero_foundry` of the same Hero. The client of Rust reaches it with `hero_foundry websync … --topic NAME`. hero_router must let the other Hero send to that topic, and must let the answers in there, on `navigator.websync.*`. Sharing a repository opens the first of the two.
+
+Other than in Rust, in web sync:
+
+- A push that changes nothing says that nothing was committed.
+- A push without a commit is staged on trunk only; on another branch it always makes one.
+- `.hfblob`, `.incoming` and the notes of the trash cannot be pushed.
+- A pull gives all files as they were at one commit.
 
 **A sync goes through hero_router, as messages.** Each foundry hears only its own topic, `foundry.sync.` and the start of its fingerprint. Messages that are lost, come twice or come in another order are put right. What comes is checked as a whole, and taken whole or not at all. A round that fails changes nothing.
 
@@ -54,7 +73,8 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 |---|---|
 | The round itself | Blood and Rust with each other, both ways, in 9 situations: the same results |
 | Lost, repeated and mixed messages | two foundries in one program, over a made-up bus |
-| hero_router | only subscribing and receiving: no message went to another Hero |
+| Two real Heroes, over hero_router | both ways, 1.4 MB, a file that both changed at once, and one that is not let in |
+| Web sync | the client of Rust: over a bus that loses, repeats and mixes messages, cut off and gone on with, and between two real Heroes |
 
 A Hero that does not answer is left alone for 1, 5, 15 and then 60 minutes. A change here is still told to it once in between.
 

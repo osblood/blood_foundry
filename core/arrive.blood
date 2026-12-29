@@ -133,3 +133,82 @@ pub fn Repo.is_whole(mut r: Repo) -> bool needs { std.sys.Fs } fails { Error } {
     for b in r.branches()? { if r.missing(b.tip)?.len() > 0 { return false } }
     true
 }
+
+/// Whether every block and file of the open branches is here, and what misses.
+@derive(Eq, Show)
+pub struct Completeness {
+    /// Each open branch with its newest commit, as `branch@number`.
+    pub branches: Vec<str> = [],
+    pub blocks: Vec<str> = [],
+    pub files: Vec<str> = [],
+    pub unreadable: u64 = 0,
+    /// Blocks that are here, and that no copy of this project has claimed.
+    pub unowned: u64 = 0,
+    /// From the last sync, by either program: the commit of trunk, and whether blocks were exchanged.
+    pub seen_tip: i64 = 0,
+    pub blocks_ran: bool = false,
+}
+
+/// Looked up again each time: a cleanup for another repository can take a block without a trace here.
+pub fn Repo.completeness(mut r: Repo) -> Completeness needs { std.sys.Fs } fails { Error } {
+    let out = Completeness {}
+    if has_table(mut r, "sync_observation")? {
+        let seen = rows(mut r, "SELECT ifnull(observed_tip, 0), phase_ran FROM sync_observation WHERE id = 1", [])?
+        if seen.len() > 0 { out.seen_tip = int_at(seen, 0, 0)?; out.blocks_ran = int_at(seen, 0, 1)? != 0 }
+    }
+    let .Some(store) = r.store.clone() else { return out }
+    let names: Set<str> = Set.new()
+    let gone: Set<str> = Set.new()
+    let lists: Set<str> = Set.new()
+    for b in r.branches()? {
+        out.branches.push("${b.name}@${rid_of(mut r, b.tip)?}")
+        let .Ok(all) = (try r.tree(b.tip)) else { out.unreadable += 1; continue }
+        for e in all {
+            if !r.has(e.hash)? { let _ = gone.insert(e.path.clone()); continue }
+            if !e.large || !lists.insert(e.hash.clone()) { continue }
+            match (try large_blocks(mut r, store, e.hash)) {
+                .Ok(some) => { for n in some { let _ = names.insert(n.clone()) } },
+                .Err(_) => out.unreadable += 1,
+            }
+        }
+    }
+    let index = open_index(store)?
+    defer Repo.close(move index)
+    let ids: Vec<i64> = []
+    for url in urls_of(mut r)? {
+        let set = rows(mut index, "SELECT id FROM repos WHERE url = ?1", [txt(url)])?
+        if set.len() > 0 { ids.push(int_at(set, 0, 0)?) }
+    }
+    for n in names.items() {
+        if !has_block(store, n)? { out.blocks.push(n.clone()); continue }
+        let owned = false
+        for id in ids {
+            if owned { break }
+            owned = rows(mut index, "SELECT 1 FROM reachability_claims c JOIN claim_sources s ON s.source_id = c.source_id WHERE c.locator = ?1 AND s.repo_id = ?2 UNION ALL SELECT 1 FROM ownership WHERE locator = ?1 AND repo_id = ?2 LIMIT 1", [blob(n)?, num(id)])?.len() > 0
+        }
+        if !owned { out.unowned += 1 }
+    }
+    out.blocks.sort_by() { a, b => std.text.cmp(a, b) }
+    out.files = gone.items()
+    out.files.sort_by() { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// The blocks a large file names. When its list is itself in blocks that miss, those are named.
+priv fn large_blocks(mut r: Repo, store: Store, hash: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let f = LargeFile.parse(r.artifact(hash)?)?
+    let own = if all_there(store, f.blocks)? { store.blocks_of(f)? } else { f.blocks.clone() }
+    [std.enc.hex_str(b.address) for b in own]
+}
+
+/// Notes what a sync saw, in the table where hero_foundry notes it.
+pub fn Repo.note_sync(mut r: Repo, blocks_ran: bool) needs { std.sys.Fs } fails { Error } {
+    let now = r.completeness()?
+    let tip: i64 = 0
+    for b in r.branches()? { if b.name == "trunk" { tip = rid_of(mut r, b.tip)? } }
+    let all = std.text.join(now.blocks, "")
+    atomic(mut r) { mut r =>
+        script(mut r, "CREATE TABLE IF NOT EXISTS sync_observation(id INTEGER PRIMARY KEY CHECK (id = 1), observed_tip INTEGER, phase_ran INTEGER NOT NULL, locators BLOB)")?
+        let _ = run(mut r, "INSERT OR REPLACE INTO sync_observation(id, observed_tip, phase_ran, locators) VALUES (1, nullif(?1, 0), ?2, ?3)", [bsqlite.OwnedVal.Int(tip), bsqlite.OwnedVal.bool(blocks_ran), blob(all)?])?
+    }?
+}

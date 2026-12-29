@@ -28,6 +28,7 @@ pub fn main() -> u8 {
                 "commit" => commit(path, store, args[3..6].to_vec())?,
                 "sync" => sync(path, store, args[3..7].to_vec()),
                 "web" => web(path, store)?,
+                "whole" => whole(path, store)?,
                 "free" => free(path, store)?,
                 "many" => many(path, store, branch, std.num.parse_u64(args[4]) ?? 0)?,
                 _ => { std.sys.Stdio.eprintln("see ../run.sh"); return 2 }
@@ -261,3 +262,15 @@ priv fn show(path: str, store: str) needs { std.sys.Fs, std.sys.Random, std.sys.
 priv fn say(line: str) needs { std.sys.Stdio } fails { foundry.Error } {
     try { std.sys.Stdio.write_out("$line\n")? } catch { e => fail .Io { path: "stdout", why: "${e.kind}" } }
 }
+
+/// Whether all blocks are here, as the Rust program prints it.
+priv fn whole(path: str, store: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { foundry.Error } {
+    let r = foundry.Repo.open(path)?
+    defer foundry.Repo.close(move r)
+    r.attach(foundry.Store.open(store)?)?
+    let c = r.completeness()?
+    let state = if c.branches.len() == 0 { "unobserved" } else if c.blocks.len() + c.files.len() + c.unreadable == 0 { "complete" } else { "incomplete" }
+    std.sys.Stdio.write_out("$state ${std.text.join(c.branches, " ")} ${quotes(c.blocks)} ${quotes(c.files)} ${c.unreadable} ${c.unowned}\n") ?? ()
+}
+
+priv fn quotes(all: Vec<str>) -> str { "[${std.text.join(["\"$x\"" for x in all], ", ")}]" }

@@ -188,6 +188,21 @@ pair_syncs() { # PAIR: who begins, and who answers
     meet shared_behind yes bob yes
 }
 
+# Which blocks miss, asked of both: with all of them, and when one of three is gone.
+wholes() {
+    rm -rf "$dir/large"
+    stores large
+    for maker in rust blood; do
+        db=$dir/large/$maker/db.foundry store=$dir/large/$maker-store
+        for gone in 0 1; do
+            [ $gone = 0 ] || find "$store" -name '*.blob' | sort | awk 'NR % 3 == 0' | xargs rm -f
+            diff <("$rust" whole "$db" "$store") <("$blood" whole "$db" "$store") >&2 || fail "what misses of $maker, $gone"
+        done
+        "$rust" whole "$db" "$store" | grep -q '^incomplete' || fail "nothing misses of $maker"
+        echo "same: what misses of the large files of $maker"
+    done
+}
+
 # Files over web sync: the client of Rust, and the foundry of Blood.
 webs() {
     w=$dir/webs; mkdir -p "$w/root/r"
@@ -242,6 +257,7 @@ large
 moved
 synced
 webs
+wholes
 together
 killed
 if [ "${1:-}" = big ]; then

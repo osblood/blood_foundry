@@ -320,8 +320,11 @@ priv fn issues() needs { foundry_server.repo.RepoApi, foundry_server.issues.Issu
     holds(foundry_server.issues.IssuesApi.board_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: b.sid.clone() })? && foundry_server.issues.IssuesApi.board_list(project)?.len() == 0, "a board that was deleted")?
     let gone = foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: i.sid.clone(), body: "not this" })?
     holds(foundry_server.issues.IssuesApi.comment_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: gone.sid })? && foundry_server.issues.IssuesApi.comment_list(ref)?.len() == 1, "a comment that was deleted")?
+    let c = foundry_server.repo.RepoApi.repo_get_sync_completeness(REPO)?
+    holds(c.state == .Complete && c.r#scope.len() > 0, "nothing misses: ${c.unsatisfied_count} blocks, ${std.text.join(c.unresolved_files, " ")}, ${c.unreadable} unreadable, ${c.r#scope.len()} branches")?
     let how = foundry_server.repo.RepoApi.repo_get_sync_health(REPO)?
-    holds(how.state == .Unobserved && how.peers.len() == 0 && foundry_server.repo.RepoApi.repo_get_sync_completeness(REPO)?.unsatisfied_count == 0 && foundry_server.repo.RepoApi.repo_get_health(REPO)?.consecutive_failures == 0, "the health of a repository that nobody syncs")?
+    holds((how.state == .Unobserved) == (how.peers.len() == 0), "the health of all that it syncs with")?
+    holds(foundry_server.repo.RepoApi.repo_get_health(REPO)?.consecutive_failures == 0, "no writes wait")?
     holds(foundry_server.repo.RepoApi.repo_list_write_locks(REPO)?.locks.len() == 0, "nobody holds a lock")?
     holds(foundry_server.issues.IssuesApi.issue_delete(ref)? && !foundry_server.issues.IssuesApi.issue_delete(ref)?, "an issue that was deleted")?
     let rest = foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: "_meta/projects/the_moon/issue*" })?

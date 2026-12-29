@@ -135,3 +135,23 @@ test "what the messages say" {
     assert (try Receipt.parse([4, 0, 0, 0, 0, 0, 0, 0, 0], 99)) is .Err(_) && (try r.bytes(10)) is .Err(_)
     assert (Limits { nodes: 5 }).with_other()?.nodes == 5 && (try (Limits { frames: 0 }).with_other()) is .Err(_)
 }
+
+test "what a copy misses is named, also after a sync" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let a = some_repo("/a")?
+        defer Repo.close(move a)
+        let c = a.completeness()?
+        assert c.blocks.len() == 0 && c.files.len() == 0 && c.unowned == 0 && c.unreadable == 0 && !c.blocks_ran && c.seen_tip == 0 && c.branches.len() == a.branches()?.len() && c.branches[0].contains("@")
+        a.note_sync(true)?
+        assert a.completeness()?.blocks_ran && a.completeness()?.seen_tip > 0
+        // One block of the large file is lost, as by a cleanup for another repository.
+        let .Some(s) = a.store.clone() else { assert false; return }
+        let tip = a.tip("")?
+        let list = ""
+        for e in a.tree(tip)? { if e.path == "big" { list = e.hash.clone() } }
+        let f = LargeFile.parse(a.artifact(list)?)?
+        let lost = std.enc.hex_str(f.blocks[0].address)
+        try { std.sys.Fs.remove(block_path(s, lost))? } catch { e => fail io(e) }
+        assert a.completeness()?.blocks == [lost] && !a.is_whole()?
+    }
+}

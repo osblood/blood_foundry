@@ -192,6 +192,7 @@ priv fn driven(mut r: foundry.Repo, other: Other) -> Outcome
         if r.is_writable() { r.expect_blocks(batch, [])? }
     }
 
+    if applied && out.changed && r.is_writable() { r.note_sync(true)? }
     let done = applied && r.is_whole()?
     say(.Receipt, (foundry.Receipt { complete: done, heads: [(b.name.clone(), b.tip.clone()) for b in r.branches()?], declined: declined.clone() }).bytes(l.frame.to_u64())?)?
     let theirs = foundry.Receipt.parse(hear_a(.Receipt)?, l.frame.to_u64())?
