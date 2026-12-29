@@ -17,9 +17,25 @@ stop() { [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server
 made=()
 clean() { stop; for d in "${made[@]}"; do case $d in */test_bench_foundry_blood) rm -rf "$d" ;; */test_bench_foundry_rust) rm -rf "$d"; rm -f "$socks/hero_foundry/rpc.sock.test" "$socks/hero_foundry/rpc_bin.sock.test" ;; esac; done; }
 trap clean EXIT
-ticks() { awk '{print $14 + $15}' "/proc/$server/stat"; }
-mem() { awk -v k="$1:" '$1 == k {printf "%.1f", $2 / 1024}' "/proc/$server/status"; }
-written() { awk '$1 == "write_bytes:" {printf "%d", $2 / 1048576}' "/proc/$server/io"; }
+if [ "$(uname -s)" = Darwin ]; then
+    # macOS has no /proc. Its peak is since the start, not of one step, and it does not say what was written.
+    ticks() { ps -o time= -p "$server" | awk -v hz="$hz" '{ n = split($1, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; printf "%d", s * hz }'; }
+    mem() {
+        if [ "$1" = VmRSS ]; then ps -o rss= -p "$server" | awk '{printf "%.1f", $1 / 1024}'; return; fi
+        local k=phys_footprint:
+        if [ "$1" = VmHWM ]; then k=phys_footprint_peak:; fi
+        footprint -f bytes "$server" | awk -v k="$k" '$1 == k {printf "%.1f", $2 / 1048576}'
+    }
+    written() { echo 0; }
+    forget_peak() { :; }
+    since() { echo -; }
+else
+    ticks() { awk '{print $14 + $15}' "/proc/$server/stat"; }
+    mem() { awk -v k="$1:" '$1 == k {printf "%.1f", $2 / 1024}' "/proc/$server/status"; }
+    written() { awk '$1 == "write_bytes:" {printf "%d", $2 / 1048576}' "/proc/$server/io"; }
+    forget_peak() { echo 5 > "/proc/$server/clear_refs"; }
+    since() { echo $(( $(written) - $1 )); }
+fi
 printf 'server\tphase\tcalls\twall_ms\tcpu_ms\tpeak_mb\tafter_mb\tprivate_mb\twritten_mb\n'
 for one in "$@"; do
     label=${one%%=*} rest=${one#*=}; kind=${rest%%:*} bin=${rest#*:}
@@ -37,9 +53,9 @@ for one in "$@"; do
     # name=step:times:clients, and each client does it so many times.
     for step in ${STEPS:-$ALL}; do
         name_=${step%%=*}; IFS=: read -r phase times clients <<< "${step#*=}"
-        echo 5 > "/proc/$server/clear_refs"; before=$(ticks) disk=$(written)
+        forget_peak; before=$(ticks) disk=$(written)
         ms=$(target/foundry_bench "$name" "$end" "$phase" "$times" "$clients")
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$name_" $((times * clients)) "$ms" $(( ($(ticks) - before) * 1000 / hz )) "$(mem VmHWM)" "$(mem VmRSS)" "$(mem RssAnon)" $(( $(written) - disk ))
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$name_" $((times * clients)) "$ms" $(( ($(ticks) - before) * 1000 / hz )) "$(mem VmHWM)" "$(mem VmRSS)" "$(mem RssAnon)" "$(since "$disk")"
     done
     [ -z "${SIZES:-}" ] || du -m "$dir"/repositories/test_bench/db.* >&2
     sleep 5; before=$(ticks); sleep 5

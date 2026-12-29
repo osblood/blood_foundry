@@ -1,0 +1,101 @@
+/// All repositories, a new one, and the server they are on.
+namespace foundry_app
+
+pub fn repos(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        hero.search_field(mut v, "find", "Find a repository…", s.find, t, hero.Input {}) { move text => .Find { text: move text } }
+        pick(s, .Sort, "Sort", 160.0, mut v)
+        hero.button(mut v, "discover", "Discover", t, hero.Button { variant: .Tertiary, radius: .Md, icon: .Some(.HardDrive) }, .Discover)
+        hero.button(mut v, "new", "New repository", t, hero.Button { color: .Success, radius: .Md, icon: .Some(.Book) }, .Go { place: Place { page: .NewRepo } })
+    }
+    let find = s.find.trim().lower()
+    let shown: Vec<u64> = [i for i in 0..s.repos.len() if find == "" || s.repos[i].r.name.lower().contains(find) || s.repos[i].about.lower().contains(find)]
+    let order = s.picked(.Sort)
+    shown.sort_by() { a, b =>
+        let x = s.repos[a]
+        let y = s.repos[b]
+        match order { "name" => std.text.cmp(x.r.name.lower(), y.r.name.lower()), "used" => y.r.last_accessed_secs.cmp(x.r.last_accessed_secs), _ => (y.r.last_change_unix ?? 0).cmp(x.r.last_change_unix ?? 0) }
+    }
+    if s.repos.len() == 0 {
+        blank(mut v, "none", .Book, "Your repositories live here", "Make the first one, or look for those that are on this disk already.", t) { mut v => green(mut v, "first", "New repository", .Some(.Plus), false, t, .Go { place: Place { page: .NewRepo } }) }
+        return
+    }
+    if shown.len() == 0 { blank(mut v, "none", .Search, "Nothing is called that", "No repository has “${s.find.trim()}” in its name or description.", t) { _ => () }; return }
+    v.col("list", ui.Box {}) { mut v =>
+        for i in shown {
+            let x = s.repos[i]
+            line_under(mut v, "line-${x.r.name}", t)
+            v.row("repo-${x.r.name}", ui.Box { gap: 12.0, align: .Center, pad: sides(4.0, 18.0) }) { mut v =>
+                v.col("what", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        go(mut v, "open", x.r.name, 18.0, ui.FACE_SEMIBOLD, t.link, .Go { place: Place { page: .Code, repo: x.r.name.clone() } })
+                        outline(mut v, "who", if x.public { "Public" } else { "Private" }, t)
+                        if !x.r.read_write { outline(mut v, "ro", "Read only", t) }
+                        if x.r.is_default ?? false { outline(mut v, "default", "Default", t) }
+                    }
+                    if x.about != "" { hero.text(mut v, "about", x.about, t, hero.Text { size: 14.0, muted: true, width: .Fill }) }
+                    v.row("when", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                        if x.r.shared_by != "" { note(mut v, "by", "Shared by ${who(x.r.shared_by)}", t) }
+                        if x.r.last_change_unix is .Some(n) { note(mut v, "changed", "Updated ${ago(n.to_i64(), s.now)}", t) }
+                    }
+                }
+                icon_button(mut v, "settings", "Settings of ${x.r.name}", .Settings, t, .Go { place: Place { page: .Settings, repo: x.r.name.clone() } })
+            }
+        }
+    }
+}
+
+pub fn new_repo(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "Create a new repository", t) { _ => () }
+    plain(mut v, "why", "A repository holds all files of a project, with every version of them, and its issues.", t)
+    line_under(mut v, "line", t)
+    v.col("form", ui.Box { w: .Fixed(std.f32.min(640.0, hero.available_width(mut v))), gap: 18.0 }) { mut v =>
+        hero.field(mut v, "name", "Repository name", true, t) { mut v => hero.input(mut v, "text", "my_project", s.name, t, hero.Input { size: .Sm }) { move text => .Name { text: move text } } }
+        hero.field(mut v, "about", "Description", false, t) { mut v => hero.input(mut v, "text", "In one sentence", s.about, t, hero.Input { size: .Sm }) { move text => .About { text: move text } } }
+        hero.checkbox(mut v, "readme", "Add a README file", s.readme, t, hero.Choice {}, .Readme)
+        line_under(mut v, "line", t)
+        v.row("do", ui.Box { gap: 8.0 }) { mut v => gap(mut v); grey(mut v, "no", "Cancel", .None, t, .Back); green(mut v, "yes", "Create repository", .None, s.name.trim() == "", t, .Create) }
+    }
+}
+
+pub fn server(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "Server", t) { _ => () }
+    framed(mut v, "facts", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "This foundry", t) }
+        if s.ping is .Some(p) { fact(mut v, "Service", "${p.r#service} ${p.version}", t); fact(mut v, "Answers", if p.ok { "yes" } else { "no" }, t) }
+        if s.storage is .Some(x) {
+            fact(mut v, "Repositories", "${x.fossils_on_disk}", t)
+            fact(mut v, "Storage used", if x.capacity_bytes > 0 { "${size_text(x.storage_bytes)} of ${size_text(x.capacity_bytes)}" } else { size_text(x.storage_bytes) }, t)
+            fact(mut v, "Folder", x.foundry_dir, t)
+            if x.missing_repositories is .Some(m) && m.len() > 0 { fact(mut v, "In the list, not on disk", std.text.join(m, ", "), t) }
+        }
+    }
+    framed(mut v, "remotes", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "Foundries on other Heroes", t); grey(mut v, "add", "Add a foundry", .Some(.Plus), t, .Open { ask: .Remote, key: "" }) }
+        if s.remotes.len() == 0 { v.col("none", ui.Box { pad: all(18.0) }) { mut v => quiet(mut v, "text", "None yet. With the key of another Hero you can name its foundry here, and see whether it answers.", t) } }
+        for i in 0..s.remotes.len() {
+            let x = s.remotes[i]
+            if i > 0 { line_under(mut v, "line$i", t) }
+            v.row("remote-${x.name}", ui.Box { gap: 10.0, align: .Center, pad: sides(16.0, 10.0) }) { mut v =>
+                icon(mut v, "icon", .Globe, t.muted)
+                v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    strong(mut v, "name", x.name, t)
+                    quiet(mut v, "about", "${x.description ?? ""} ${who(x.mycelium_pubkey)}".trim(), t)
+                    for p in s.probes { if p.name == x.name { hero.text(mut v, "probe", if p.reachable { "Answers: ${p.r#service} ${p.version}" } else { "Does not answer: ${p.error}" }, t, hero.Text { size: 12.0, width: .Fill, color: .Some(if p.reachable { hue(t, .Open) } else { t.danger }) }) } }
+                }
+                grey(mut v, "probe", "Test", .None, t, .Probe { name: x.name.clone() })
+                icon_button(mut v, "drop", "Remove ${x.name}", .Trash2, t, .DropRemote { name: x.name.clone() })
+            }
+        }
+    }
+}
+
+pub fn fact(mut v: ui.View<Msg>, name: str, value: str, t: hero.theme.Theme) {
+    v.row("fact-$name", ui.Box { gap: 12.0, pad: sides(16.0, 8.0), align: .Center }) { mut v =>
+        hero.text(mut v, "name", name, t, hero.Text { size: 14.0, muted: true, width: .Fixed(190.0) })
+        hero.text(mut v, "value", value, t, hero.Text { size: 14.0, width: .Fill })
+    }
+}

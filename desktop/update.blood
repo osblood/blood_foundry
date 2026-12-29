@@ -1,0 +1,655 @@
+/// What happens on each message.
+namespace foundry_app
+
+/// What the messages ask of the service. In the window that is the real one.
+pub fn work(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
+    match msg {
+        .Reload => load(mut s)?
+        .Go { place } => travel(mut s, copy_of(place), mut cmds)?
+        .Back => if (try s.back.pop()) is .Ok(p) { s.forward.push(copy_of(s.place)); s.place = move p; fresh(mut s); load(mut s)? }
+        .Forward => if (try s.forward.pop()) is .Ok(p) { s.back.push(copy_of(s.place)); s.place = move p; fresh(mut s); load(mut s)? }
+        .Shade => {
+            s.theme = github(!s.theme.is_dark())
+            // A place to keep it that is not there only means that it is dark again next time.
+            if s.prefs != "" { try { std.sys.Fs.write_atomic(s.prefs, std.bytes.of_str(if s.theme.is_dark() { "dark" } else { "light" }))? } catch { std.sys.IoError { kind, .. } => notify(mut s, "The theme is not kept", "$kind", .Warning, mut cmds) } }
+        }
+        .Pick { slot, event } => {
+            let was = s.picked(slot)
+            let chosen = s.picks[at(slot)].apply(event, mut cmds)
+            if chosen is .Some(i) && s.picks[at(slot)].data.item(i) is .Some(item) { 
+                let key = item.key.clone()
+                // In a list of things to do nothing stays picked.
+                if slot == .New || slot == .Add { s.picks[at(slot)].data.selected = hero.core.SelectedKeys.from_keys([], .Single) }
+                picked(mut s, slot, if key == NOBODY { "" } else { key }, was, mut cmds)?
+            }
+        }
+        .Palette => palette(mut s, mut cmds)
+        .Command { event } => {
+            let chosen = s.palette.apply(event, mut cmds)
+            if chosen is .Some(i) && s.palette.data.item(i) is .Some(item) { let key = item.key.clone(); command(mut s, key, mut cmds)? }
+        }
+        .Dismiss { key } => s.notices.retain { it => it.key != key }
+        .Url { url } => open_link(mut s, url, mut cmds)?
+        .CopyText { text } => { copy_out(text) catch { _ => fail strange("the clipboard cannot be reached") }; tell(mut s, "Copied", "", mut cmds) }
+        .Find { text } => s.find = text.clone()
+        .Discover => {
+            let found = foundry_server.server.ServerApi.server_discover_repositories()?
+            s.repos = all_repos()?
+            tell(mut s, if found.newly_registered == 0 { "Nothing new was found" } else { "${count_of(found.newly_registered.to_u64(), "repository", "repositories")} found on disk" }, "", mut cmds)
+        }
+        .Probe { name } => {
+            let r = foundry_server.server.ServerApi.server_probe_remote(name)?
+            s.probes.retain { it => it.name != name }
+            s.probes.push(move r)
+        }
+        .DropRemote { name } => { let _ = foundry_server.server.ServerApi.server_remove_remote(name)?; load(mut s)? }
+        .Name { text } => s.name = text.clone()
+        .About { text } => s.about = text.clone()
+        .Readme => s.readme = !s.readme
+        .Create => create(mut s, mut cmds)?
+        .Open { ask, key } => open_dialog(mut s, ask, key, mut cmds)
+        .Close => close(mut s, mut cmds)
+        .Browse => browse(mut s)
+        .Confirm => if s.dialog.take() is .Some(d) {
+            // A dialog that is refused stays, with why.
+            let r = try confirm(mut s, d, mut cmds)
+            match r {
+                .Ok(why) => if why == "" { s.layer.dismiss(mut cmds) } else { d.error = why.clone(); s.dialog = .Some(move d) }
+                .Err(rpcbin.Fault { code: -32053, .. }) => { s.dialog = .Some(move d); let _ = r?; return }
+                .Err(rpcbin.Fault { code: -32058, .. }) => { s.dialog = .Some(move d); let _ = r?; return }
+                .Err(rpcbin.Fault { text, .. }) => { d.error = plain_words(text); s.dialog = .Some(move d) }
+            }
+        }
+        .Row { path } => s.row = if s.row == path { "" } else { path.clone() }
+        .Hidden => s.hidden = !s.hidden
+        .Raw => s.raw = !s.raw
+        .More => s.lines += LINES * 4
+        .Download { path } => download(mut s, path, mut cmds)?
+        .Edit => edit(mut s)?
+        .NewFile => { s.draft = .Some(Draft { text: CodeState.new("") }); s.row = "" }
+        .Commit => commit(mut s, false, mut cmds)?
+        .Overwrite => {
+            let hash = if s.draft is .Some(d) { hash_now(s.place, d.path)? } else { "" }
+            if s.draft.take() is .Some(d) { d.hash = hash; d.conflict = false; d.error = ""; s.draft = .Some(move d) }
+            commit(mut s, true, mut cmds)?
+        }
+        .Theirs => { s.draft = .None; load(mut s)?; edit(mut s)? }
+        .Cancel => leave_draft(mut s, mut cmds)
+        .Filter { text } => s.filter = text.clone()
+        .Older => { s.deep += PAGE * 2; s.commits = some_commits(s.place, s.deep)? }
+        .Fold { path } => if s.folded.contains(path) { let _ = s.folded.remove(path) } else { let _ = s.folded.insert(path.clone()) }
+        .MergeText { text } => s.merge_text = text.clone()
+        .Merge => merge(mut s, mut cmds)?
+        .Query { text } => s.query = text.clone()
+        .Closed { on } => s.closed = on
+        .SaveIssue => save_issue(mut s, mut cmds)?
+        .EditIssue => { fill_sheet(mut s); s.sheet.editing = !s.sheet.editing || s.place.page == .NewIssue }
+        .SaveSide => save_side(mut s, mut cmds)?
+        .Say => {
+            let body = s.sheet.comment.value().trim().clone()
+            if body == "" { return }
+            let _ = foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: s.project(), issue_sid: s.place.item.clone(), body })?
+            s.sheet.comment = hero.TextAreaState.new("")
+            s.comments = foundry_server.issues.IssuesApi.comment_list(foundry_server.issues.ItemRef { project: s.project(), sid: s.place.item.clone() })?
+        }
+        .Unsay { sid } => {
+            let _ = foundry_server.issues.IssuesApi.comment_delete(foundry_server.issues.ItemRef { project: s.project(), sid: sid.clone() })?
+            s.comments = foundry_server.issues.IssuesApi.comment_list(foundry_server.issues.ItemRef { project: s.project(), sid: s.place.item.clone() })?
+        }
+        .Status { to } => {
+            // What is written and not yet sent goes along, as on GitHub: closing with a comment.
+            if to != "progress" && s.sheet.comment.value().trim() != "" { work(mut s, .Say, mut cmds)? }
+            change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), status: .Some(match to { "closed" => .Closed, "progress" => .InProgress, _ => .Open }) })?
+        }
+        .Move { sid, column } => put_card(mut s, sid, column)?
+        .Drag { sid, event } => drag(mut s, sid, event, mut cmds)?
+        .NewBoard => { let _ = foundry_server.issues.IssuesApi.board_set(foundry_server.issues.BoardSpec { project: s.project(), title: "Board", state: .Open })?; load(mut s)? }
+        .CloseMilestone { sid } => {
+            for m in s.milestones {
+                if m.sid == sid { let _ = foundry_server.issues.IssuesApi.milestone_set(foundry_server.issues.MilestoneSpec { project: s.project(), sid: .Some(sid.clone()), title: m.title.clone(), description: m.description.clone(), due_date: m.due_date, state: if m.state == .Open { .Closed } else { .Open } })? }
+            }
+            load(mut s)?
+        }
+        .Toggle { label } => {
+            if s.place.page == .Issue {
+                let labels = if s.issue() is .Some(x) { x.labels.clone() } else { [] }
+                toggle(mut labels, label)
+                change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), labels: .Some(labels) })?
+            } else { toggle(mut s.sheet.labels, label) }
+        }
+        .Restore { names } => {
+            let done = foundry_server.repo.RepoApi.repo_trash_restore(foundry_server.repo.RestoreInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), trash_names: names.clone(), on_clash: .Some(.KeepBoth) })?
+            load(mut s)?
+            tell(mut s, if done.restored.len() == 1 { "${done.restored[0].path} is back" } else { "${done.restored.len()} files are back" }, "", mut cmds)
+        }
+        .Describe { text } => s.describe = text.clone()
+        .SaveSettings => {
+            let _ = foundry_server.repo.RepoApi.repo_set_settings(foundry_server.repo.SetSettingsInput { repo_name: s.place.repo.clone(), description: s.describe.trim().clone(), default_branch: s.picked(.Default) })?
+            load(mut s)?
+            tell(mut s, "Settings saved", "", mut cmds)
+        }
+        .Public => { let on = if s.users is .Some(u) { u.public_read ?? false } else { false }; let _ = foundry_server.repo.RepoApi.repo_access_set(foundry_server.repo.SetAccessInput { repo_name: s.place.repo.clone(), public_read: .Some(!on) })?; load(mut s)? }
+        .Listed => { let on = if s.users is .Some(u) { u.listable ?? false } else { false }; let _ = foundry_server.repo.RepoApi.repo_access_set(foundry_server.repo.SetAccessInput { repo_name: s.place.repo.clone(), listable: .Some(!on) })?; load(mut s)? }
+        .Rebuild => { let _ = foundry_server.repo.RepoApi.repo_rebuild_metadata(s.place.repo)?; load(mut s)?; tell(mut s, "The indexes are made again", "", mut cmds) }
+        .Export => {
+            let x = foundry_server.repo.RepoApi.repo_export(s.place.repo)?
+            let data = std.enc.base64_decode_vec(std.bytes.of_str(x.file), .Standard) catch { _ => fail strange("the file that came is damaged") }
+            let path = save_down(s.downloads, "${s.place.repo}.foundry.zst", move data) catch { e => fail strange("${e.path} cannot be written") }
+            tell(mut s, "The repository is in one file", path, mut cmds)
+        }
+        .DropTarget { name } => { let rest = [x.clone() for x in s.targets if x.name != name]; let _ = foundry_server.repo.RepoApi.repo_set_replication_targets(foundry_server.repo.SetReplicationTargetsInput { repo_name: s.place.repo.clone(), targets: rest })?; load(mut s)? }
+        .DropPeer { name } => { let rest = [x.clone() for x in s.peers if x.fingerprint != name]; let _ = foundry_server.repo.RepoApi.repo_set_sync_peers(foundry_server.repo.SetSyncPeersInput { repo_name: s.place.repo.clone(), peers: rest })?; load(mut s)? }
+        .Editor { person, on } => { let _ = foundry_server.repo.RepoApi.repo_share_set_edit(foundry_server.repo.ShareEditInput { repo_name: s.place.repo.clone(), person: person.clone(), can_edit: on })?; load(mut s)? }
+        .EndShare { person } => { let _ = foundry_server.repo.RepoApi.repo_share_revoke(foundry_server.repo.ShareRevokeInput { repo_name: s.place.repo.clone(), person: person.clone() })?; load(mut s)? }
+        other => write(mut s, other)
+    }
+}
+
+/// What is only typed, and asks nothing.
+pub fn is_local(msg: Msg) -> bool {
+    match msg { .Title { .. } | .Body { .. } | .Comment { .. } | .People { .. } | .Due { .. } | .A { .. } | .B { .. } | .C { .. } | .Notes { .. } | .FileName { .. } | .Text { .. } | .Why { .. } | .Preview => true, _ => false }
+}
+
+/// The messages of what one types.
+pub fn write(mut s: State, msg: Msg) {
+    match msg {
+        .Title { text } => { s.sheet.title = text.clone(); s.sheet.error = "" }
+        .Body { change } => { let _ = s.sheet.body.apply(change) }
+        .Comment { change } => { let _ = s.sheet.comment.apply(change) }
+        .People { text } => s.sheet.people = text.clone()
+        .Due { text } => { s.sheet.due = text.clone(); s.sheet.error = "" }
+        .A { text } => if s.dialog.take() is .Some(d) { d.a = text.clone(); d.error = ""; s.dialog = .Some(move d) }
+        .B { text } => if s.dialog.take() is .Some(d) { d.b = text.clone(); d.error = ""; s.dialog = .Some(move d) }
+        .C { text } => if s.dialog.take() is .Some(d) { d.c = text.clone(); d.error = ""; s.dialog = .Some(move d) }
+        .Notes { change } => if s.dialog.take() is .Some(d) { let _ = d.notes.apply(change); d.error = ""; s.dialog = .Some(move d) }
+        other => if s.draft.take() is .Some(d) {
+            match other {
+                .FileName { text } => { d.name = text.clone(); d.error = "" }
+                .Text { change } => { d.text.apply(change); d.error = "" }
+                .Why { text } => d.why = text.clone()
+                .Preview => d.preview = if d.preview is .Some(_) { .None } else { .Some(paper_of(d.text.value())) }
+                _ => ()
+            }
+            s.draft = .Some(move d)
+        }
+    }
+}
+
+pub fn strange(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 6, code: -32602, text: text.clone() } }
+
+/// A line in the corner that goes away by itself.
+pub fn notify(mut s: State, title: str, detail: str, color: hero.core.Color, mut cmds: ui.Cmds<Msg>) {
+    s.notice += 1
+    let key = "notice${s.notice}"
+    if s.notices.len() > 2 { s.notices = [s.notices[1].clone(), s.notices[2].clone()] }
+    s.notices.push(hero.Toast { key: key.clone(), title: title.clone(), detail: detail.clone(), color })
+    cmds.after(std.time.millis(5000), .Dismiss { key })
+}
+
+pub fn tell(mut s: State, title: str, detail: str, mut cmds: ui.Cmds<Msg>) { notify(mut s, title, detail, .Success, mut cmds) }
+
+priv fn toggle(mut list: Vec<str>, name: str) { if list.contains(name) { list.retain { it => it != name } } else { list.push(name.clone()) } }
+
+// ---- places
+
+/// To another page. What was half written there asks first.
+priv fn travel(mut s: State, move to: Place, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    if s.draft is .Some(d) && d.text.value() != d.was { notify(mut s, "There is unsaved work", "Commit or cancel your changes first.", .Warning, mut cmds); return }
+    if to != s.place { s.back.push(copy_of(s.place)); s.forward = [] }
+    if s.back.len() > 100 { s.back = [copy_of(p) for p in s.back[1..s.back.len()]] }
+    s.place = move to
+    fresh(mut s)
+    load(mut s)?
+}
+
+/// What belongs to one page and not to the next.
+priv fn fresh(mut s: State) {
+    s.draft = .None
+    s.row = ""
+    s.raw = false
+    s.lines = LINES
+    s.filter = ""
+    s.deep = PAGE
+    s.folded = Set.new()
+    s.held = .None
+    s.sheet = Sheet { body: hero.TextAreaState.new(""), comment: hero.TextAreaState.new("") }
+}
+
+/// Reads what the page shows. A page that is not there says so, and the window goes on.
+pub fn load(mut s: State) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    s.gone = ""
+    try { read(mut s)? } catch {
+        rpcbin.Fault { code: -32002, text, .. } => s.gone = plain_words(text)
+        rpcbin.Fault { code: -32001, text, .. } => s.gone = plain_words(text)
+        e => fail e
+    }
+}
+
+priv fn read(mut s: State) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    if s.place.repo == "" {
+        s.repo = .None
+        s.repos = all_repos()?
+        if s.storage is .None || s.place.page == .Server { s.storage = .Some(foundry_server.server.ServerApi.server_get_storage_stats()?); s.ping = .Some(foundry_server.server.ServerApi.server_ping()?) }
+        if s.place.page == .Server { s.remotes = foundry_server.server.ServerApi.server_list_remotes()? }
+        return
+    }
+    if s.repos.len() == 0 { s.repos = all_repos()? }
+    let home = if s.place.branch != "" { "" } else { let b = foundry_server.repo.RepoApi.repo_get_settings(s.place.repo)?.default_branch; if b == "" { TRUNK.clone() } else { b } }
+    if home != "" { s.place.branch = home }
+    let r = read_repo(s.place.repo, s.place.branch)?
+    let branches = [hero.Item { key: "b:$b", label: b.clone(), detail: if b == r.settings.default_branch { "default" } else { "" }, icon: .Some(.GitBranch) } for b in r.branches]
+    for x in r.tags { branches.push(hero.Item { key: "t:$x", label: x.clone(), detail: "tag", icon: .Some(.Tag) }) }
+    s.picks[at(.Branch)] = choose(move branches, "b:${s.place.branch}")
+    let project = s.picked(.Project)
+    let known = r.projects.any() { it => it.id == project }
+    s.picks[at(.Project)] = choose([choice(p.id, p.name) for p in r.projects], if known { project.clone() } else if r.projects.len() > 0 { r.projects[0].id.clone() } else { "" })
+    s.repo = .Some(move r)
+    match s.place.page {
+        .Code => read_code(mut s)?
+        .Commits => s.commits = some_commits(s.place, s.deep)?
+        .Commit => {
+            s.diff = .Some(foundry_server.repo.RepoApi.repo_get_commit_diff(foundry_server.repo.GetCommitDiffInput { repo_name: s.place.repo.clone(), hash: s.place.commit.clone(), include_hunks: .Some(true) })?)
+            s.proof = match (try foundry_server.repo.RepoApi.repo_verify_commit(foundry_server.repo.CommitRefInput { repo_name: s.place.repo.clone(), commit: s.place.commit.clone() })) { .Ok(p) => .Some(move p), .Err(_) => .None }
+        }
+        .Branches => if s.repo is .Some(x) { let (b, t) = (all_branches(x)?, all_tags(x)?); s.branches = move b; s.tags = move t }
+        .Merge => {
+            let (into, r#from) = if s.repo is .Some(x) { sides_of(s, x) } else { ("", "") }
+            let names = if s.repo is .Some(x) { x.branches.clone() } else { [] }
+            s.picks[at(.Into)] = choose([choice(b, b) for b in names], into)
+            s.picks[at(.From)] = choose([choice(b, b) for b in names], r#from)
+            compare(mut s)?
+        }
+        .Trash => s.trash = foundry_server.repo.RepoApi.repo_trash_list(s.place.repo)?.items
+        .Settings => read_settings(mut s)?
+        _ => read_issues(mut s)?
+    }
+}
+
+/// Which branches are compared: the one that is asked for into the default one.
+priv fn sides_of(s: State, r: Repo) -> (str, str) {
+    let base = if r.settings.default_branch == "" { TRUNK } else { r.settings.default_branch }
+    let (into, r#from) = (s.picked(.Into), s.picked(.From))
+    let into = if s.place.item == "" && r.branches.contains(into) { into } else { base.clone() }
+    if s.place.item != "" { return (into, s.place.item.clone()) }
+    if r#from != into && r.branches.contains(r#from) { return (into, r#from) }
+    for b in r.branches { if b != into { return (into, b.clone()) } }
+    (into, "")
+}
+
+priv fn read_code(mut s: State) needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault } {
+    s.rev += 1
+    s.paper = []
+    s.paper_name = ""
+    s.file = .None
+    s.files = []
+    if !is_folder(s.place)? {
+        let x = read_file(s.place, s.place.path)?
+        let o = Opened { path: s.place.path.clone(), text: .None, size: x.size }
+        if x.encoding != .Binary && x.content is .Some(text) {
+            o.code = colored(text, if ending(o.path) == "toml" || ending(o.path) == "otoml" { "toml" } else { ending(o.path) })
+            if is_paper(o.path) { o.paper = paper_of(text) }
+            o.text = .Some(text.clone())
+        }
+        s.file = .Some(move o)
+        return
+    }
+    s.files = folder(s.place)?
+    for f in s.files {
+        if f.is_dir || f.name.lower() != "readme.md" { continue }
+        if read_file(s.place, f.path)?.content is .Some(text) { s.paper = paper_of(text); s.paper_name = f.name.clone() }
+        break
+    }
+}
+
+priv fn read_issues(mut s: State) needs { foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let project = s.project()
+    s.issues = []
+    s.labels = []
+    s.milestones = []
+    s.boards = []
+    if project != "" {
+        let p = foundry_server.issues.ProjectRef { project: project.clone() }
+        s.issues = foundry_server.issues.IssuesApi.issue_list(foundry_server.issues.IssueFilter { project: project.clone() })?
+        s.labels = foundry_server.issues.IssuesApi.label_list(p)?
+        s.milestones = foundry_server.issues.IssuesApi.milestone_list(p)?
+        s.boards = foundry_server.issues.IssuesApi.board_list(p)?
+    }
+    let (label, milestone) = (s.picked(.Label), s.picked(.Milestone))
+    s.picks[at(.Label)] = choose(with_all("All labels", [choice(l.name, l.name) for l in s.labels]), if (s.labels.any() { it => it.name == label }) { label } else { "" })
+    s.picks[at(.Milestone)] = choose(with_all("All milestones", [choice(m.sid, m.title) for m in s.milestones]), if (s.milestones.any() { it => it.sid == milestone }) { milestone } else { "" })
+    if s.place.page == .Issue {
+        if s.issue() is .None { fail rpcbin.Fault { status: 5, code: -32002, text: "not found: this issue" } }
+        s.comments = foundry_server.issues.IssuesApi.comment_list(foundry_server.issues.ItemRef { project, sid: s.place.item.clone() })?
+        fill_sheet(mut s)
+    }
+    if s.place.page == .NewIssue { side_picks(mut s, ["", "", "", ""]) }
+}
+
+priv fn with_all(label: str, move items: Vec<hero.Item>) -> Vec<hero.Item> {
+    let out = [choice(NOBODY, label)]
+    for x in items { out.push(hero.Item { key: x.key.clone(), label: x.label.clone() }) }
+    out
+}
+
+/// The fields of the issue that is open. What is being written stays.
+priv fn fill_sheet(mut s: State) {
+    let .Some(x) = s.issue() else { return }
+    if !s.sheet.editing { s.sheet.title = x.title.clone(); s.sheet.body = hero.TextAreaState.new(x.body.clone()) }
+    s.sheet.people = std.text.join(x.assignees, ", ")
+    s.sheet.due = if x.due_date is .Some(d) { day_text(d.secs) } else { "" }
+    side_picks(mut s, [x.milestone_sid.clone(), kind_word(x.issue_type), priority_word(x.priority), when_word(x.scheduling)])
+}
+
+/// Milestone, type, priority, and when it is planned.
+priv fn side_picks(mut s: State, words: [str; 4]) {
+    s.picks[at(.SetMilestone)] = choose(with_all("No milestone", [choice(m.sid, m.title) for m in s.milestones if m.state == .Open || m.sid == words[0]]), words[0])
+    // The service can set these, and not take them away again: so `none` is only there as long as it is so.
+    let kinds: Vec<hero.Item> = [choice("bug", "Bug"), choice("feature", "Feature"), choice("task", "Task"), choice("story", "Story"), choice("epic", "Epic"), choice("question", "Question"), choice("docs", "Docs"), choice("requirement", "Requirement"), choice("changerequest", "Change request")]
+    s.picks[at(.SetKind)] = choose(if words[1] == "" { with_all("No type", move kinds) } else { move kinds }, words[1])
+    let ranks: Vec<hero.Item> = [choice("critical", "Critical"), choice("major", "Major"), choice("minor", "Minor"), choice("low", "Low")]
+    s.picks[at(.SetPriority)] = choose(if words[2] == "" { with_all("No priority", move ranks) } else { move ranks }, words[2])
+    let whens: Vec<hero.Item> = [choice("now", "Now"), choice("next", "Next"), choice("later", "Later")]
+    s.picks[at(.SetWhen)] = choose(if words[3] == "" { with_all("Not planned", move whens) } else { move whens }, words[3])
+}
+
+priv fn read_settings(mut s: State) needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault } {
+    let name = s.place.repo.clone()
+    if s.repo is .Some(r) {
+        s.describe = r.settings.description.clone()
+        let base = if r.settings.default_branch == "" { TRUNK } else { r.settings.default_branch }
+        let items = [choice(b, b) for b in r.branches]
+        s.picks[at(.Default)] = choose(move items, base)
+    }
+    match s.place.item {
+        "access" => { s.users = .Some(foundry_server.repo.RepoApi.repo_get_users(name)?); s.shares = foundry_server.repo.RepoApi.repo_share_list(name)? }
+        "signing" => {
+            let p = foundry_server.repo.RepoApi.repo_get_signing_policy(name)?
+            s.picks[at(.Signing)] = choose([choice("off", "Off"), choice("advisory", "Advisory: sign when possible"), choice("required", "Required: refuse what is not signed")], match p.mode { .Off => "off", .Advisory => "advisory", .Required => "required" })
+            s.signing = .Some(move p)
+            s.signed = .Some(foundry_server.repo.RepoApi.repo_get_signing_health(name)?)
+        }
+        "sync" => { s.targets = foundry_server.repo.RepoApi.repo_get_replication_targets(name)?.targets; s.peers = foundry_server.repo.RepoApi.repo_get_sync_peers(name)?.peers }
+        _ => ()
+    }
+}
+
+/// What one picked in a list.
+priv fn picked(mut s: State, slot: Slot, key: str, was: str, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    match slot {
+        .New => match key {
+            "repo" => travel(mut s, Place { page: .NewRepo }, mut cmds)?
+            "import" => open_dialog(mut s, .Import, "", mut cmds)
+            "register" => open_dialog(mut s, .Register, "", mut cmds)
+            _ => if s.place.repo == "" { notify(mut s, "Open a repository first", "An issue belongs to a repository.", .Warning, mut cmds) } else { let p = s.on(.NewIssue); travel(mut s, move p, mut cmds)? }
+        }
+        .Add => match key {
+            "file" => { s.draft = .Some(Draft { text: CodeState.new("") }); s.row = "" }
+            "folder" => open_dialog(mut s, .Folder, "", mut cmds)
+            _ => open_dialog(mut s, .Upload, "", mut cmds)
+        }
+        .Branch => {
+            let name = key[2..key.len()].clone()
+            let to = Place { page: s.place.page, repo: s.place.repo.clone(), branch: name.clone(), path: if s.place.page == .Code { s.place.path.clone() } else { "" } }
+            if key.starts_with("t:") {
+                to.branch = s.place.branch.clone()
+                to.page = .Code
+                to.commit = foundry_server.repo.RepoApi.repo_get_tag(foundry_server.repo.RepoTagRefInput { repo_name: s.place.repo.clone(), name })?.commit
+            }
+            travel(mut s, move to, mut cmds)?
+            // The other branch may not have this file.
+            if s.gone != "" && s.place.path != "" { s.place.path = ""; load(mut s)? }
+        }
+        .Project => { let to = s.on(if s.place.page == .Issue { .Issues } else { s.place.page }); travel(mut s, move to, mut cmds)? }
+        .From => { s.place.item = ""; if key != was { compare(mut s)? } }
+        .Into => { s.place.item = ""; if key != was { compare(mut s)? } }
+        .Policy => compare(mut s)?
+        .SetMilestone => if s.place.page == .Issue && key != was { change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), milestone_sid: .Some(key.clone()) })? }
+        .SetKind => if s.place.page == .Issue && key != was { change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), issue_type: kind_of(key) })? }
+        .SetPriority => if s.place.page == .Issue && key != was { change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), priority: priority_of(key) })? }
+        .SetWhen => if s.place.page == .Issue && key != was { change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), scheduling: when_of(key) })? }
+        .Signing => {
+            let keys = if s.signing is .Some(p) { p.root_keys.clone() } else { [] }
+            let _ = foundry_server.repo.RepoApi.repo_set_signing_policy(foundry_server.repo.SetSigningPolicyInput { repo_name: s.place.repo.clone(), mode: match key { "advisory" => .Advisory, "required" => .Required, _ => .Off }, root_keys: keys })?
+            load(mut s)?
+        }
+        _ => ()
+    }
+}
+
+// ---- search
+
+priv fn palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let items: Vec<hero.Item> = []
+    if s.repo is .Some(r) {
+        for (key, label, icon) in [("Code", "Go to code", hero.theme.IconName.Code), ("Issues", "Go to issues", .CircleDot), ("Commits", "Go to commits", .History), ("Branches", "Go to branches and tags", .GitBranch), ("Merge", "Compare and merge", .GitMerge), ("Board", "Go to the board", .Columns2), ("Settings", "Go to settings", .Settings)] {
+            items.push(hero.Item { key: "page:$key", label: label.clone(), icon: .Some(icon) })
+        }
+        for f in r.all { if !is_inner_path(f.path) && items.len() < 1500 { items.push(hero.Item { key: "file:${f.path}", label: f.path.clone(), detail: "file in ${r.info.name}", icon: .Some(file_icon(f.path, false)) }) } }
+    }
+    for r in s.repos { items.push(hero.Item { key: "repo:${r.r.name}", label: r.r.name.clone(), detail: "repository", icon: .Some(.Book) }) }
+    items.push(hero.Item { key: "new:", label: "New repository", icon: .Some(.Plus) })
+    items.push(hero.Item { key: "shade:", label: if s.theme.is_dark() { "Light theme" } else { "Dark theme" }, icon: .Some(if s.theme.is_dark() { .Sun } else { .Moon }) })
+    s.palette = hero.PickerState.new(move items)
+    s.palette.overlay.show(ui.Id.none(), hero.command_query_id(ui.key("root").child("palette")), mut cmds)
+}
+
+priv fn command(mut s: State, key: str, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let .Ok(k) = try key.find(":") else { return }
+    let word = key[k + 1..key.len()].clone()
+    let to = match key[0..k] {
+        "repo" => Place { page: .Code, repo: word }
+        "file" => Place { path: word, ..s.on(.Code) }
+        "page" => s.on(match word { "Code" => .Code, "Issues" => .Issues, "Commits" => .Commits, "Branches" => .Branches, "Merge" => .Merge, "Board" => .Board, _ => .Settings })
+        "new" => Place { page: .NewRepo }
+        _ => { s.theme = github(!s.theme.is_dark()); return }
+    }
+    travel(mut s, move to, mut cmds)?
+}
+
+/// A link in a page: another file of the repository, or something for the browser.
+priv fn open_link(mut s: State, url: str, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Process } fails { rpcbin.Fault } {
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+        show_in_browser(url) catch { _ => fail strange("$url cannot be opened") }
+        return
+    }
+    if url.starts_with("#") || url == "" { return }
+    let bare = url.split("#")[0].clone()
+    let base = if s.file is .Some(f) { folder_of(f.path) } else { s.place.path }
+    let path = std.path.normalize(if bare.starts_with("/") { bare[1..bare.len()].clone() } else { joined(base, bare) })
+    let to = s.file_at(if path == "." { "" } else { path })
+    travel(mut s, move to, mut cmds)?
+}
+
+// ---- repositories and files
+
+priv fn create(mut s: State, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let name = s.name.trim().clone()
+    if name == "" { return }
+    let r = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name, description: s.about.trim().clone() })?
+    if s.readme {
+        let text = if s.about.trim() == "" { "# ${r.name}\n" } else { "# ${r.name}\n\n${s.about.trim()}\n" }
+        let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: r.name.clone(), path: "README.md", content: text, encoding: .Utf8 })?
+    }
+    s.name = ""
+    s.about = ""
+    s.repos = []
+    travel(mut s, Place { page: .Code, repo: r.name.clone() }, mut cmds)?
+    // Back is to where one came from, not to the form.
+    if s.back.len() > 0 && s.back[s.back.len() - 1].page == .NewRepo { s.back.truncate(s.back.len() - 1) }
+}
+
+priv fn edit(mut s: State) needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault } {
+    let .Some(o) = s.file else { return }
+    let .Some(text) = o.text else { return }
+    let hash = hash_now(s.place, o.path)?
+    s.draft = .Some(Draft { path: o.path.clone(), name: name_of(o.path), text: CodeState.new(text.clone()), was: text.clone(), hash })
+}
+
+priv fn leave_draft(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let changed = if s.draft is .Some(d) { d.text.value() != d.was } else { false }
+    if changed { open_dialog(mut s, .Discard, "", mut cmds) } else { s.draft = .None }
+}
+
+/// Writes the file that is open. Nobody's work is lost by it: a file that became another one since, and a new name that is taken, are refused.
+priv fn commit(mut s: State, sure: bool, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let .Some(d) = s.draft else { return }
+    let fresh_one = d.path == ""
+    let name = d.name.trim()
+    let path = if fresh_one { joined(s.place.path, name) } else { d.path.clone() }
+    let (text, why, hash) = (d.text.value(), d.why.trim().clone(), d.hash.clone())
+    if fresh_one && name == "" { draft_error(mut s, "Give the file a name.", false); return }
+    if text == "" && !sure && d.was != "" { open_dialog(mut s, .EmptyFile, "", mut cmds); return }
+    let now = hash_now(s.place, path)?
+    if fresh_one && now != "" { draft_error(mut s, "$path already exists.", false); return }
+    if now != hash { draft_error(mut s, "Somebody else changed this file since you opened it.", true); return }
+    try {
+        if why == "" {
+            let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), path: path.clone(), content: text, encoding: .Utf8, expected_hash: .Some(hash), allow_empty: .Some(true) })?
+        } else {
+            let files: Map<str, str> = Map.new()
+            files.insert(path.clone(), text)
+            let _ = foundry_server.repo.RepoApi.repo_create_commit(foundry_server.repo.CommitInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), message: why, files: move files })?
+        }
+    } catch {
+        rpcbin.Fault { text, .. } if text.contains("write_conflict") => { draft_error(mut s, "Somebody else changed this file since you opened it.", true); return }
+        // These two are for the window: a session that ended, a service that is away.
+        rpcbin.Fault { code, text, .. } if code != -32053 && code != -32058 => { draft_error(mut s, plain_words(text), false); return }
+        _ => ?
+    }
+    s.draft = .None
+    let to = s.file_at(path)
+    travel(mut s, move to, mut cmds)?
+    tell(mut s, if fresh_one { "${name_of(path)} is created" } else { "${name_of(path)} is saved" }, "", mut cmds)
+}
+
+priv fn draft_error(mut s: State, text: str, conflict: bool) { if s.draft.take() is .Some(d) { d.error = text.clone(); d.conflict = conflict; s.draft = .Some(move d) } }
+
+priv fn download(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, std.sys.Fs } fails { rpcbin.Fault } {
+    let x = foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: s.place.repo.clone(), revision: .Some(if s.place.commit != "" { s.place.commit.clone() } else { s.place.branch.clone() }), path: path.clone() })?
+    let data = std.enc.base64_decode_vec(std.bytes.of_str(x.content), .Standard) catch { _ => fail strange("the file that came is damaged") }
+    let kept = save_down(s.downloads, name_of(path), move data) catch { e => fail strange("${e.path} cannot be written") }
+    s.row = ""
+    tell(mut s, "Downloaded", kept, mut cmds)
+}
+
+/// A free name beside this one: `notes-copy.md`.
+pub fn copy_name(path: str) -> str {
+    let e = ending(path)
+    if e == "" { "$path-copy" } else { "${path[0..path.len() - e.len() - 1]}-copy.${path[path.len() - e.len()..path.len()]}" }
+}
+
+// ---- merge
+
+/// Works out what a merge would do, without doing it.
+priv fn compare(mut s: State) needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault } {
+    s.report = .None
+    s.diff = .None
+    s.commits = []
+    let (r#from, into) = (s.picked(.From), s.picked(.Into))
+    if r#from == "" || r#from == into { return }
+    s.commits = ahead(s.place.repo, r#from, into)?
+    if s.commits.len() == 0 { return }
+    let r = foundry_server.repo.RepoApi.repo_merge_branches(foundry_server.repo.MergeBranchesInput { repo_name: s.place.repo.clone(), r#from: r#from.clone(), into: into.clone(), dry_run: true, policy: policy_of(s.picked(.Policy)) })?
+    s.diff = .Some(foundry_server.repo.RepoApi.repo_get_commit_diff(foundry_server.repo.GetCommitDiffInput { repo_name: s.place.repo.clone(), hash: s.commits[0].hash.clone(), base_hash: if r.base == "" { .None } else { .Some(r.base.clone()) }, include_hunks: .Some(true) })?)
+    s.report = .Some(move r)
+    s.merge_text = "Merge ${r#from} into $into"
+}
+
+pub fn policy_of(word: str) -> foundry_server.repo.MergePolicy { match word { "ours" => .Ours, "theirs" => .Theirs, "markers" => .Markers, _ => .Fail } }
+
+priv fn merge(mut s: State, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let (r#from, into) = (s.picked(.From), s.picked(.Into))
+    let r = foundry_server.repo.RepoApi.repo_merge_branches(foundry_server.repo.MergeBranchesInput { repo_name: s.place.repo.clone(), r#from: r#from.clone(), into: into.clone(), policy: policy_of(s.picked(.Policy)), message: s.merge_text.trim().clone() })?
+    if r.commit == "" { load(mut s)?; notify(mut s, "Nothing was merged", if r.has_conflicts { "There are conflicts. Choose what to do with them." } else { "" }, .Warning, mut cmds); return }
+    travel(mut s, Place { page: .Commit, repo: s.place.repo.clone(), branch: into.clone(), commit: r.commit.clone() }, mut cmds)?
+    tell(mut s, "${r#from} is merged into $into", "", mut cmds)
+}
+
+// ---- issues
+
+priv fn change(mut s: State, c: foundry_server.issues.IssueChange) needs { foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let x = foundry_server.issues.IssuesApi.issue_update(c)?
+    for i in 0..s.issues.len() { if s.issues[i].sid == x.sid { s.issues[i] = x.clone(); break } }
+    if s.repo.take() is .Some(r) {
+        // The count at the tab.
+        r.open_issues = s.issues.count() { it => it.status != .Closed }
+        s.repo = .Some(move r)
+    }
+    if s.place.page == .Issue { fill_sheet(mut s) }
+}
+
+/// The project that the issues of this repository are in. The first issue makes it.
+priv fn project_of(mut s: State) -> str needs { foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    if s.project() != "" { return s.project() }
+    let p = foundry_server.issues.IssuesApi.project_create(foundry_server.issues.ProjectNew { name: s.place.repo.clone(), foundry: s.place.repo.clone() })?
+    p.id
+}
+
+/// `2026-12-28` in seconds. Empty is no day, and what is no day is refused.
+pub fn day_of(text: str) -> Option<rpcbin.Time> fails { std.Malformed } {
+    if text.trim() == "" { return .None }
+    .Some(rpcbin.Time { secs: std.time.parse_rfc3339("${text.trim()}T00:00:00Z")?.ns / 1_000_000_000 })
+}
+
+pub fn people_of(text: str) -> Vec<str> { [p.trim().clone() for p in text.split(",") if p.trim() != ""] }
+
+priv fn save_issue(mut s: State, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let title = s.sheet.title.trim().clone()
+    if title == "" { s.sheet.error = "An issue needs a title."; return }
+    if s.place.page == .Issue {
+        s.sheet.editing = false
+        change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), title: .Some(title), body: .Some(s.sheet.body.value().to_owned()) })?
+        return
+    }
+    let due = day_of(s.sheet.due) catch { std.Malformed { .. } => { s.sheet.error = "Write the day as 2027-01-31."; return } }
+    let project = project_of(mut s)?
+    let milestone = s.picked(.SetMilestone)
+    let x = foundry_server.issues.IssuesApi.issue_create(foundry_server.issues.IssueNew {
+        project, title, body: s.sheet.body.value().to_owned(), labels: s.sheet.labels.clone(), assignees: people_of(s.sheet.people), due_date: due
+        milestone_sid: if milestone == "" { .None } else { .Some(milestone) }, issue_type: kind_of(s.picked(.SetKind)), priority: priority_of(s.picked(.SetPriority)), scheduling: when_of(s.picked(.SetWhen))
+    })?
+    let to = s.item_at(.Issue, x.sid)
+    travel(mut s, move to, mut cmds)?
+    if s.back.len() > 0 && s.back[s.back.len() - 1].page == .NewIssue { s.back.truncate(s.back.len() - 1) }
+}
+
+priv fn save_side(mut s: State, mut cmds: ui.Cmds<Msg>) needs { foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    let due = day_of(s.sheet.due) catch { std.Malformed { .. } => { s.sheet.error = "Write the day as 2027-01-31."; return } }
+    change(mut s, foundry_server.issues.IssueChange { sid: s.place.item.clone(), project: s.project(), assignees: .Some(people_of(s.sheet.people)), due_date: due })?
+    tell(mut s, "Saved", "", mut cmds)
+}
+
+/// In which column an issue is. One that was never put on the board is at the start, or at the end when it is closed.
+pub fn column_of(b: foundry_server.issues.Board, x: foundry_server.issues.Issue) -> u64 {
+    if x.board_sid == b.sid { for i in 0..b.columns.len() { if b.columns[i] == x.board_column { return i } } }
+    if x.status == .Closed && b.columns.len() > 0 { b.columns.len() - 1 } else if x.status == .InProgress && b.columns.len() > 2 { 1 } else { 0 }
+}
+
+priv fn put_card(mut s: State, sid: str, column: str) needs { foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    if s.boards.len() == 0 { return }
+    change(mut s, foundry_server.issues.IssueChange { sid: sid.clone(), project: s.project(), board_sid: .Some(s.boards[0].sid.clone()), board_column: .Some(column.clone()) })?
+}
+
+pub const LANE_GAP: f32 = 12.0
+
+priv fn drag(mut s: State, sid: str, event: ui.DragEvent, mut cmds: ui.Cmds<Msg>) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi } fails { rpcbin.Fault } {
+    if event.kind == .Cancel || s.boards.len() == 0 { s.held = .None; return }
+    let b = s.boards[0].clone()
+    let lane: Option<u64> = .None
+    for x in s.issues { if x.sid == sid { lane = .Some(column_of(b, x)) } }
+    let .Some(was) = lane else { return }
+    // The width of a column is that of a card with its edge.
+    let step = event.rect.w + 16.0 + LANE_GAP
+    let far = (event.x - event.start_x + (event.start_x - event.rect.x) - event.rect.w / 2.0) / step
+    let to = std.num.max(0, std.num.min(b.columns.len().to_i64() - 1, was.to_i64() + (if far < 0.0 { 0 - (0.5 - far).to_i64() } else { (far + 0.5).to_i64() }))).to_u64()
+    if event.kind == .End {
+        // It was pressed and not moved: what can be dragged gets no click of its own.
+        if s.held is .None { let p = s.item_at(.Issue, sid); travel(mut s, move p, mut cmds)?; return }
+        s.held = .None
+        if to != was { put_card(mut s, sid, b.columns[to])? }
+        return
+    }
+    // A press that trembles is still a press.
+    if s.held is .None && std.f32.abs(event.x - event.start_x) + std.f32.abs(event.y - event.start_y) < 6.0 { return }
+    s.held = .Some(Held { sid: sid.clone(), x: event.rect.x + event.x - event.start_x, y: event.rect.y + event.y - event.start_y, w: event.rect.w, lane: to })
+}

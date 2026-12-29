@@ -111,7 +111,10 @@ priv fn connected(path: str, writable: bool) -> Repo needs { std.sys.Fs } fails 
         match (try open_file(path, writable)) {
             .Ok(db) => return Repo { db: move db, file: path.clone(), writable },
             .Err(bsqlite.Error.InvalidHeader | bsqlite.Error.Truncated) => fail .NotARepository(path.clone()),
-            .Err(e) => if !waited(mut p, e) { fail .Db(e) },
+            .Err(e) => {
+                if !(std.sys.Fs.exists(path) ?? true) { fail .NotFound("repository $path") }
+                if !waited(mut p, e) { fail .Db(e) }
+            },
         }
     }
 }

@@ -54,7 +54,8 @@ small() {
     done
 }
 
-blobs() { (cd "$1/blobs" && find . -type f | sort | xargs sha256sum); }
+sum=$(command -v sha256sum || echo "shasum -a 256")   # macOS before 15 has only the second
+blobs() { (cd "$1/blobs" && find . -type f | sort | xargs $sum); }
 
 stores() { # COMMAND: what `large` or `huge` makes
     for maker in rust blood; do

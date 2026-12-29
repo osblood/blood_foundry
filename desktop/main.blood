@@ -1,0 +1,56 @@
+/// `foundry_app`: the window on the foundry of this Hero.
+namespace foundry_app
+
+priv const WAYS: u64 = 2
+
+priv fn peer(mut s: State) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    if s.session.len() == 0 {
+        let service = s.service.clone()
+        s.session = provide { rpcbin.Sessions.Remote(s.router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service })?.rpc_session.bytes }
+    }
+    rpcbin.Peer { service: s.service.clone(), path: s.socket.clone(), session: s.session.clone() }
+}
+
+priv fn ask(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Net, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
+    let p = peer(mut s)?
+    provide { foundry_server.repo.RepoApi.Remote(p), foundry_server.server.ServerApi.Remote(p), foundry_server.issues.IssuesApi.Remote(p) } { work(mut s, msg, mut cmds)? }
+}
+
+/// One message. A session that ended is opened again, once; a service that is away is shown as such.
+priv fn step(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    s.now = foundry_server.now_ms() / 1000
+    // What is only typed asks nothing of the service, so it cannot wait for it either.
+    if is_local(msg) { write(mut s, msg); return }
+    for i in 0..WAYS {
+        try { ask(mut s, msg, mut cmds)?; s.offline = ""; return } catch {
+            rpcbin.Fault { status: 3, code: -32053, .. } if i + 1 < WAYS => s.session = [],
+            rpcbin.Fault { code: -32058, text, .. } => { s.session = []; s.offline = text.clone(); return },
+            rpcbin.Fault { text, .. } => { s.held = .None; notify(mut s, "That did not work", plain_words(text), .Danger, mut cmds); return },
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        if command_line.standard(command_line.About { name: "foundry_app", version: "0.1.0", line: "The repositories of this Hero: code, history, branches, merges and issues", serves: false, window: true }, std.os.args()) is .Some(code) { return code }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let prefs = std.sys.Env.var("FOUNDRY_PREFS") ?? "$home/hero/var/foundry_app/theme"
+        // Without a kept choice it is dark, as when it starts the first time.
+        let kept = "dark"
+        try { std.sys.Fs.make_dir_all(folder_of(prefs))?; if std.sys.Fs.exists(prefs)? { kept = std.sys.Fs.read_text(prefs)? } } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$prefs: $kind"),
+            std.Malformed { .. } => std.sys.Stdio.eprintln("$prefs is not text"),
+        }
+        let s = State.new(std.sys.Env.var("FOUNDRY_SERVICE") ?? "blood_foundry", kept != "light")
+        s.prefs = prefs
+        s.downloads = std.sys.Env.var("FOUNDRY_DOWNLOADS") ?? "$home/Downloads"
+        s.socket = rpcbin.socket_of(s.service)
+        s.router = rpcbin.router()
+        // A repository named after the program is the one that opens.
+        let words = std.os.args()
+        if words.len() > 0 && !words[0].starts_with("-") { s.place = Place { page: .Code, repo: words[0].clone() } }
+        let first: ui.Cmds<Msg> = ui.Cmds.new()
+        step(mut s, .Reload, mut first)
+        ui_debug.run("Foundry", 1320.0, 880.0, move s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds => step(mut s, msg, mut cmds); move cmds })
+    }
+}

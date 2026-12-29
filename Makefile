@@ -16,7 +16,7 @@ LINES   ?= 100
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help gen gen-check pack build install check lint test test-integration test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack build install check lint test test-integration test-desktop app install-app test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
@@ -46,8 +46,18 @@ build: libs ## The server and the command line client, in target/
 	$(BLOOD) build foundry_client.main -o target/foundry_client
 
 install: build ## Build and put both in ~/hero/bin
-	install -D target/foundry_server $(BIN)/$(NAME)
-	install -D target/foundry_client $(BIN)/$(NAME)_client
+	@# A new file, then a rename: macOS stops a program whose file is written over while it runs.
+	@mkdir -p $(BIN)
+	cp target/foundry_server $(BIN)/$(NAME).new && mv -f $(BIN)/$(NAME).new $(BIN)/$(NAME)
+	cp target/foundry_client $(BIN)/$(NAME)_client.new && mv -f $(BIN)/$(NAME)_client.new $(BIN)/$(NAME)_client
+
+app: libs ## The window, in target/foundry_app
+	@mkdir -p target
+	$(BLOOD) build foundry_app.main -o target/foundry_app
+
+install-app: app ## Build the window and put it in ~/hero/bin, as blood_foundry_app
+	@mkdir -p $(BIN)
+	cp target/foundry_app $(BIN)/$(NAME)_app.new && mv -f $(BIN)/$(NAME)_app.new $(BIN)/$(NAME)_app
 
 ##@ Check and test
 check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
@@ -61,6 +71,9 @@ test: libs ## Unit tests: they need no running service
 
 test-integration: libs ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
+
+test-desktop: app ## The window, used as a person does, on the foundry that runs here (make run)
+	python3 integration_tests/desktop/window.py target/foundry_app
 
 test-compat: libs ## Blood and Rust on the same files (builds Rust the first time)
 	integration_tests/compatibility/run.sh

@@ -50,8 +50,19 @@ priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
     let path = foundry_server.own_file(name)?
     if foundry_server.there(path)? || foundry_server.note_of(name)? is .Some(_) { fail .Exists("repository $name") }
     let folder = "${foundry_server.House.root()}/$name"
-    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
-    foundry.Repo.close(foundry.Repo.create(path, .None)?)
+    // It is made under a name that no list shows: another call must not open one that is half there.
+    // What already lies in a folder of this name stays there.
+    let own = foundry_server.there(folder)?
+    let work = if own { folder.clone() } else { foundry_server.unseen("new")? }
+    try { std.sys.Fs.make_dir_all(work)? } catch { e => fail foundry_server.io_error(work, e) }
+    foundry.Repo.close(foundry.Repo.create("$work/db.foundry", .None)?)
+    if !own {
+        try { std.sys.Fs.rename(work, folder)? } catch { e => {
+            std.sys.Fs.remove_tree(work) ?? ()
+            if foundry_server.there(path)? { fail .Exists("repository $name") }
+            fail foundry_server.io_error(folder, e)
+        } }
+    }
     let r = foundry_server.writing_only(name)?
     defer foundry_server.done(move r)
     let first = foundry.Change { author: foundry_server.author(), message: "Create repository settings", put: [foundry.File.text(foundry_server.repo.SETTINGS, foundry_server.repo.settings_text(req.description, foundry.TRUNK))] }
@@ -72,15 +83,19 @@ fn make_if_missing(text: str) -> str
 
 /// Takes the folder away. Its large files stay in the store, which other repositories use too.
 /// A repository that lies elsewhere is only forgotten.
-priv fn delete(name: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+priv fn delete(name: str) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let own = foundry_server.own_file(name)?
     let noted = foundry_server.note_of(name)?
     if !foundry_server.there(own)? && noted is .None { fail .NotFound("repository $name") }
     foundry_server.set_note(name, .None)?
     if noted is .Some(n) && n.path != own { return true }
     let folder = "${foundry_server.House.root()}/$name"
+    // First out of sight, in one step. A call that looks at it at this moment would else make its
+    // `-shm` again in a folder that is half gone, and wait for a lock that nobody holds.
+    let gone = foundry_server.unseen("gone")?
+    try { std.sys.Fs.rename(folder, gone)? } catch { e => fail foundry_server.io_error(folder, e) }
     foundry_server.let_go(own)
-    try { std.sys.Fs.remove_tree(folder)? } catch { e => fail foundry_server.io_error(folder, e) }
+    try { std.sys.Fs.remove_tree(gone)? } catch { e => fail foundry_server.io_error(gone, e) }
     true
 }
 

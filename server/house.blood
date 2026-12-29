@@ -121,6 +121,11 @@ pub fn own_file(name: str) -> str needs { House } fails { foundry.Error } {
     "${House.root()}/$name/db.foundry"
 }
 
+/// A new folder name beside the repositories that no list shows. It is not made.
+pub fn unseen(what: str) -> str needs { House, std.sys.Random } fails { foundry.Error } {
+    "${House.root()}/.$what-${try { std.Uuid.v4()?.text() } catch { e => fail .Io { path: "random", why: "$e" } }}"
+}
+
 /// The file of a repository that this server shows.
 pub fn file_of(name: str) -> str needs { House, std.sys.Fs } fails { foundry.Error } {
     if note_of(name)? is .Some(n) {
@@ -176,7 +181,7 @@ pub fn staging_done(move s: foundry.Staging) needs { House, std.sys.Fs } { done(
 pub fn reading(name: str) -> foundry.Repo needs { House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let file = file_of(name)?
     if taken(file, false) is .Some(r) { return r }
-    let r = try { foundry.Repo.open(file)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => fail e }
+    let r = try { foundry.Repo.open(file)? } catch { foundry.Error.NotFound(_) => fail .NotFound("repository $name"), e => { if !there(file)? { fail .NotFound("repository $name") }; fail e } }
     errdefer foundry.Repo.close(move r)
     r.attach(the_store()?)?
     r

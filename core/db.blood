@@ -22,8 +22,12 @@ priv fn waited(mut p: Patience, e: bsqlite.Error) -> bool {
     true
 }
 
-/// Inside a transaction nothing is tried again: what came before may be lost.
-priv fn again_after(mut r: Repo, mut p: Patience, e: bsqlite.Error) -> bool { !r.db.is_in_transaction() && waited(mut p, e) }
+/// Inside a transaction nothing is tried again: what came before may be lost. Nor when the file was
+/// taken away: the lock of one that is gone never comes free.
+priv fn again_after(mut r: Repo, mut p: Patience, e: bsqlite.Error) -> bool needs { std.sys.Fs } {
+    if r.db.is_in_transaction() || (r.id is .Some(id) && file_id(r.file) != .Some(id)) { return false }
+    waited(mut p, e)
+}
 
 /// Runs one or more statements without values.
 priv fn script(mut r: Repo, sql: str) needs { std.sys.Fs } fails { Error } {

@@ -175,6 +175,38 @@ priv fn at_once(peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, std.sys.
     holds(won == 1, "$won of 8 replaced the same content")?
 }
 
+/// Repositories come and go while others ask for the list of all: no call waits or fails for it, and nothing stays.
+priv fn come_and_go(peer: rpcbin.Peer) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
+    let r#from = std.sys.Clock.now()
+    let failed: str = scope {
+        let all = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for i in 0..6u64 { all.push_linear(fork { if i < 3 { comer(peer, i) } else { looker(peer) } }) }
+        let out: str = ""
+        for t in move all { out.push(std.tasks.Task.join_ok(move t)) }
+        out
+    }
+    holds(failed.len() == 0, "repositories that come and go: $failed")?
+    let ms = (std.sys.Clock.now() - r#from) / 1_000_000
+    holds(ms < 20_000, "repositories that come and go took $ms ms")?
+}
+
+priv fn comer(peer: rpcbin.Peer, i: u64) -> str needs { std.sys.Net } {
+    provide { foundry_server.server.ServerApi.Remote(peer) } {
+        for _ in 0..40u64 {
+            match (try foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "test_come_$i" })) { .Ok(_) => (), .Err(f) => return "make $i: ${f.text}; " }
+            match (try foundry_server.server.ServerApi.server_delete_repository("test_come_$i")) { .Ok(_) => (), .Err(f) => return "delete $i: ${f.text}; " }
+        }
+    }
+    ""
+}
+
+priv fn looker(peer: rpcbin.Peer) -> str needs { std.sys.Net } {
+    provide { foundry_server.issues.IssuesApi.Remote(peer) } {
+        for _ in 0..60u64 { match (try foundry_server.issues.IssuesApi.project_list()) { .Ok(_) => (), .Err(f) => return "list: ${f.text}; " } }
+    }
+    ""
+}
+
 /// Empty when all went well.
 priv fn writer(peer: rpcbin.Peer, i: u64) -> str needs { std.sys.Net } {
     provide { foundry_server.repo.RepoApi.Remote(peer) } {
@@ -537,6 +569,7 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     branches()?
     say("ok: branches and merges")
     at_once(peer)?
+    come_and_go(peer)?
     say("ok: many at once")
     signatures()?
     say("ok: signatures")

@@ -1,0 +1,170 @@
+/// The window: the bar on top, the tabs of a repository, the page, and what lies over them.
+namespace foundry_app
+
+pub const WIDE: f32 = 1216.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        if s.offline != "" { offline(s, mut v) } else {
+            let w = v.width()
+            v.col("layout", ui.Box { h: .Fill }) { mut v =>
+                top(s, w, mut v)
+                if s.repo is .Some(r) && s.place.repo != "" { repo_tabs(s, r, w, mut v) }
+                v.scroll(scroll_key(s.place), ui.Box { h: .Fill, pad: sides(if w < 900.0 { 14.0 } else { 24.0 }, 24.0) }) { mut v => v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                    v.col("page", ui.Box { w: .Fixed(std.f32.min(WIDE, w - (if w < 900.0 { 44.0 } else { 64.0 }))), gap: 16.0 }) { mut v => page(s, mut v) }
+                } }
+            }
+            if s.held is .Some(h) { carried(s, h, mut v) }
+            if s.dialog is .Some(d) { dialog(s, d, mut v) }
+            if s.palette.overlay.open { hero.command_palette(mut v, "palette", s.palette, t, hero.Picker { width: 620.0, rows: 9 }) { move event => .Command { event: move event } } }
+        }
+        hero.toast_region(mut v, "notices", s.notices.view_of(), t) { key => .Dismiss { key: key.clone() } }
+        if s.dialog is .None && !s.palette.overlay.open { keys(s, mut v) }
+    }
+}
+
+/// Another page starts at its top, and one that is read again stays where it was.
+priv fn scroll_key(p: Place) -> str { "at-${page_name(p.page)}-${p.repo}-${p.path}-${p.commit}-${p.item}" }
+
+pub fn page_name(p: Page) -> str {
+    match p {
+        .Repos => "repos", .Server => "server", .NewRepo => "new", .Code => "code", .Commits => "commits", .Commit => "commit", .Branches => "branches", .Merge => "merge", .Issues => "issues", .Issue => "issue", .NewIssue => "newissue"
+        .Labels => "labels", .Milestones => "milestones", .Board => "board", .Trash => "trash", .Settings => "settings"
+    }
+}
+
+priv fn keys(s: State, mut v: ui.View<Msg>) {
+    for i in 0..2 {
+        let mods = ui.Mods { cmd: i == 0, ctrl: i == 1 }
+        v.key(.Char(107), mods, .Palette)
+        v.key(.Char(114), mods, .Reload)
+        v.key(.Char(91), mods, .Back)
+        v.key(.Char(93), mods, .Forward)
+        if s.draft is .Some(_) { v.key(.Char(115), mods, .Commit) }
+        else if s.place.page == .NewIssue || s.sheet.editing { v.key(.Enter, mods, .SaveIssue) }
+        else if s.place.page == .Issue { v.key(.Enter, mods, .Say) }
+    }
+}
+
+priv fn page(s: State, mut v: ui.View<Msg>) {
+    if s.gone != "" {
+        blank(mut v, "gone", .TriangleAlert, "This is not here", s.gone, s.theme) { mut v => grey(mut v, "home", "All repositories", .Some(.Book), s.theme, .Go { place: Place {} }) }
+        return
+    }
+    match s.place.page {
+        .Repos => repos(s, mut v)
+        .Server => server(s, mut v)
+        .NewRepo => new_repo(s, mut v)
+        _ => if s.repo is .Some(r) {
+            match s.place.page {
+                .Code => code(s, r, mut v)
+                .Commits => commits(s, r, mut v)
+                .Commit => if s.diff is .Some(d) { one_commit(s, d, mut v) }
+                .Branches => branches(s, r, mut v)
+                .Merge => merging(s, r, mut v)
+                .Issues => issues(s, r, mut v)
+                .Issue => if s.issue() is .Some(x) { issue(s, x, mut v) }
+                .NewIssue => new_issue(s, mut v)
+                .Labels => labels(s, mut v)
+                .Milestones => milestones(s, mut v)
+                .Board => board(s, mut v)
+                .Trash => trash(s, mut v)
+                _ => settings(s, r, mut v)
+            }
+        }
+    }
+}
+
+priv fn offline(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("offline", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(480.0) }) { mut v => blank(mut v, "empty", .WifiOff, "The foundry does not answer", s.offline, t) { mut v => green(mut v, "again", "Try again", .Some(.RefreshCw), false, t, .Reload) } }
+    }
+}
+
+priv fn top(s: State, w: f32, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("top", ui.Box { h: .Fixed(58.0), gap: 8.0, align: .Center, pad: sides(16.0, 0.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)) }) }) { mut v =>
+        icon_button(mut v, "logo", "All repositories", .Package, t, .Go { place: Place {} })
+        go(mut v, "home", "Foundry", 14.0, if s.place.repo == "" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, t.foreground, .Go { place: Place {} })
+        if s.place.repo != "" {
+            hero.text(mut v, "slash", "/", t, hero.Text { size: 14.0, muted: true })
+            go(mut v, "repo", s.place.repo, 14.0, ui.FACE_SEMIBOLD, t.foreground, .Go { place: Place { page: .Code, repo: s.place.repo.clone() } })
+        }
+        if w > 760.0 {
+            icon_button(mut v, "back", "Back", .ArrowLeft, t, .Back)
+            icon_button(mut v, "forward", "Forward", .ArrowRight, t, .Forward)
+        }
+        gap(mut v)
+        if w > 900.0 { hero.button(mut v, "find", "Search or jump to…   ⌘K", t, hero.Button { variant: .Outline, size: .Sm, radius: .Md, icon: .Some(.Search) }, .Palette) }
+        else { icon_button(mut v, "find", "Search or jump to", .Search, t, .Palette) }
+        menu(s, .New, "New", if w > 640.0 { 96.0 } else { 80.0 }, mut v)
+        icon_button(mut v, "reload", "Read again", .RefreshCw, t, .Reload)
+        icon_button(mut v, "server", "Server", .Server, t, .Go { place: Place { page: .Server } })
+        icon_button(mut v, "shade", if t.is_dark() { "Light theme" } else { "Dark theme" }, if t.is_dark() { .Sun } else { .Moon }, t, .Shade)
+    }
+    if s.place.repo == "" { line_under(mut v, "top-line", t) }
+}
+
+priv fn repo_tabs(s: State, r: Repo, w: f32, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let words = w > 840.0
+    v.row("tabs", ui.Box { h: .Fixed(46.0), gap: 4.0, align: .Center, pad: sides(12.0, 0.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)) }) }) { mut v =>
+        let p = s.place.page
+        tab(s, mut v, .Code, "Code", .Code, "", p == .Code, words)
+        tab(s, mut v, .Issues, "Issues", .CircleDot, if r.open_issues > 0 { "${r.open_issues}" } else { "" }, p == .Issues || p == .Issue || p == .NewIssue || p == .Labels || p == .Milestones, words)
+        tab(s, mut v, .Merge, "Merge", .GitMerge, "", p == .Merge, words)
+        tab(s, mut v, .Board, "Board", .Columns2, "", p == .Board, words)
+        tab(s, mut v, .Commits, "Commits", .History, "", p == .Commits || p == .Commit, words)
+        tab(s, mut v, .Branches, "Branches", .GitBranch, "", p == .Branches, words)
+        tab(s, mut v, .Trash, "Trash", .Trash2, if r.trashed > 0 { "${r.trashed}" } else { "" }, p == .Trash, words)
+        tab(s, mut v, .Settings, "Settings", .Settings, "", p == .Settings, words)
+    }
+    line_under(mut v, "tabs-line", t)
+}
+
+priv fn tab(s: State, mut v: ui.View<Msg>, to: Page, label: str, name: hero.theme.IconName, n: str, on: bool, words: bool) {
+    let t = s.theme
+    v.col("tab-$label", ui.Box { w: .Hug, h: .Fixed(46.0) }) { mut v =>
+        v.spacer("above", .Hug, .Fixed(6.0))
+        // Without room for its word the tab is a button that says it to who cannot see the picture.
+        if !words { v.row("in", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center }) { mut v => icon_button(mut v, "icon", label, name, t, .Go { place: s.on(to) }); if n != "" { counter(mut v, "n", n, t) } } } else {
+            v.row("in", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 7.0, align: .Center, pad: sides(10.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), radius: 6.0 }) }) { mut v =>
+                hero.hero_icon(mut v, "icon", name, 16.0, if on { t.foreground } else { t.muted }, "")
+                hero.text(mut v, "label", label, t, hero.Text { size: 14.0, face: if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } })
+                if n != "" { counter(mut v, "n", n, t) }
+            }
+            v.on_click(.Go { place: s.on(to) })
+            v.describe_click_label(label)
+        }
+        v.spacer("below", .Hug, .Fixed(6.0))
+        v.rect("mark", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(if on { hero.ink(hue(t, .Tab)) } else { ui.Color.clear() }), radius: 1.0 }) })
+    }
+}
+
+/// A button that opens a list of things to do.
+pub fn menu(s: State, slot: Slot, label: str, width: f32, mut v: ui.View<Msg>) {
+    hero.select(mut v, "menu-$label", label, s.picks[at(slot)], s.theme, hero.Picker { width, menu_width: 210.0, row_height: 34.0 }) { move event => .Pick { slot, event: move event } }
+}
+
+/// A list of which one is picked.
+pub fn pick(s: State, slot: Slot, label: str, width: f32, mut v: ui.View<Msg>) {
+    hero.select(mut v, "pick-$label", label, s.picks[at(slot)], s.theme, hero.Picker { width, menu_width: std.f32.max(width, 220.0), rows: 8, row_height: 34.0 }) { move event => .Pick { slot, event: move event } }
+}
+
+/// Two columns, the second one of a fixed width; under each other when there is no room.
+pub fn beside(mut v: ui.View<Msg>, side: f32, main: (mut ui.View<Msg>) -> (), other: (mut ui.View<Msg>) -> ()) {
+    let room = hero.available_width(mut v)
+    if room < side + 460.0 { v.col("both", ui.Box { gap: 20.0 }) { mut v => v.col("main", ui.Box { gap: 16.0 }, main); v.col("side", ui.Box { gap: 14.0 }, other) } }
+    else { v.row("both", ui.Box { gap: 24.0 }) { mut v => v.col("main", ui.Box { w: .Fixed(room - side - 24.0), gap: 16.0 }, main); v.col("side", ui.Box { w: .Fixed(side), gap: 14.0 }, other) } }
+}
+
+/// The name of a page and what one can do there.
+pub fn title(mut v: ui.View<Msg>, text: str, t: hero.theme.Theme, actions: (mut ui.View<Msg>) -> ()) {
+    v.row("title", ui.Box { gap: 8.0, align: .Center, min_h: 36.0 }) { mut v =>
+        hero.text(mut v, "text", text, t, hero.Text { size: 22.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+        v.describe_heading()
+        actions(mut v)
+    }
+}

@@ -37,8 +37,7 @@ fn import(req: ImportInput) -> ImportResult
     if there { fail .BadBundle("Repository '$name' already exists; give another name, or merge") }
 
     // It is made under a name that no list shows, and gets its own when its history is whole.
-    let root = foundry_server.House.root()
-    let work = "$root/.import-${try { std.Uuid.v4()?.text() } catch { e => fail .Io { path: "random", why: "$e" } }}"
+    let work = foundry_server.unseen("import")?
     try { std.sys.Fs.make_dir_all(work)? } catch { e => fail foundry_server.io_error(work, e) }
     let info = b.info()
     let place = work.clone()

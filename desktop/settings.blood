@@ -1,0 +1,232 @@
+/// The settings of a repository, and all dialogs.
+namespace foundry_app
+
+pub fn settings(s: State, r: Repo, mut v: ui.View<Msg>) {
+    let room = hero.available_width(mut v)
+    v.row("both", ui.Box { gap: 28.0 }) { mut v =>
+        v.col("nav", ui.Box { w: .Fixed(if room < 760.0 { 130.0 } else { 220.0 }), gap: 2.0 }) { mut v =>
+            part_of(s, "", "General", .Settings, mut v)
+            part_of(s, "access", "Collaborators", .Users, mut v)
+            part_of(s, "signing", "Signatures", .Key, mut v)
+            part_of(s, "sync", "Sync", .RefreshCw, mut v)
+        }
+        v.col("part", ui.Box { w: .Fixed(room - 28.0 - (if room < 760.0 { 130.0 } else { 220.0 })), gap: 16.0 }) { mut v =>
+            match s.place.item { "access" => access(s, mut v), "signing" => signing(s, mut v), "sync" => sync(s, mut v), _ => general(s, r, mut v) }
+        }
+    }
+}
+
+priv fn part_of(s: State, item: str, label: str, name: hero.theme.IconName, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let on = s.place.item == item
+    v.row("nav-$label", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center, pad: sides(10.0, 0.0), style: v.style(ui.Style { bg: .Some(if on { hero.ink(t.default) } else { ui.Color.clear() }), hover_bg: .Some(hero.ink(t.default)), radius: 6.0 }) }) { mut v => icon(mut v, "icon", name, t.muted); hero.text(mut v, "text", label, t, hero.Text { size: 14.0, face: if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }) }
+    v.on_click(.Go { place: s.item_at(.Settings, item) })
+    v.describe_click_label(label)
+}
+
+priv fn general(s: State, r: Repo, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "General", t) { _ => () }
+    line_under(mut v, "line", t)
+    hero.field(mut v, "about", "Description", false, t) { mut v => hero.input(mut v, "text", "In one sentence", s.describe, t, hero.Input { size: .Sm }) { move text => .Describe { text: move text } } }
+    hero.field(mut v, "default", "Default branch", false, t) { mut v => pick(s, .Default, "Default branch", 240.0, mut v) }
+    v.row("save", ui.Box {}) { mut v => green(mut v, "yes", "Save changes", .None, !r.info.read_write, t, .SaveSettings) }
+    framed(mut v, "care", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "Upkeep", t) }
+        deed(mut v, "export", "Export to one file", "The whole repository with its history, in your downloads. Another foundry can import it.", t) { mut v => grey(mut v, "do", "Export", .Some(.Download), t, .Export) }
+        line_under(mut v, "line", t)
+        deed(mut v, "rebuild", "Make the indexes again", "When a list looks wrong. No file changes.", t) { mut v => grey(mut v, "do", "Rebuild", .Some(.RefreshCw), t, .Rebuild) }
+    }
+    hero.text(mut v, "danger-title", "Danger zone", t, hero.Text { size: 20.0, face: ui.FACE_REGULAR })
+    v.col("danger", ui.Box { style: v.style(ui.Style { border: .Some(hero.ink(t.danger)), border_w: 1.0, radius: 6.0 }) }) { mut v =>
+        deed(mut v, "unregister", "Take out of the list", "The file stays on disk and can be registered again.", t) { mut v => red(mut v, "do", "Unregister", t, .Open { ask: .Unregister, key: s.place.repo.clone() }) }
+        line_under(mut v, "line", t)
+        deed(mut v, "delete", "Delete this repository", "All files, history and issues are gone for good.", t) { mut v => red(mut v, "do", "Delete this repository", t, .Open { ask: .DropRepo, key: s.place.repo.clone() }) }
+    }
+}
+
+/// Something that can be done, with what it does.
+priv fn deed(mut v: ui.View<Msg>, key: str, name: str, about: str, t: hero.theme.Theme, action: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center, pad: all(16.0) }) { mut v =>
+        v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v => strong(mut v, "name", name, t); quiet(mut v, "about", about, t) }
+        action(mut v)
+    }
+}
+
+priv fn access(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "Collaborators", t) { mut v => green(mut v, "add", "Add a person", .None, false, t, .Open { ask: .Person, key: "" }) }
+    line_under(mut v, "line", t)
+    let .Some(u) = s.users else { return }
+    framed(mut v, "seen", t) { mut v =>
+        deed(mut v, "public", "Everybody can read", "Who can reach this foundry can read this repository.", t) { mut v => hero.switch(mut v, "on", "Everybody can read", u.public_read ?? false, t, hero.Choice { compact: true }, .Public) }
+        line_under(mut v, "line", t)
+        deed(mut v, "listed", "Show in lists", "Others see its name in the list of repositories.", t) { mut v => hero.switch(mut v, "on", "Show in lists", u.listable ?? false, t, hero.Choice { compact: true }, .Listed) }
+    }
+    framed(mut v, "people", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "People", t) }
+        let n: u64 = 0
+        for (role, list) in [("Admin", u.admins.clone()), ("Write", u.writers.clone()), ("Read", u.readers.clone())] {
+            for x in list {
+                if n > 0 { line_under(mut v, "line$n", t) }
+                n += 1
+                let key = person_key(x)
+                v.row("person-$key", ui.Box { gap: 10.0, align: .Center, pad: sides(16.0, 10.0) }) { mut v =>
+                    face(mut v, "face", if x.name == "" { key } else { x.name }, 28.0, t)
+                    v.col("who", ui.Box { w: .Fill }) { mut v => strong(mut v, "name", if x.name == "" { who(key) } else { x.name }, t); quiet(mut v, "key", short(key, 40), t) }
+                    outline(mut v, "role", role, t)
+                    icon_button(mut v, "drop", "Remove ${if x.name == "" { who(key) } else { x.name }}", .Trash2, t, .Open { ask: .DropPerson, key: key.clone() })
+                }
+            }
+        }
+        if n == 0 { v.col("none", ui.Box { pad: all(16.0) }) { mut v => quiet(mut v, "text", if u.configured { "Nobody is named here." } else { "No rights are set for this repository: the rules of this Hero hold. As soon as you add a person, only the people named here have a right." }, t) } }
+    }
+    framed(mut v, "shares", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "Shared with other Heroes", t); grey(mut v, "add", "Share", .Some(.Share2), t, .Open { ask: .Share, key: "" }) }
+        let live = [g.clone() for g in s.shares if g.revoked_at == ""]
+        if live.len() == 0 { v.col("none", ui.Box { pad: all(16.0) }) { mut v => quiet(mut v, "text", "Share it with a person on another Hero, who then has a copy that stays the same as this one.", t) } }
+        for g in live {
+            v.row("share-${g.person}", ui.Box { gap: 10.0, align: .Center, pad: sides(16.0, 10.0) }) { mut v =>
+                face(mut v, "face", g.person, 28.0, t)
+                v.col("who", ui.Box { w: .Fill }) { mut v => strong(mut v, "name", who(g.person), t); quiet(mut v, "heroes", if g.heroes.len() == 0 { "Invited, has not joined yet" } else { "Joined on ${count_of(g.heroes.len(), "Hero", "Heroes")}" }, t) }
+                hero.switch(mut v, "edit", "Can edit", g.can_edit, t, hero.Choice {}, .Editor { person: g.person.clone(), on: !g.can_edit })
+                red(mut v, "end", "Stop sharing", t, .EndShare { person: g.person.clone() })
+            }
+        }
+    }
+}
+
+priv fn signing(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "Signatures", t) { _ => () }
+    line_under(mut v, "line", t)
+    plain(mut v, "why", "A signature proves who made a commit. hero_router signs for the person who is signed in.", t)
+    hero.field(mut v, "mode", "What to do with new commits", false, t) { mut v => pick(s, .Signing, "What to do with new commits", 380.0, mut v) }
+    if s.signed is .Some(h) {
+        framed(mut v, "facts", t) { mut v =>
+            head(mut v, "head", t) { mut v => strong(mut v, "text", "How it is now", t) }
+            fact(mut v, "Signed commits", "${h.signed_commits} of ${h.total_commits}", t)
+            fact(mut v, "Not signed since start", "${h.gap_count}", t)
+            fact(mut v, "Branches that end unsigned", if h.unsigned_tips.len() == 0 { "none" } else { std.text.join(h.unsigned_tips, ", ") }, t)
+            fact(mut v, "Who signs", if h.signer_reachable { "answers" } else { "does not answer" }, t)
+        }
+    }
+}
+
+priv fn sync(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    title(mut v, "Sync", t) { _ => () }
+    line_under(mut v, "line", t)
+    framed(mut v, "targets", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "Copies that belong to this repository", t); grey(mut v, "add", "Add a target", .Some(.Plus), t, .Open { ask: .Target, key: "" }) }
+        if s.targets.len() == 0 { v.col("none", ui.Box { pad: all(16.0) }) { mut v => quiet(mut v, "text", "None. A target is written in the repository itself, so every copy knows of it.", t) } }
+        for x in s.targets { other_side(mut v, x.name, x.foundry_fingerprint, x.mode, t, .DropTarget { name: x.name.clone() }) }
+    }
+    framed(mut v, "peers", t) { mut v =>
+        head(mut v, "head", t) { mut v => strong(mut v, "text", "Peers of this Hero only", t); grey(mut v, "add", "Add a peer", .Some(.Plus), t, .Open { ask: .Peer, key: "" }) }
+        if s.peers.len() == 0 { v.col("none", ui.Box { pad: all(16.0) }) { mut v => quiet(mut v, "text", "None. A peer is only known here, and is not sent to other copies.", t) } }
+        for x in s.peers { other_side(mut v, if x.name == "" { who(x.fingerprint) } else { x.name }, x.fingerprint, x.mode ?? .Both, t, .DropPeer { name: x.fingerprint.clone() }) }
+    }
+    quiet(mut v, "note", "Here you say with whom to sync. This foundry does not send or receive by itself yet.", t)
+}
+
+priv fn other_side(mut v: ui.View<Msg>, name: str, key: str, mode: foundry_server.repo.SyncMode, t: hero.theme.Theme, move drop: Msg) {
+    v.row("side-$name", ui.Box { gap: 10.0, align: .Center, pad: sides(16.0, 10.0) }) { mut v =>
+        icon(mut v, "icon", .Server, t.muted)
+        v.col("what", ui.Box { w: .Fill }) { mut v => strong(mut v, "name", name, t); quiet(mut v, "key", short(key, 20), t) }
+        outline(mut v, "mode", match mode { .Push => "Only send", .Pull => "Only receive", .Both => "Both ways" }, t)
+        icon_button(mut v, "drop", "Remove $name", .Trash2, t, move drop)
+    }
+}
+
+// ---- dialogs
+
+/// The field that gets the focus when a dialog opens.
+pub fn first_field(ask: Ask) -> ui.Id {
+    let form = ui.key("root").child("dialog").child("place").child("panel").child("form")
+    match ask { .Upload => form.child("notes").child("text"), _ => form.child("a").child("text").child("edit") }
+}
+
+priv fn asked(s: State, d: Dialog) -> (str, str, str, bool) {
+    let name = name_of(d.key)
+    // Title, button, what it does, and whether it takes something away.
+    match d.ask {
+        .Branch => ("New branch", "Create branch", "", false)
+        .Tag => ("New tag", "Create tag", if d.key == "" { "" } else { "At commit ${sha(d.key)}." }, false)
+        .Folder => ("New folder", "Create folder", if s.place.path == "" { "" } else { "In ${s.place.path}." }, false)
+        .Rename => ("Rename or move", "Rename", "With another folder in front, the file moves there.", false)
+        .Copy => ("Duplicate $name", "Duplicate", "", false)
+        .Upload => ("Upload files", "Upload", "Into ${if s.place.path == "" { s.place.repo } else { s.place.path }}, on ${s.place.branch}.", false)
+        .Label => (if d.key == "" { "New label" } else { "Edit label" }, "Save label", "", false)
+        .Milestone => (if d.key == "" { "New milestone" } else { "Edit milestone" }, "Save milestone", "", false)
+        .Project => ("New project", "Create project", "Issues, labels, milestones and a board of their own.", false)
+        .Person => ("Add a person", "Add person", "", false)
+        .Share => ("Share with another Hero", "Share", "", false)
+        .Remote => ("Add a foundry", "Add foundry", "", false)
+        .Register => ("Register an existing repository", "Register", "One that is on this disk and not in the list.", false)
+        .Import => ("Import a file", "Import", "A file that another foundry exported.", false)
+        .Target => ("Add a target", "Add target", "", false)
+        .Peer => ("Add a peer", "Add peer", "", false)
+        .Trash => ("Move $name to the trash?", "Move to trash", "You can bring it back from Trash.", true)
+        .DropRepo => ("Delete ${d.key}?", "Delete this repository", "All files, history and issues are gone for good. Write the name of the repository to confirm.", true)
+        .Unregister => ("Take ${d.key} out of the list?", "Unregister", "The file stays on disk.", true)
+        .EmptyTrash => ("Empty the trash?", "Empty trash", "${count_of(s.trash.len(), "file goes", "files go")} away. Older versions stay in the history.", true)
+        .DropTrashed => ("Delete this file for good?", "Delete", "Older versions stay in the history.", true)
+        .DropBranch => ("Delete branch ${d.key}?", "Delete branch", "Commits that are in no other branch are hard to find after this.", true)
+        .DropTag => ("Delete tag ${d.key}?", "Delete tag", "The commit stays.", true)
+        .DropIssue => ("Delete this issue?", "Delete issue", "Its comments go with it.", true)
+        .DropLabel => ("Delete this label?", "Delete label", "Issues that have it stay as they are.", true)
+        .DropMilestone => ("Delete this milestone?", "Delete milestone", "Its issues stay.", true)
+        .DropPerson => ("Remove this person?", "Remove", "They lose their right to this repository.", true)
+        .EmptyFile => ("Save an empty file?", "Save it empty", "All text of this file is gone from now on. Older versions stay in the history.", true)
+        .Discard => ("Throw away your changes?", "Discard changes", "What you wrote in this file is not saved.", true)
+    }
+}
+
+pub fn dialog(s: State, d: Dialog, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let (head_text, button, about, bad) = asked(s, d)
+    let fields: u64 = match d.ask { .Label => 3, .Target => 4, .Peer => 4, .Remote => 3, .Person => 3, .Milestone => 4, .Upload => 3, .Branch => 2, .Tag => if d.key == "" { 2 } else { 1 }, .Project => 2, .Share => 2, .Register => 2, .Import => 2, .Folder | .Rename | .Copy | .DropRepo => 1, _ => 0 }
+    let tall = 150.0 + fields.to_f32() * 74.0 + (if about == "" { 0.0 } else { 44.0 }) + (if d.error == "" { 0.0 } else { 62.0 })
+    hero.modal(mut v, "dialog", head_text, t, hero.Panel { width: 480.0, height: tall }, .Close) { mut v =>
+        v.col("form", ui.Box { gap: 14.0 }) { mut v =>
+            if about != "" { hero.text(mut v, "about", about, t, hero.Text { size: 14.0, muted: true, width: .Fill }) }
+            match d.ask {
+                .Branch => { field_a(d, "Branch name", "my_change", mut v, t); hero.field(mut v, "of", "From", false, t) { mut v => pick(s, .Dialog, "From", 432.0, mut v) } }
+                .Tag => { field_a(d, "Tag name", "v1.0.0", mut v, t); if d.key == "" { hero.field(mut v, "of", "At the end of", false, t) { mut v => pick(s, .Dialog, "At the end of", 432.0, mut v) } } }
+                .Folder => field_a(d, "Folder name", "docs", mut v, t)
+                .Rename => field_a(d, "Path", "", mut v, t)
+                .Copy => field_a(d, "Path of the copy", "", mut v, t)
+                .Upload => {
+                    hero.field(mut v, "notes", "Paths, one on each line", true, t) { mut v => hero.text_area(mut v, "text", "Paths, one on each line", d.notes, 110.0, t, hero.Input {}) { move change => .Notes { change: move change } } }
+                    v.row("browse", ui.Box {}) { mut v => grey(mut v, "do", "Choose files…", .Some(.Folder), t, .Browse) }
+                }
+                .Label => { field_a(d, "Label name", "bug", mut v, t); field_b(d, "Color", "d73a4a", mut v, t); field_c(d, "Description", "In one sentence", mut v, t) }
+                .Milestone => { field_a(d, "Title", "First release", mut v, t); field_b(d, "Due", "2027-01-31", mut v, t); hero.field(mut v, "notes", "Description", false, t) { mut v => hero.text_area(mut v, "text", "Description", d.notes, 90.0, t, hero.Input {}) { move change => .Notes { change: move change } } } }
+                .Project => { field_a(d, "Project name", "website", mut v, t); field_b(d, "Description", "In one sentence", mut v, t) }
+                .Person => { field_a(d, "Key", "40 or 64 signs", mut v, t); field_b(d, "Name", "How you call this person", mut v, t); hero.field(mut v, "of", "Right", false, t) { mut v => pick(s, .Dialog, "Right", 432.0, mut v) } }
+                .Share => { field_a(d, "Key of their Hero", "64 signs", mut v, t); field_b(d, "Key of the person, when that Hero is new here", "40 signs", mut v, t) }
+                .Remote => { field_a(d, "Name", "office", mut v, t); field_b(d, "Key of that Hero", "64 signs", mut v, t); field_c(d, "Description", "In one sentence", mut v, t) }
+                .Register => { field_a(d, "Path", "/path/to/db.foundry", mut v, t); field_b(d, "Name", "Empty: the name in the file", mut v, t) }
+                .Import => { field_a(d, "Path", "/path/to/project.foundry.zst", mut v, t); field_b(d, "Name", "Empty: the name in the file", mut v, t) }
+                .Target | .Peer => { field_a(d, "Name", "office", mut v, t); field_b(d, "Fingerprint of the foundry", "64 signs", mut v, t); field_c(d, "Key of that Hero", "64 signs", mut v, t); hero.field(mut v, "of", "Direction", false, t) { mut v => pick(s, .Dialog, "Direction", 432.0, mut v) } }
+                .DropRepo => field_a(d, "Name", d.key, mut v, t)
+                _ => ()
+            }
+            if d.error != "" { hero.alert(mut v, "error", t, hero.Alert { title: d.error.clone(), color: .Danger }, .None) }
+            v.row("do", ui.Box { gap: 8.0 }) { mut v =>
+                gap(mut v)
+                grey(mut v, "no", "Cancel", .None, t, .Close)
+                if bad { hero.button(mut v, "yes", button, t, hero.Button { variant: .Danger, size: .Sm, radius: .Md, disabled: d.ask == .DropRepo && d.a != d.key }, .Confirm) } else { green(mut v, "yes", button, .None, false, t, .Confirm) }
+            }
+        }
+        // A field of one line leaves Enter to the window.
+        if d.ask != .Upload && d.ask != .Milestone { v.key(.Enter, ui.Mods {}, .Confirm) }
+    }
+}
+
+priv fn field_a(d: Dialog, label: str, hint: str, mut v: ui.View<Msg>, t: hero.theme.Theme) { hero.field(mut v, "a", label, false, t) { mut v => hero.input(mut v, "text", if hint == "" { label } else { hint }, d.a, t, hero.Input { size: .Sm }) { move text => .A { text: move text } } } }
+
+priv fn field_b(d: Dialog, label: str, hint: str, mut v: ui.View<Msg>, t: hero.theme.Theme) { hero.field(mut v, "b", label, false, t) { mut v => hero.input(mut v, "text", hint, d.b, t, hero.Input { size: .Sm }) { move text => .B { text: move text } } } }
+
+priv fn field_c(d: Dialog, label: str, hint: str, mut v: ui.View<Msg>, t: hero.theme.Theme) { hero.field(mut v, "c", label, false, t) { mut v => hero.input(mut v, "text", hint, d.c, t, hero.Input { size: .Sm }) { move text => .C { text: move text } } } }
