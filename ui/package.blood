@@ -1,7 +1,7 @@
 /// Foundry as an app: a window over the service `blood_foundry`, made with BloodHeroUI.
 Package {
-    name: "foundry_app"
-    entry: "foundry_app.main"
+    name: "foundry_ui"
+    entry: "foundry_ui.main"
     ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

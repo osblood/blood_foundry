@@ -1,5 +1,5 @@
 /// Commits, what changed in one, branches and tags, and merging.
-namespace foundry_app
+namespace foundry_ui
 
 pub fn commits(s: State, r: Repo, mut v: ui.View<Msg>) {
     let t = s.theme

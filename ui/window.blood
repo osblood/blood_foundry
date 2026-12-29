@@ -1,5 +1,5 @@
 /// The window: the bar on top, the tabs of a repository, the page, and what lies over them.
-namespace foundry_app
+namespace foundry_ui
 
 pub const WIDE: f32 = 1216.0
 

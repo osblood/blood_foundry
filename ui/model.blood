@@ -1,5 +1,5 @@
 /// What the window shows and what can happen in it. Every row in here is a copy of one in the service.
-namespace foundry_app
+namespace foundry_ui
 
 @derive(Copy, Eq)
 pub enum Page { Repos, Server, NewRepo, Code, Commits, Commit, Branches, Merge, Issues, Issue, NewIssue, Labels, Milestones, Board, Trash, Settings }

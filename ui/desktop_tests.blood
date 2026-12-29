@@ -1,4 +1,4 @@
-namespace foundry_app
+namespace foundry_ui
 
 test "a line of code is cut where the page ends, and nothing of it is lost" {
     let lines = colored("let name = \"long\" // why\n\tx\n", "rust")

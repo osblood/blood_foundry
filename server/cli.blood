@@ -1,6 +1,8 @@
+/// The commands for people: `hfoundry SERVICE COMMAND`, a call to a running server. Part of `hfoundry`, the
+/// one command line program of the foundry, next to `--server` and the standard commands.
 namespace foundry_client
 
-priv const HELP: str = "foundry_client SERVICE COMMAND, where SERVICE is blood_foundry or another name it runs under
+priv const HELP: str = "hfoundry SERVICE COMMAND, where SERVICE is blood_foundry or another name it runs under
   list                          the repositories
   create REPO | delete REPO
   ls REPO [FOLDER]              files on trunk
@@ -39,8 +41,8 @@ priv fn act(args: Vec<str>) -> bool needs { foundry_server.repo.RepoApi, foundry
     true
 }
 
-pub fn run_main() -> u8 needs { std.sys.Host } {
-    let args = std.os.args()
+/// `SERVICE COMMAND ...`: runs one command against the server of SERVICE.
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Host } {
     if args.len() < 2 { std.sys.Stdio.eprintln(HELP); return 2 }
     try {
         let peer = connect(args[0])?

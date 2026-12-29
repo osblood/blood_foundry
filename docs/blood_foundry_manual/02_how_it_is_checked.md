@@ -5,13 +5,13 @@
 | `make check lint` | types, and the linter on our own code |
 | `make test` | the library, all in memory |
 | `make test-integration` | the Blood server and the Blood client, with the real hero_router |
-| `make test-desktop` | the window, used as a person does, on the foundry that runs here |
+| `make test-ui` | the window, used as a person does, on the foundry that runs here |
 | `make test-compat` | Blood and Rust on each other's files |
 | `make test-compat-big` | the same, and a file of 421 MB and 2000 commits |
 
 **The integration test** starts a server named `test_blood_foundry` with its own data, and removes both afterwards. It calls the methods as a client does, lets 8 writers commit at once, tries what a stranger may do, stops the server, kills it, and looks whether all is still there.
 
-**The window test** opens `hfoundry_app` in memory, seven times at once, and clicks and types in it: files, conflicts, the trash, branches, merges, history, issues, the board, settings, search, light and dark, a small window, and a foundry that is not there. What the window says is done is then looked up in the service itself. It needs a running service (`make run`) and `blood-ui-mcp` (`make install-mcp` in `blood_lib`). All it makes is called `test_desktop_...`, and is removed at the end.
+**The window test** opens `hfoundry_ui` in memory, seven times at once, and clicks and types in it: files, conflicts, the trash, branches, merges, history, issues, the board, settings, search, light and dark, a small window, and a foundry that is not there. What the window says is done is then looked up in the service itself. It needs a running service (`make run`) and `blood-ui-mcp` (`make install-mcp` in `blood_lib`). All it makes is called `test_ui_...`, and is removed at the end.
 
 **The compatibility test** has each library make a repository and change the one of the other. Both then print what they read, and that must be the same to the byte. Each also reads the exported file of the other, and both must join two copies in the same commit. SQLite's own check has to pass too. It needs `hero_foundry` checked out beside this repo. It compares files, not calls: a Rust client that calls this server was not tried.
 

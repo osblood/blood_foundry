@@ -1,5 +1,5 @@
 /// How it looks: the colors of GitHub, and the small pieces that every page is made of.
-namespace foundry_app
+namespace foundry_ui
 
 priv fn c(value: u32) -> Option<hero.core.RgbaColor> { .Some(hero.core.rgba32(value)) }
 

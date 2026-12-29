@@ -1,5 +1,5 @@
 /// The files of a repository: a folder, a file, and writing one.
-namespace foundry_app
+namespace foundry_ui
 
 pub fn code(s: State, r: Repo, mut v: ui.View<Msg>) {
     let t = s.theme

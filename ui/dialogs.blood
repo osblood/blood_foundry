@@ -1,5 +1,5 @@
 /// The dialogs: what is in one when it opens, and what happens when one agrees.
-namespace foundry_app
+namespace foundry_ui
 
 pub fn open_dialog(mut s: State, ask: Ask, key: str, mut cmds: ui.Cmds<Msg>) {
     let d = Dialog { ask, key: key.clone() }

@@ -2,7 +2,8 @@
 # which do not build Blood, so this one calls `blood`.
 
 NAME    := blood_foundry
-# The programs: hfoundry (the service), hfoundry_client and hfoundry_app. The service keeps the name blood_foundry.
+# The two programs: hfoundry (the server and the command line) and hfoundry_ui (the window only).
+# The server keeps the name blood_foundry.
 PROGRAM := hfoundry
 BLOOD   ?= $(or $(shell command -v blood),$(HOME)/.local/blood/blood)
 export PATH := $(dir $(BLOOD)):$(PATH)
@@ -18,7 +19,7 @@ LINES   ?= 100
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help gen gen-check pack build install check lint test test-integration test-desktop app install-app test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack build install check lint test test-integration test-ui ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
@@ -42,24 +43,22 @@ gen-check: pack ## Fail when server/gen is not what services/ says (after `make 
 	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) $(PACKED) foundry_server "" > /dev/null
 	@for f in $(PACKED)/gen/carried*; do cmp -s $$f server/gen/$${f##*/} || { echo "server/gen/$${f##*/} is old: make gen"; exit 1; }; done
 
-build: libs ## The server and the command line client, in target/
+build: libs ## The server and the command line, in target/
 	@mkdir -p target
 	$(BLOOD) build foundry_server.main -o target/foundry_server
-	$(BLOOD) build foundry_client.main -o target/foundry_client
 
-install: build install-app ## Build and put the three programs in ~/hero/bin
+install: build install-ui ## Build and put the two programs in ~/hero/bin
 	@# A new file, then a rename: macOS stops a program whose file is written over while it runs.
 	@mkdir -p $(BIN)
 	cp target/foundry_server $(BIN)/$(PROGRAM).new && mv -f $(BIN)/$(PROGRAM).new $(BIN)/$(PROGRAM)
-	cp target/foundry_client $(BIN)/$(PROGRAM)_client.new && mv -f $(BIN)/$(PROGRAM)_client.new $(BIN)/$(PROGRAM)_client
 
-app: libs ## The window, in target/foundry_app
+ui: libs ## The window, in target/foundry_ui
 	@mkdir -p target
-	$(BLOOD) build foundry_app.main -o target/foundry_app
+	$(BLOOD) build foundry_ui.main -o target/foundry_ui
 
-install-app: app ## Build the window and put it in ~/hero/bin, as hfoundry_app
+install-ui: ui ## Build the window and put it in ~/hero/bin, as hfoundry_ui
 	@mkdir -p $(BIN)
-	cp target/foundry_app $(BIN)/$(PROGRAM)_app.new && mv -f $(BIN)/$(PROGRAM)_app.new $(BIN)/$(PROGRAM)_app
+	cp target/foundry_ui $(BIN)/$(PROGRAM)_ui.new && mv -f $(BIN)/$(PROGRAM)_ui.new $(BIN)/$(PROGRAM)_ui
 
 ##@ Check and test
 check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
@@ -74,8 +73,8 @@ test: libs ## Unit tests: they need no running service
 test-integration: libs ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
 
-test-desktop: app ## The window, used as a person does, on the foundry that runs here (make run)
-	python3 integration_tests/desktop/window.py target/foundry_app
+test-ui: ui ## The window, used as a person does, on the foundry that runs here (make run)
+	python3 integration_tests/ui/window.py target/foundry_ui
 
 test-compat: libs ## Blood and Rust on the same files (builds Rust the first time)
 	integration_tests/compatibility/run.sh

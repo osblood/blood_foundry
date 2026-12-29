@@ -5,8 +5,8 @@ server that has the contract of the Rust one, and a client for it.
 
 ```bash
 make run                                # build, install and start it, under hero_proc
-hfoundry_client blood_foundry list # the repositories it serves
-make install-app && hfoundry_app    # the window
+hfoundry blood_foundry list      # the repositories it serves
+make install-ui && hfoundry_ui       # the window
 make                                    # everything else
 ```
 
@@ -15,9 +15,10 @@ make                                    # everything else
 | `core/` | the library: all that is done to a repository |
 | `server/` | `blood_foundry`, the server. `gen/` is made from `services/hero_foundry/oschemas` |
 | `client/` | the typed client, and a small command line |
-| `desktop/` | `hfoundry_app`, the window, with BloodHeroUI |
+| `server/` | `hfoundry`: the server and the command line (`--server`, `--start`, `--status`, and the commands for people) |
+| `ui/` | `hfoundry_ui`: the window only, with BloodHeroUI. It never starts the server |
 | `services/` | the contracts, copied from `hero_foundry` |
-| `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `desktop`: the window, on the service that runs |
+| `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `ui`: the window, on the service that runs |
 | `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, and `lib.rev` says with which commit it was pushed |
 
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its

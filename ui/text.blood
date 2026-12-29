@@ -1,5 +1,5 @@
 /// Text as it is shown: code in the colors of its language, and Markdown as a page.
-namespace foundry_app
+namespace foundry_ui
 
 pub struct Tok { pub text: str, pub tone: syntax.Tone }
 

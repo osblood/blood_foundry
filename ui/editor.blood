@@ -1,5 +1,5 @@
 /// The field in which one writes a file. It is the text area of BloodHeroUI with letters of one width, and it knows lines: a new one starts as far in as the one before.
-namespace foundry_app
+namespace foundry_ui
 
 pub struct CodeState { priv doc: ui.doc.Document, priv selection: ui.doc.Selection }
 

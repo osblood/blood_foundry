@@ -1,5 +1,5 @@
 /// Issues: the list, one of them, a new one, labels, milestones and the board.
-namespace foundry_app
+namespace foundry_ui
 
 priv fn issue_bar(s: State, r: Repo, mut v: ui.View<Msg>) {
     let t = s.theme

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The window, used as a person does, on the foundry that runs here. `window.py [PROGRAM] [GROUP]`
 
-What the window says is done is looked up in the foundry itself. All it makes is called `test_desktop...` and is gone at the end.
+What the window says is done is looked up in the foundry itself. All it makes is called `test_ui...` and is gone at the end.
 The groups run at the same time, each in a window and a repository of its own.
 """
 import os, re, shutil, subprocess, sys, time
@@ -12,9 +12,9 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(ROOT), "blood_lib", "testing"
 import foundry as f
 from blood_ui import Ui, pixels
 
-PROGRAM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else f"{ROOT}/target/foundry_app"
+PROGRAM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else f"{ROOT}/target/foundry_ui"
 GROUP = sys.argv[2] if len(sys.argv) > 2 else ""
-R = f"test_desktop_{GROUP}"
+R = f"test_ui_{GROUP}"
 COPY = f"{R}_copy"
 WINDOW = f"test_foundry_{GROUP}"
 OUT = f"{ROOT}/target/{R}"

@@ -1,11 +1,13 @@
 # The Window
 
-**`hfoundry_app` is a native window on the foundry of this Hero. It looks and works like GitHub, and is made with BloodHeroUI.**
+**`hfoundry_ui` is a native window on the foundry of this Hero. It looks and works like GitHub, and is made with BloodHeroUI.**
 
 ```bash
-make install-app
-hfoundry_app              # all repositories
-hfoundry_app my_project   # one of them
+make install-ui
+hfoundry_ui              # all repositories
+hfoundry_ui my_project   # one of them
+
+The window only shows and works; it never starts the server. When the foundry does not answer it says so, and `hfoundry blood_foundry --start` starts it.
 ```
 
 | Page | What you do there |

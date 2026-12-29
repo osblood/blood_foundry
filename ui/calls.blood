@@ -1,5 +1,5 @@
 /// What is asked of the service. Nothing here knows of the window.
-namespace foundry_app
+namespace foundry_ui
 
 /// How many repositories of the list are asked for their description: each is a call or two.
 priv const LOOKED_AT: u64 = 60

@@ -1,5 +1,5 @@
 /// The settings of a repository, and all dialogs.
-namespace foundry_app
+namespace foundry_ui
 
 pub fn settings(s: State, r: Repo, mut v: ui.View<Msg>) {
     let room = hero.available_width(mut v)
