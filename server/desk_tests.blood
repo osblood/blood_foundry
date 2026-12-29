@@ -1,0 +1,186 @@
+namespace foundry_server.websync
+
+priv const HERO: str = "aa"
+priv const DAY: Timing = Timing {}
+
+priv fn frame(n: u64, word: Word, data: Vec<u8>) -> Frame { Frame { session: Vec.filled<u8>(16, 7u8), seq: n, word, data: data.clone() } }
+priv fn to(id: str, row: bool) -> To { To { id: id.clone(), session: Vec.filled<u8>(16, 7u8), hero: HERO, topic: "t", row } }
+priv fn about(way: Way, w: Web) -> About { About { repo: "r", branch: "trunk", scope: "docs", way, web: w.clone() } }
+priv fn bytes(n: u64, x: u8) -> Vec<u8> { Vec.filled<u8>(n, x) }
+priv fn planned(id: u64, path: str, data: Vec<u8>) -> PushFile { PushFile { file_id: id, rel_path: path.clone(), size: data.len(), blake3: blake3_hex(data) } }
+
+test "a frame is what it was, and nothing else is taken for one" {
+    provide { zstd.Zstd } {
+        for n in [0u64, 63, 200_000] {
+            let data = bytes(n, 2)
+            let f = Frame { part: 1, parts: 3, ..frame(42, .Piece, data) }
+            let (all, wire) = f.bytes(3)
+            let (back, body) = Frame.parse(all)?
+            assert back == f && body == wire && all.len() == FRAME_HEAD + wire && (data.len() < 64 || wire < data.len() / 10)
+            for at in [0u64, 7, 34, 43, 47, 51] { let bad = all.clone(); bad[at] = bad[at] ^ 0x40; assert (try Frame.parse(bad)) is .Err(_) }
+            assert (try Frame.parse(all[0..all.len() - 1])) is .Err(_)
+        }
+        let a = aside_of(bytes(16, 1), .Abort, [])
+        assert Frame.parse(a.bytes(3).0)?.0 == a && a.seq == NO_NUMBER
+    }
+}
+
+test "what is long goes in more frames" {
+    let data = bytes(2 * MOST_DATA + 5, 9)
+    assert frames_for(0) == 1 && frames_for(MOST_DATA) == 1 && frames_for(data.len()) == 3
+    let last = frame_of(bytes(16, 1), 10, .List, data, 2)
+    assert last.seq == 12 && last.part == 2 && last.parts == 3 && last.data.len() == 5
+}
+
+test "only the blocks that differ are sent" {
+    let old = bytes(5 * DELTA, 1)
+    let new = old.clone()
+    new[2 * DELTA + 1] = 2
+    new[3 * DELTA] = 2
+    new.push(3)
+    assert pieces_of(new, block_hashes(old)) == [(2 * DELTA, 4 * DELTA), (5 * DELTA, 5 * DELTA + 1)] && pieces_of(new, block_hashes(new)) == []
+    let all = pieces_of(bytes(MOST_PIECE + 1, 1), [])
+    assert all == [(0, MOST_PIECE), (MOST_PIECE, MOST_PIECE + 1)] && pieces_of([], []) == []
+}
+
+test "messages are read in order, each once, and what misses is asked for" {
+    let r = Incoming.new(4, 0, 0)
+    assert r.take(frame(1, .Piece, []), 0, DAY).len() == 0 && r.take(frame(1, .Piece, []), 0, DAY).len() == 0
+    // So far ahead nobody sends.
+    assert r.take(frame(4, .Piece, []), 0, DAY).len() == 0 && r.take(frame(3, .Piece, []), 1, DAY).len() == 0
+    assert r.due(1, DAY, false)? == .Some(Missed { ack_up_to: 0 }) && r.due(2, DAY, false)? is .None
+    assert r.due(3000, DAY, false)? == .Some(Missed { ack_up_to: 0, missing_ranges: [[0, 0], [2, 2]] })
+    assert [f.seq for f in r.take(frame(0, .Piece, []), 3001, DAY)] == [0, 1] && [f.seq for f in r.take(frame(2, .Piece, []), 3002, DAY)] == [2, 3]
+    assert r.due(3300, DAY, false)? == .Some(Missed { ack_up_to: 4 }) && r.due(9000, DAY, false)? is .None && r.due(9000, DAY, true)? is .Some(_)
+}
+
+test "one that misses for too long ends it" {
+    let r = Incoming.new(4, 0, 0)
+    let _ = r.take(frame(1, .Piece, []), 0, DAY)
+    let now: i64 = 0
+    let asked: u64 = 0
+    for _ in 0..200 { now += 1000; match (try r.due(now, DAY, false)) { .Ok(.Some(m)) => { if m.missing_ranges.len() > 0 { asked += 1 } }, .Ok(.None) => {}, .Err(_) => break } }
+    // After 3, 6, 12, 24 and 30 seconds, and 30 more for the last one.
+    assert asked == 5 && now == 105_000
+}
+
+test "what was sent is kept until it is there" {
+    let o = Outgoing { window: .Some(2) }
+    o.keep(0, [1], 0)
+    assert o.has_room()
+    o.keep(1, [2], 0)
+    assert !o.has_room() && o.due(4999, DAY)? is .None && o.due(5000, DAY)? == .Some([1])
+    assert o.told(Missed { ack_up_to: 1, missing_ranges: [[1, 5]] }, 5001) == [[2]] && o.has_room() && o.kept(0) is .None && o.kept(1) == .Some([2])
+    let now: i64 = 5001
+    let ends = false
+    for _ in 0..200 { now += 1000; if (try o.due(now, DAY)) is .Err(_) { ends = true; break } }
+    assert ends && o.told(Missed { ack_up_to: 2 }, now).len() == 0 && o.due(now + 99_999, DAY)? is .None
+}
+
+/// A desk with one session, whose plan was taken.
+priv fn pushing(row: bool, files: Vec<PushFile>) -> DeskState {
+    let d = DeskState.new()
+    assert d.begin(Session.new(to("s", row), about(.Push, Web {}), if row { .Some(4) } else { .None }, 0), .None, 0)
+    let told = d.plan(to("s", row), PushPlan { files: files.clone() }, true, ([], []), 0)
+    assert told is .Some(t) && t.ok && t.accepted_file_ids == [f.file_id for f in files]
+    d
+}
+
+test "a push without the row is whole in any order" {
+    let data = bytes(1000, 1)
+    data[999] = 9
+    let d = pushing(false, [planned(1, "a", data), planned(2, "none", [])])
+    // Again, and too late: the first plan goes on.
+    assert d.plan(to("s", false), PushPlan { files: [] }, true, ([], []), 0) is .None
+    assert !d.commit("s", HERO, CommitAsk { commit: true }) && !d.piece("s", HERO, piece_bytes(1, 600, data[600..1000]), 1) && !d.piece("s", HERO, piece_bytes(1, 600, data[600..1000]), 1)
+    assert !d.file_end("s", HERO, FileEnd { file_id: 1, total_size: 1000, file_blake3: blake3_hex(data) }, 1) && !d.file_end("s", HERO, FileEnd { file_id: 2, total_size: 0, file_blake3: blake3_hex([]) }, 1)
+    assert !d.piece("s", "bb", piece_bytes(1, 0, data[0..600]), 1) && d.piece("s", HERO, piece_bytes(1, 0, data[0..600]), 1)
+    let .Some(r) = d.ready("s") else { assert false; return }
+    r.files.sort_by() { a, b => std.text.cmp(a.path, b.path) }
+    assert r.wrong is .None && [f.path.clone() for f in r.files] == ["docs/a", "docs/none"] && r.files[0].data == data && d.ready("s") is .None
+}
+
+test "a push that is not what it said fails, with the reason" {
+    let data = bytes(10, 1)
+    for (at, piece, size, sum, why) in [(8u64, 5u64, 10u64, true, "reaches past"), (0, 10, 11, true, "FileEnd gives 11"), (0, 10, 10, false, "BLAKE3")] {
+        for row in [false, true] {
+            let f = planned(1, "a", data)
+            if !sum { f.blake3 = blake3_hex([]) }
+            let d = pushing(row, [f])
+            let _ = d.piece("s", HERO, piece_bytes(1, at, bytes(piece, 1)), 0)
+            let _ = d.file_end("s", HERO, FileEnd { file_id: 1, total_size: size, file_blake3: if sum { blake3_hex(data) } else { "" } }, 0)
+            assert d.commit("s", HERO, CommitAsk {})
+            let .Some(r) = d.ready("s") else { assert false; return }
+            assert (r.wrong ?? "").contains(why) && (r.wrong ?? "").contains("'a'")
+        }
+    }
+}
+
+test "a push that stops halfway fails, and a silent session ends" {
+    let d = pushing(true, [planned(1, "a", bytes(10, 1))])
+    let _ = d.piece("s", HERO, piece_bytes(1, 0, bytes(4, 1)), 0)
+    assert !d.commit("s", HERO, CommitAsk {}) && d.old(19_999).0.len() == 0 && d.old(20_000).0 == ["s"]
+    let .Some(r) = d.ready("s") else { assert false; return }
+    assert r.wrong == .Some("pushed file 'a': incomplete: 4 of 10 bytes arrived and no FileEnd, no data for 20 s")
+    d.touch("s", "bb", 200_000)
+    d.touch("s", HERO, 100_000)
+    assert d.old(399_999).1.len() == 0 && d.old(400_000).1.len() == 1 && d.count() == 0
+}
+
+test "a push that was cut off goes on, for the same Hero and place" {
+    let (a, b) = (bytes(10, 1), bytes(20, 2))
+    let files: Vec<PushFile> = [planned(1, "a", a), planned(2, "b", b)]
+    let d = pushing(true, files)
+    let _ = d.piece("s", HERO, piece_bytes(1, 0, a), 0)
+    let _ = d.file_end("s", HERO, FileEnd { file_id: 1, total_size: 10, file_blake3: "" }, 0)
+    let _ = d.piece("s", HERO, piece_bytes(2, 0, b[0..5]), 0)
+    d.end("s", HERO, true, 0)
+    let other = about(.Push, Web {})
+    other.scope = "else"
+    assert d.count() == 0 && d.begin(Session.new(to("o", true), other, .Some(4), 1), .Some("s"), 1) && d.take_resumed(to("o", true)).len() == 0
+    assert d.begin(Session.new(to("n", true), about(.Push, Web {}), .Some(4), 1), .Some("s"), 1)
+    let got = d.take_resumed(to("n", true))
+    assert got.get_cloned(files[0].blake3) == .Some(a) && got.get_cloned(files[1].blake3) is .Some(half) && half.len() == 20 && half[0..5] == b[0..5] && half[5] == 0
+    // Once.
+    assert d.begin(Session.new(to("m", true), about(.Push, Web {}), .Some(4), 1), .Some("s"), 1) && d.take_resumed(to("m", true)).len() == 0
+}
+
+test "what may not be pushed is named" {
+    let w = Web { excludes: ["secret"], max_file_bytes: 100, max_session_bytes: 150 }
+    let f = filter_of(w.includes, w.excludes)?
+    let plan = PushPlan { files: [planned(i, p, []) for (i, p) in [(1u64, "ok"), (2, "../up"), (3, "secret"), (4, "a.hfblob")]], deletes: ["ok"] }
+    let (paths, whys) = plan_faults(plan, about(.Push, w), f)
+    assert paths == ["../up", "secret", "a.hfblob", "ok"] && whys[3] == "delete 'ok' cannot be deleted: allow_delete is off"
+    let root = about(.Push, Web { allow_delete: true })
+    root.scope = ""
+    let (paths, _) = plan_faults(PushPlan { files: [planned(1, ".foundry/users.toml", [])], deletes: [".git/config", "x"] }, root, filter_of([], [])?)
+    assert paths == [".foundry/users.toml", ".git/config"]
+    let big = PushPlan { files: [PushFile { size: 100, ..planned(1, "a", []) }, PushFile { size: 101, ..planned(2, "b", []) }] }
+    let (_, whys) = plan_faults(big, about(.Push, w), f)
+    assert whys.len() == 2 && whys[0].contains("max_file_bytes limit of 100") && whys[1].contains("201 bytes together, over the max_session_bytes limit of 150")
+    let d = DeskState.new()
+    assert d.begin(Session.new(to("s", false), about(.Pull, Web {}), .None, 0), .None, 0)
+    assert d.plan(to("s", false), PushPlan { files: [] }, true, ([], []), 0) is .Some(t) && !t.ok
+}
+
+test "a long plan is joined, and a wrong one is refused" {
+    let d = pushing(false, [])
+    let f = Frame { parts: 2, ..frame(5, .Pull, [1, 2]) }
+    let second = Frame { part: 1, parts: 2, ..frame(6, .Pull, [3]) }
+    assert d.joined(second, "s", HERO) == .Ok(.None) && d.joined(second, "s", HERO) == .Ok(.None) && d.joined(f, "s", HERO) == .Ok(.Some([1, 2, 3]))
+    assert d.joined(Frame { parts: 65, ..f.clone() }, "s", HERO) is .Err(_) && d.joined(Frame { part: 2, ..f.clone() }, "s", HERO) is .Err(_) && d.joined(Frame { part: 1, ..frame(0, .Pull, []) }, "s", HERO) is .Err(_)
+    for i in 0..4u64 { assert d.joined(Frame { parts: 2, ..frame(10 + 2 * i, .Pull, []) }, "s", HERO) == .Ok(.None) }
+    assert d.joined(Frame { parts: 2, ..frame(30, .Pull, []) }, "s", HERO) is .Err(_)
+}
+
+test "one message at a time, and nothing for a session of another" {
+    let d = pushing(false, [])
+    let t = to("s", false)
+    assert d.turn(t, 3) == .Yours(0) && d.turn(t, 1) == .Wait
+    d.turn_over(t)
+    assert d.turn(t, 1) == .Yours(3) && d.turn(To { hero: "bb", ..t.clone() }, 1) == .Gone && !d.is_double("s", HERO, 9) && d.is_double("s", HERO, 9) && !d.is_double("s", "bb", 9)
+    d.end("s", "bb", false, 0)
+    assert d.count() == 1
+    d.end("s", HERO, false, 0)
+    assert d.count() == 0 && d.turn(t, 1) == .Gone
+}

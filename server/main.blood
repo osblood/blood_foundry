@@ -19,7 +19,7 @@ priv const OWN: str = "
 "
 
 /// What runs for each call. Each method asks first whether the caller may: see access.blood.
-priv layer App: rpcbin.Handler needs { foundry_server.sync.Bus, foundry_server.sync.Hub, House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
+priv layer App: rpcbin.Handler needs { foundry_server.websync.Desk, foundry_server.sync.Bus, foundry_server.sync.Hub, House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         provide { rpcbin.Caller.Is(who) } {
             provide {
@@ -62,39 +62,49 @@ pub fn run_main() -> u8 needs { std.sys.Host, std.tasks.Tasks, zstd.Zstd, Inside
     let w = Works {
         hub: std.sync.Mutex.new(foundry_server.sync.HubState.new()), open: std.sync.Mutex.new<Option<rpcbin.Peer>>(.None),
         answers: std.sync.Channel.unbounded<foundry_server.sync.Job>(), goes: std.sync.Channel.unbounded<foundry_server.sync.Job>(), ends: std.sync.Channel.unbounded<foundry_server.sync.Wire>(),
+        desk: std.sync.Mutex.new(foundry_server.websync.DeskState.new()), quick: std.sync.Channel.unbounded<foundry_server.websync.Errand>(), long: std.sync.Channel.unbounded<foundry_server.websync.Errand>(),
     }
-    let code = in_house(root, blocks, rpcbin.router(), idle, shelf, w.hub, w.open, w.answers, w.goes, w.ends, own, bus, server, watch)
+    let code = in_house(root, blocks, rpcbin.router(), idle, shelf, w.hub, w.open, w.answers, w.goes, w.ends, w.desk, w.quick, w.long, own, bus, server, watch)
     Works.close(move w)
     code
 }
 
-/// What the tasks for sync have together.
+/// What the tasks for sync have together, and those for web sync.
 priv linear struct Works {
     priv hub: std.sync.Mutex<foundry_server.sync.HubState>
     priv open: std.sync.Mutex<Option<rpcbin.Peer>>
     priv answers: std.sync.Channel<foundry_server.sync.Job>
     priv goes: std.sync.Channel<foundry_server.sync.Job>
     priv ends: std.sync.Channel<foundry_server.sync.Wire>
+    priv desk: std.sync.Mutex<foundry_server.websync.DeskState>
+    priv quick: std.sync.Channel<foundry_server.websync.Errand>
+    priv long: std.sync.Channel<foundry_server.websync.Errand>
 }
 
 priv fn Works.close(move w: Works) {
-    let Works { hub, open, answers, goes, ends } = move w
+    let Works { hub, open, answers, goes, ends, desk, quick, long } = move w
     let _ = std.sync.Mutex.into_inner(move hub)
     let _ = std.sync.Mutex.into_inner(move open)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move goes)
     std.sync.Channel.release(move ends)
+    let _ = std.sync.Mutex.into_inner(move desk)
+    std.sync.Channel.release(move quick)
+    std.sync.Channel.release(move long)
 }
 
 /// So many rounds go on at the same time that others asked for, and that this one asks for.
 priv const ANSWERS: u64 = 8
 priv const GOES: u64 = 4
+/// So many answers of web sync are made at the same time, and so many files or lists sent.
+priv const QUICK: u64 = 4
+priv const LONG: u64 = 8
 
 /// Serves until it is told to stop. A part of its own, because a layer can hold only what was given.
-priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, hub: std.sync.Mutex<foundry_server.sync.HubState>, open: std.sync.Mutex<Option<rpcbin.Peer>>, answers: std.sync.Channel<foundry_server.sync.Job>, goes: std.sync.Channel<foundry_server.sync.Job>, ends: std.sync.Channel<foundry_server.sync.Wire>, own: str, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, hub: std.sync.Mutex<foundry_server.sync.HubState>, open: std.sync.Mutex<Option<rpcbin.Peer>>, answers: std.sync.Channel<foundry_server.sync.Job>, goes: std.sync.Channel<foundry_server.sync.Job>, ends: std.sync.Channel<foundry_server.sync.Wire>, desk: std.sync.Mutex<foundry_server.websync.DeskState>, quick: std.sync.Channel<foundry_server.websync.Errand>, long: std.sync.Channel<foundry_server.websync.Errand>, own: str, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
 {
-    provide { House.At(root, blocks, router, idle, shelf), foundry_server.sync.Bus.Router(router, open), foundry_server.sync.Hub.Here(own, hub, answers, goes, ends) } { provide { Signer.Router } {
+    provide { House.At(root, blocks, router, idle, shelf), foundry_server.sync.Bus.Router(router, open), foundry_server.sync.Hub.Here(own, hub, answers, goes, ends), foundry_server.websync.Desk.Here(desk, quick, long) } { provide { Signer.Router } {
         let code = provide { App } {
             scope {
                 // This sleep ends when the task is cancelled, and a flush that runs is finished first.
@@ -104,12 +114,21 @@ priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: 
                 let stays = fork { foundry_server.sync.stay(ends) }
                 let answer = fork { foundry_server.sync.crew(answers, ANSWERS) }
                 let ask = fork { foundry_server.sync.crew(goes, GOES) }
+                let web = fork { foundry_server.websync.hear_web(desk) }
+                let rows = fork { foundry_server.websync.tend_all(desk) }
+                let quicks = fork { foundry_server.websync.labor(desk, quick, QUICK) }
+                let longs = fork { foundry_server.websync.labor(desk, long, LONG) }
                 let code = rpcbin.serve_until_told(server, bus, watch)
+                std.tasks.Task.cancel(move web)
+                std.tasks.Task.cancel(move longs)
+                std.tasks.Task.cancel(move quicks)
+                std.tasks.Task.cancel(move rows)
                 std.tasks.Task.cancel(move ask)
                 std.tasks.Task.cancel(move answer)
                 std.tasks.Task.cancel(move stays)
                 std.tasks.Task.cancel(move plans)
                 std.tasks.Task.cancel(move hears)
+                foundry_server.sync.Bus.leave(foundry_server.websync.topic_of(own))
                 foundry_server.sync.Bus.leave(foundry_server.repo.topic_of(own))
                 std.tasks.Task.cancel(move due)
                 code

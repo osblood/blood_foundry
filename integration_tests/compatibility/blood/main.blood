@@ -27,6 +27,7 @@ pub fn main() -> u8 {
                 "fork" => fork(path, store, branch)?,
                 "commit" => commit(path, store, args[3..6].to_vec())?,
                 "sync" => sync(path, store, args[3..7].to_vec()),
+                "web" => web(path, store)?,
                 "free" => free(path, store)?,
                 "many" => many(path, store, branch, std.num.parse_u64(args[4]) ?? 0)?,
                 _ => { std.sys.Stdio.eprintln("see ../run.sh"); return 2 }

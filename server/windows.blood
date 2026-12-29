@@ -1,0 +1,121 @@
+/// The row in which no message of a session is lost, when both sides can do it. Each side numbers
+/// what it sends from 0, and keeps it until the other says that it came. These only decide; who has
+/// them does the sending. All times are in milliseconds.
+namespace foundry_server.websync
+
+@derive(Copy)
+pub struct Timing {
+    /// So many may be on their way.
+    pub window: u64 = 16
+    /// It is said what came after so many, or so long after the first of them.
+    pub tell_every: u64 = 4
+    pub tell_ms: i64 = 200
+    /// What misses for so long is asked for again.
+    pub gap_ms: i64 = 3000
+    /// The oldest of which nothing was heard is sent again.
+    pub again_ms: i64 = 5000
+    /// Each wait is twice the one before, up to this.
+    pub most_ms: i64 = 30_000
+    pub rounds: u64 = 5
+    /// As long as this side works on something it says so.
+    pub alive_ms: i64 = 5000
+}
+
+priv fn Timing.wait(t: Timing, first: i64, rounds: u64) -> i64 {
+    let w = first
+    for _ in 0..std.num.min(rounds, 10) { w *= 2 }
+    std.num.min(w, t.most_ms)
+}
+
+pub struct Outgoing {
+    /// `.None`: the other cannot do the row. Then nothing is kept.
+    priv window: Option<u64> = .None
+    pub next: u64 = 0
+    priv held: Vec<(u64, Vec<u8>)> = []
+    priv since: i64 = 0
+    priv rounds: u64 = 0
+}
+
+pub fn Outgoing.has_room(o: Outgoing) -> bool { match o.window { .Some(w) => o.held.len() < w, .None => true } }
+
+pub fn Outgoing.keep(mut o: Outgoing, seq: u64, data: Vec<u8>, now: i64) {
+    if o.window is .None { return }
+    if o.held.len() == 0 { o.since = now; o.rounds = 0 }
+    o.held.push((seq, data.clone()))
+}
+
+pub fn Outgoing.kept(o: Outgoing, seq: u64) -> Option<Vec<u8>> {
+    for (n, data) in o.held { if n == seq { return .Some(data.clone()) } }
+    .None
+}
+
+/// Takes what the other says that came, and gives what it asks for again.
+pub fn Outgoing.told(mut o: Outgoing, m: Missed, now: i64) -> Vec<Vec<u8>> {
+    let before = o.held.len()
+    o.held.retain() { h => h.0 >= m.ack_up_to }
+    if o.held.len() < before { o.since = now; o.rounds = 0 }
+    let again: Vec<Vec<u8>> = []
+    for (n, data) in o.held { if m.missing_ranges.any({ r => r.len() == 2 && r[0] <= n && n <= r[1] }) { again.push(data.clone()) } }
+    if again.len() > 0 { o.since = now }
+    again
+}
+
+/// The other did not answer any more.
+pub struct Silent { pub why: str }
+
+/// The oldest one, when it is time to send it again.
+pub fn Outgoing.due(mut o: Outgoing, now: i64, t: Timing) -> Option<Vec<u8>> fails { Silent } {
+    if o.held.len() == 0 || now < o.since + t.wait(t.again_ms, o.rounds) { return .None }
+    if o.rounds >= t.rounds { fail Silent { why: "the other side stopped answering (${o.held.len()} messages not confirmed)" } }
+    o.rounds += 1
+    o.since = now
+    .Some(o.held[0].1.clone())
+}
+
+pub struct Incoming {
+    priv next: u64
+    priv window: u64
+    priv early: Map<u64, Frame> = Map.new()
+    priv untold: u64 = 0
+    priv tell_at: Option<i64> = .None
+    /// Since when one misses, and how often it was asked for.
+    priv gap: Option<(i64, u64)> = .None
+    priv told_at: i64
+}
+
+pub fn Incoming.new(window: u64, next: u64, now: i64) -> Incoming { Incoming { next, window: std.num.max(window, 1), told_at: now } }
+
+/// Those that can be read now, in their order.
+pub fn Incoming.take(mut r: Incoming, f: Frame, now: i64, t: Timing) -> Vec<Frame> {
+    // One that was here already: that it came was not heard, so it is said again.
+    if f.seq < r.next || r.early.contains(f.seq) { r.tell_at = .Some(now); return [] }
+    if f.seq - r.next >= r.window { return [] }
+    r.untold += 1
+    let at = if r.untold >= t.tell_every { now } else { now + t.tell_ms }
+    r.tell_at = .Some(match r.tell_at { .Some(a) => std.num.min(a, at), .None => at })
+    r.early.insert(f.seq, f.clone())
+    let out: Vec<Frame> = []
+    while r.early.remove(r.next) is .Some(e) { r.next += 1; out.push(e) }
+    if r.early.len() == 0 { r.gap = .None } else if r.gap is .None || out.len() > 0 { r.gap = .Some((now, 0)) }
+    out
+}
+
+/// What to tell the other now. `busy`: also say that this side is still there.
+pub fn Incoming.due(mut r: Incoming, now: i64, t: Timing, busy: bool) -> Option<Missed> fails { Silent } {
+    let missing: Vec<Vec<u64>> = []
+    if r.gap is .Some((at, rounds)) && now >= at + t.wait(t.gap_ms, rounds) {
+        if rounds >= t.rounds { fail Silent { why: "message ${r.next} was lost and did not come after $rounds requests" } }
+        r.gap = .Some((now, rounds + 1))
+        let from = r.next
+        let there = r.early.keys()
+        there.sort()
+        for n in there { if n > from { missing.push([from, n - 1]) }; from = n + 1 }
+    }
+    let alive = busy && now - r.told_at >= t.alive_ms
+    let wait = match r.tell_at { .Some(at) => now < at, .None => true }
+    if missing.len() == 0 && !alive && wait { return .None }
+    r.tell_at = .None
+    r.untold = 0
+    r.told_at = now
+    .Some(Missed { ack_up_to: r.next, missing_ranges: missing })
+}

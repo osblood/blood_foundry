@@ -113,12 +113,15 @@ fn door(all: Vec<foundry_server.others.AccessGrant>, hero: str, rules: Vec<found
     if more { .Some(grant) } else { .None }
 }
 
-/// A Hero it is shared with may join, and send to the topic of this foundry. Nothing else.
+/// A Hero it is shared with may join, and send to the two topics of this foundry. Nothing else.
 fn join_rules(own: str) -> Vec<foundry_server.others.AccessRule> {
-    [foundry_server.others.AccessRule { r#service: foundry_server.NAME, domain: "repo", method: "repo_share_join" }, reply_rule(own)]
+    [foundry_server.others.AccessRule { r#service: foundry_server.NAME, domain: "repo", method: "repo_share_join" }, reply_rule(own), web_rule(own)]
 }
 
 fn reply_rule(own: str) -> foundry_server.others.AccessRule { foundry_server.others.AccessRule { r#service: "hero_router", domain: "messages", method: topic_of(own) } }
+
+/// What web sync shows it is decided for each repository; this only lets it ask.
+fn web_rule(own: str) -> foundry_server.others.AccessRule { foundry_server.others.AccessRule { r#service: "hero_router", domain: "messages", method: foundry_server.websync.topic_of(own) } }
 
 // What the router is asked.
 

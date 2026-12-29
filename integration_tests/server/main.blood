@@ -313,6 +313,16 @@ priv fn issues() needs { foundry_server.repo.RepoApi, foundry_server.issues.Issu
     let c = foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: i.sid.clone(), body: "seen" })?
     holds(foundry_server.issues.IssuesApi.comment_list(ref)?.len() == 1 && c.issue_sid == i.sid, "a comment")?
     refused(try foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: "zzzz", body: "seen" }), -32002, "")?
+    let project = foundry_server.issues.ProjectRef { project: id.clone() }
+    let own = foundry_server.issues.IssuesApi.label_list(project)?
+    holds(own.len() == 1 && own[0].color == "#f00" && foundry_server.issues.IssuesApi.board_list(project)?.len() == 1 && foundry_server.issues.IssuesApi.project_get(project)?.name == p.name, "what a project has")?
+    holds(foundry_server.issues.IssuesApi.label_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: own[0].sid.clone() })? && foundry_server.issues.IssuesApi.label_list(project)?.len() == 0, "a label that was deleted")?
+    holds(foundry_server.issues.IssuesApi.board_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: b.sid.clone() })? && foundry_server.issues.IssuesApi.board_list(project)?.len() == 0, "a board that was deleted")?
+    let gone = foundry_server.issues.IssuesApi.comment_create(foundry_server.issues.CommentNew { project: id.clone(), issue_sid: i.sid.clone(), body: "not this" })?
+    holds(foundry_server.issues.IssuesApi.comment_delete(foundry_server.issues.ItemRef { project: id.clone(), sid: gone.sid })? && foundry_server.issues.IssuesApi.comment_list(ref)?.len() == 1, "a comment that was deleted")?
+    let how = foundry_server.repo.RepoApi.repo_get_sync_health(REPO)?
+    holds(how.state == .Unobserved && how.peers.len() == 0 && foundry_server.repo.RepoApi.repo_get_sync_completeness(REPO)?.unsatisfied_count == 0 && foundry_server.repo.RepoApi.repo_get_health(REPO)?.consecutive_failures == 0, "the health of a repository that nobody syncs")?
+    holds(foundry_server.repo.RepoApi.repo_list_write_locks(REPO)?.locks.len() == 0, "nobody holds a lock")?
     holds(foundry_server.issues.IssuesApi.issue_delete(ref)? && !foundry_server.issues.IssuesApi.issue_delete(ref)?, "an issue that was deleted")?
     let rest = foundry_server.repo.RepoApi.repo_find_files(foundry_server.repo.FindFilesInput { repo_name: REPO, pattern: "_meta/projects/the_moon/issue*" })?
     holds(rest.count == 1, "its comments went along")?
@@ -471,10 +481,10 @@ priv fn shares() needs { std.sys.Stdio, foundry_server.repo.RepoApi, foundry_ser
     let me = foundry_server.server.ServerApi.server_get_sync_identity()?
     holds(invite.to_person == person && invite.owner_foundry_fingerprint == me.fingerprint && invite.owner_router_key == me.mycelium_pubkey, "an invite")?
     holds(invite.project_code == foundry_server.repo.RepoApi.repo_get_info(REPO)?.code && invite.description == "für alle", "what is shared")?
-    holds(doors(hero, false)? == 2, "their Hero may join and sync, and nothing else")?
+    holds(doors(hero, false)? == 3, "their Hero may join and sync, and nothing else")?
     let _ = foundry_server.repo.RepoApi.repo_share_grant(ask)?
     let list = foundry_server.repo.RepoApi.repo_share_list(REPO)?
-    holds(list.len() == 1 && list[0].person == person && list[0].revoked_at == "" && !list[0].can_edit && list[0].heroes.len() == 0 && doors(hero, false)? == 2, "sharing twice is one share")?
+    holds(list.len() == 1 && list[0].person == person && list[0].revoked_at == "" && !list[0].can_edit && list[0].heroes.len() == 0 && doors(hero, false)? == 3, "sharing twice is one share")?
     refused(try foundry_server.repo.RepoApi.repo_share_join(foundry_server.repo.ShareJoinInput { project_code: invite.project_code.clone(), foundry_fingerprint: hero.clone() }), -32001, "repo_share_join is called by another Hero")?
     let edit = foundry_server.repo.ShareEditInput { repo_name: REPO, person: person.lower(), can_edit: true }
     match (try foundry_server.repo.RepoApi.repo_share_set_edit(edit)) {

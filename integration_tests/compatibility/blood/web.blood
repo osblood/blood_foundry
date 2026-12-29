@@ -1,0 +1,85 @@
+/// A foundry that answers web sync over stdin and stdout: the other side is ../rust/src/web.rs.
+namespace foundry_interop
+
+priv const WEB_CLIENT: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+priv layer foundry_server.sync.Bus.Pipes(came: std.sync.Mutex<Vec<Vec<u8>>>, one: std.sync.Mutex<bool>): foundry_server.sync.Bus needs { std.sys.Stdio, std.tasks.Tasks } {
+    fn publish(hero: str, topic: str, data: Vec<u8>) -> str fails { foundry.Error } {
+        let out: Vec<u8> = Vec.with_capacity(data.len() + 4)
+        out.push_u32_be(data.len().to_u32())
+        out.push_bytes(data)
+        let gone = one.with({ mut _o => (try std.sys.Stdio.write_out(out)).is_err() })
+        if gone { fail .SyncSilent("the other side is gone") }
+        ""
+    }
+    fn fate(id: str) -> foundry_server.sync.Fate fails { foundry.Error } { .There }
+    fn next(topic: str) -> Option<foundry_server.sync.Came> fails { foundry.Error } {
+        for _ in 0..200 {
+            let m: Option<Vec<u8>> = came.with({ mut c => c.try_remove(0) })
+            if m is .Some(data) { return .Some(foundry_server.sync.Came { from: WEB_CLIENT, person: "", data }) }
+            std.tasks.sleep(std.time.millis(1)) catch { _ => return .None }
+        }
+        .None
+    }
+    fn leave(topic: str) {}
+    fn lets_in(hero: str, topic: str) -> bool { true }
+}
+
+/// Reads on until the other side is gone: its lengths, its topic, and the bytes.
+priv fn hear_pipe(came: std.sync.Mutex<Vec<Vec<u8>>>) needs { std.sys.Stdio } {
+    while (try come(8)) is .Ok(head) {
+        let topic = std.bytes.load_u32_be(head, 4).to_u64()
+        let .Ok(all) = (try come(std.bytes.load_u32_be(head, 0).to_u64())) else { return }
+        came.with({ mut c => c.push(all[topic..all.len()].to_vec()) })
+    }
+}
+
+priv const QUICK: foundry_server.websync.Timing = foundry_server.websync.Timing { tell_ms: 10, gap_ms: 40, again_ms: 80, most_ms: 400, alive_ms: 100 }
+
+/// Serves the repositories in `root`; `r` is open to the other side. `most`: bytes in one push.
+priv fn web(root: str, most: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    foundry_server.set_policy_at("$root/r/db.foundry", foundry_server.Policy { web: .Some(foundry_server.websync.Web {
+        enabled: true, writes: true, allow_delete: true, write_pubkeys: [WEB_CLIENT], max_session_bytes: std.num.parse_u64(most) ?? 0,
+    }) })?
+    let shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer { foundry_server.Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+    let hub = std.sync.Mutex.new(foundry_server.sync.HubState.new())
+    defer { let _ = std.sync.Mutex.into_inner(move hub) }
+    let jobs = std.sync.Channel.unbounded<foundry_server.sync.Job>()
+    defer std.sync.Channel.release(move jobs)
+    let ends = std.sync.Channel.unbounded<foundry_server.sync.Wire>()
+    defer std.sync.Channel.release(move ends)
+    let desk = std.sync.Mutex.new(foundry_server.websync.DeskState.with_timing(QUICK))
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let quick = std.sync.Channel.unbounded<foundry_server.websync.Errand>()
+    defer std.sync.Channel.release(move quick)
+    let long = std.sync.Channel.unbounded<foundry_server.websync.Errand>()
+    defer std.sync.Channel.release(move long)
+    let came = std.sync.Mutex.new<Vec<Vec<u8>>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move came) }
+    let one = std.sync.Mutex.new(true)
+    defer { let _ = std.sync.Mutex.into_inner(move one) }
+    let router = rpcbin.Peer { service: "hero_router", path: "/none", session: rpcbin.no_session() }
+    web_on(root, router, shelf, hub, jobs, ends, desk, quick, long, came, one)
+}
+
+priv fn web_on(root: str, router: rpcbin.Peer, shelf: std.sync.Mutex<foundry_server.Shelf>, hub: std.sync.Mutex<foundry_server.sync.HubState>, jobs: std.sync.Channel<foundry_server.sync.Job>, ends: std.sync.Channel<foundry_server.sync.Wire>, desk: std.sync.Mutex<foundry_server.websync.DeskState>, quick: std.sync.Channel<foundry_server.websync.Errand>, long: std.sync.Channel<foundry_server.websync.Errand>, came: std.sync.Mutex<Vec<Vec<u8>>>, one: std.sync.Mutex<bool>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    provide {
+        foundry_server.House.At(root, "$root/store", router, 0, shelf), foundry_server.sync.Hub.Here("b".repeat(64), hub, jobs, jobs, ends),
+        foundry_server.sync.Bus.Pipes(came, one), foundry_server.websync.Desk.Here(desk, quick, long),
+    } {
+        scope {
+            let hears = fork { foundry_server.websync.hear_web(desk) }
+            let rows = fork { foundry_server.websync.tend_all(desk) }
+            let quicks = fork { foundry_server.websync.labor(desk, quick, 3) }
+            let longs = fork { foundry_server.websync.labor(desk, long, 3) }
+            hear_pipe(came)
+            std.tasks.Task.cancel(move hears)
+            std.tasks.Task.cancel(move rows)
+            std.tasks.Task.cancel(move quicks)
+            std.tasks.Task.cancel(move longs)
+        }
+    }
+}

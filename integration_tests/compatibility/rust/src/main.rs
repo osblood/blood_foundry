@@ -6,6 +6,7 @@ use hero_foundry_core::repo::ConflictPolicy;
 use hero_foundry_core::repo::bundle::{self, Limits};
 
 mod sync;
+mod web;
 
 const LIMITS: Limits = Limits { file_bytes: 45 << 20, unpacked_bytes: 512 << 20 };
 
@@ -48,6 +49,7 @@ fn main() -> Res<()> {
             Ok(())
         }
         ["sync", path, store, role, may_write, authors, owner] => sync::side(path, store, role, may_write, authors, owner),
+        ["web", blood, root, work] => web::run(blood, root, work),
         ["lose", path, store] => lose(path, store),
         ["many", path, store, branch, n] => many(path, store, branch, n.parse()?),
         _ => Err("see ../run.sh".into()),

@@ -1,7 +1,7 @@
 /// What the domain `websync` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.websync
 
-pub layer WebsyncApi.Live: WebsyncApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } {
+pub layer WebsyncApi.Live: WebsyncApi needs { Desk, foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } {
     fn websync_config_set(cfg: WebSyncConfig) -> WebSyncConfig fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_config_set")?; try { config_set(cfg)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
     fn websync_config_get(repo_name: str) -> WebSyncConfig fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_config_get")?; try { config_get(repo_name)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
     fn websync_config_delete(repo_name: str) -> bool fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_config_delete")?; try { config_delete(repo_name)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
@@ -9,6 +9,10 @@ pub layer WebsyncApi.Live: WebsyncApi needs { foundry_server.House, rpcbin.Calle
     fn websync_expose_path(req: WebSyncExposePathInput) -> WebSyncExposePathResult fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_expose_path")?; try { expose_path(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
     fn websync_list_repos() -> std.Vec<WebSyncRepoSummary> fails { rpcbin.Fault } { try { list_repos()? } catch { e => fail foundry_server.fault_of(e) } }
     fn websync_list_tree(req: WebSyncTreeInput) -> std.Vec<WebSyncTreeEntry> fails { rpcbin.Fault } { try { list_tree(req)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
-    fn websync_sessions_list() -> std.Vec<WebSyncSessionInfo> fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_sessions_list")?; [] }
-    fn websync_stats() -> WebSyncStats fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_stats")?; WebSyncStats { enabled_repos: try { enabled_here()? } catch { e => fail foundry_server.fault_of(e) } } }
+    fn websync_sessions_list() -> std.Vec<WebSyncSessionInfo> fails { rpcbin.Fault } { foundry_server.admin_only("websync.websync_sessions_list")?; Desk.sessions() }
+    fn websync_stats() -> WebSyncStats fails { rpcbin.Fault } {
+        foundry_server.admin_only("websync.websync_stats")?
+        let (now, all, raw, wire) = Desk.counts()
+        WebSyncStats { enabled_repos: try { enabled_here()? } catch { e => fail foundry_server.fault_of(e) }, active_sessions: now.to_u32(), total_sessions: all, total_raw_bytes: raw, total_wire_bytes: wire }
+    }
 }

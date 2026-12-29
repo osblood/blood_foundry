@@ -132,7 +132,6 @@ fn expose_path(req: WebSyncExposePathInput) -> WebSyncExposePathResult needs { f
     let file = known(req.repo_name)?
     let branch = branch_asked(req.repo_name, req.branch)
     let w = web_at(file)?
-    let before = w.clone()
     w.enabled = true
     if w.allowed_branches.len() > 0 && !w.allowed_branches.any({ b => b == "*" || b == branch }) { w.allowed_branches.push(branch.clone()) }
     let pattern = pattern_for(scope)
@@ -204,7 +203,11 @@ fn list_tree(req: WebSyncTreeInput) -> Vec<WebSyncTreeEntry> needs { foundry_ser
     if !w.enabled || (!foundry_server.is_admin() && !w.may_read(users_at(name), hero, person)) { fail foundry_server.not_found("Repository '$name' not found") }
     let branch = branch_asked(name, req.branch)
     if !w.shows(branch, said_of(name).1) { fail foundry_server.refused("Branch '$branch' is not exposed via websync") }
-    let scope = tidy_path(req.rel_path)?
+    tree_of(name, w, branch, tidy_path(req.rel_path)?, req.recursive)?
+}
+
+/// What is in `scope`: folders first. Not `recursive`: only what is in it itself.
+fn tree_of(name: str, w: Web, branch: str, scope: str, recursive: bool) -> Vec<WebSyncTreeEntry> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
     let f = filter_of(w.includes, w.excludes)?
     let r = foundry_server.reading(name)?
     defer foundry_server.done(move r)
@@ -214,7 +217,7 @@ fn list_tree(req: WebSyncTreeInput) -> Vec<WebSyncTreeEntry> needs { foundry_ser
     for x in files {
         if !f.allows(x.path, scope) { continue }
         let .Some(rest) = within(x.path, scope) else { continue }
-        if !req.recursive && rest.contains("/") {
+        if !recursive && rest.contains("/") {
             let folder = joined_path(scope, rest.split("/")[0])
             if !folders.contains(folder) { folders.push(folder) }
             continue

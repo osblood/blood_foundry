@@ -1,0 +1,269 @@
+/// The messages of web sync, byte for byte those of hero_foundry (`HFWS1`): a head, and then the
+/// data, packed with zstd when that makes it smaller. What is no content of a file is JSON.
+namespace foundry_server.websync
+
+priv const FRAME_START: str = "HFWS1\n"
+priv const FRAME_HEAD: u64 = 83
+/// The most data in one frame.
+pub const MOST_DATA: u64 = 1_048_576
+/// The head of a piece of a file: the number of the file, and where the piece belongs.
+priv const PIECE_HEAD: u64 = 12
+pub const MOST_PIECE: u64 = MOST_DATA - PIECE_HEAD
+/// Large files are compared in blocks of this size.
+pub const DELTA: u64 = 262_144
+priv const PACKED: u16 = 1
+priv const ASIDE_FLAG: u16 = 2
+/// The number of a frame that stands outside the row.
+pub const NO_NUMBER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+@derive(Copy, Eq, Show)
+pub enum Word { ReposAsk, Repos, TreeAsk, Tree, Open, Accept, Refuse, ListAsk, List, ListEnd, Pull, Piece, FileEnd, Push, PushTold, Commit, Committed, Done, Missed, Abort }
+
+priv const WORDS: [(Word, u8); 20] = [
+    (.ReposAsk, 0x01), (.Repos, 0x02), (.TreeAsk, 0x03), (.Tree, 0x04), (.Open, 0x10), (.Accept, 0x11), (.Refuse, 0x12), (.ListAsk, 0x20), (.List, 0x21), (.ListEnd, 0x22),
+    (.Pull, 0x30), (.Piece, 0x31), (.FileEnd, 0x32), (.Push, 0x40), (.PushTold, 0x41), (.Commit, 0x42), (.Committed, 0x43), (.Done, 0x50), (.Missed, 0xFE), (.Abort, 0xFF),
+]
+
+priv fn Word.number(w: Word) -> u8 { for (x, n) in WORDS { if x == w { return n } }; 0 }
+priv fn word_of(n: u8) -> Option<Word> { for (x, m) in WORDS { if m == n { return .Some(x) } }; .None }
+
+@derive(Eq, Show)
+pub struct Frame {
+    /// 16 bytes.
+    pub session: Vec<u8>
+    pub seq: u64
+    pub word: Word
+    pub aside: bool = false
+    /// What is longer than one frame goes in more, with numbers that follow each other.
+    pub part: u32 = 0
+    pub parts: u32 = 1
+    pub data: Vec<u8>
+}
+
+pub struct BadFrame { pub why: str }
+
+/// The bytes, and how many the data takes in them.
+pub fn Frame.bytes(f: Frame, level: i32) -> (Vec<u8>, u64) needs { zstd.Zstd } {
+    let small: Option<Vec<u8>> = if f.data.len() >= 64 { zstd.compress(f.data, std.num.max(1i32, std.num.min(level, 9i32))) } else { .None }
+    if small is .Some(p) && p.len() < f.data.len() { return (f.framed(p, PACKED), p.len()) }
+    (f.framed(f.data, 0), f.data.len())
+}
+
+priv fn Frame.framed(f: Frame, body: Vec<u8>, how: u16) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(FRAME_HEAD + body.len())
+    out.push_str(FRAME_START)
+    out.push_u16_be(1)
+    out.push_u16_be(how | (if f.aside { ASIDE_FLAG } else { 0 }))
+    out.push_bytes(f.session)
+    out.push_u64_be(f.seq)
+    out.push_byte(f.word.number())
+    out.push_u32_be(f.part)
+    out.push_u32_be(f.parts)
+    out.push_u32_be(f.data.len().to_u32())
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(std.hash.blake3(f.data))
+    out.push_bytes(body)
+    out
+}
+
+/// Reads one, from anyone. Also how many bytes its data took.
+pub fn Frame.parse(all: [u8]) -> (Frame, u64) fails { BadFrame } {
+    if all.len < FRAME_HEAD { fail BadFrame { why: "truncated" } }
+    if !std.bytes.starts_with(all, FRAME_START) || std.bytes.load_u16_be(all, 6) != 1 { fail BadFrame { why: "not of this version" } }
+    let how = std.bytes.load_u16_be(all, 8)
+    let .Some(word) = word_of(all[34]) else { fail BadFrame { why: "unknown word ${all[34]}" } }
+    let (whole, body) = (std.bytes.load_u32_be(all, 43).to_u64(), std.bytes.load_u32_be(all, 47).to_u64())
+    if whole > MOST_DATA || body > MOST_DATA || all.len != FRAME_HEAD + body { fail BadFrame { why: "wrong size" } }
+    let data = if how & PACKED != 0 { try { std.compress.zstd.decompress(all[FRAME_HEAD..all.len], whole)? } catch { _ => fail BadFrame { why: "cannot be unpacked" } } } else { all[FRAME_HEAD..all.len].to_vec() }
+    if data.len() != whole || !std.bytes.eq(std.hash.blake3(data), all[51..83]) { fail BadFrame { why: "the content is not what its head says" } }
+    let f = Frame {
+        session: all[10..26].to_vec(), seq: std.bytes.load_u64_be(all, 26), word, aside: how & ASIDE_FLAG != 0,
+        part: std.bytes.load_u32_be(all, 35), parts: std.bytes.load_u32_be(all, 39), data: move data,
+    }
+    (f, body)
+}
+
+/// In how many frames so much data goes.
+pub fn frames_for(len: u64) -> u64 { if len == 0 { 1 } else { (len + MOST_DATA - 1) / MOST_DATA } }
+
+/// One of them; the first has the number `seq`.
+pub fn frame_of(session: Vec<u8>, seq: u64, word: Word, data: [u8], i: u64) -> Frame {
+    let from = i * MOST_DATA
+    Frame { session: session.clone(), seq: seq + i, word, part: i.to_u32(), parts: frames_for(data.len).to_u32(), data: data[from..std.num.min(from + MOST_DATA, data.len)].to_vec() }
+}
+
+pub fn aside_of(session: Vec<u8>, word: Word, data: Vec<u8>) -> Frame { Frame { session: session.clone(), seq: NO_NUMBER, word, aside: true, data: data.clone() } }
+
+pub fn piece_bytes(file: u64, at: u64, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(PIECE_HEAD + data.len)
+    out.push_u32_be(file.to_u32())
+    out.push_u64_be(at)
+    out.push_bytes(data)
+    out
+}
+
+/// The number of the file, and where the rest belongs in it.
+pub fn piece_head(data: Vec<u8>) -> Option<(u64, u64)> {
+    if data.len() < PIECE_HEAD { return .None }
+    .Some((std.bytes.load_u32_be(data, 0).to_u64(), std.bytes.load_u64_be(data, 4)))
+}
+
+pub fn blake3_hex(data: [u8]) -> str { std.enc.hex_str(std.hash.blake3(data)) }
+
+pub fn block_hashes(data: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < data.len() { let to = std.num.min(at + DELTA, data.len()); out.push(blake3_hex(data[at..to])); at = to }
+    out
+}
+
+/// Where the pieces begin and end that a side needs that has the blocks `have` already.
+pub fn pieces_of(data: Vec<u8>, have: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    if have.len() == 0 {
+        while at < data.len() { let to = std.num.min(at + MOST_PIECE, data.len()); out.push((at, to)); at = to }
+        return out
+    }
+    let i: u64 = 0
+    while at < data.len() {
+        let to = std.num.min(at + DELTA, data.len())
+        if i >= have.len() || blake3_hex(data[at..to]) != have[i] {
+            let last = out.len()
+            if last > 0 && out[last - 1].1 == at && to - out[last - 1].0 <= MOST_PIECE { out[last - 1] = (out[last - 1].0, to) } else { out.push((at, to)) }
+        }
+        at = to
+        i += 1
+    }
+    out
+}
+
+// What is said, as JSON. The names are those of the Rust server.
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Offer { pub window: u64 }
+
+@derive(std.Json)
+pub struct ReposAsk { pub reply_topic: str }
+
+@derive(std.Json)
+pub struct TreeAsk { pub reply_topic: str, pub repo_name: str, pub branch: Option<str> = .None, pub rel_path: str = "", pub recursive: bool = false }
+
+@derive(std.Json)
+pub struct OpenAsk {
+    pub reply_topic: str
+    pub repo_name: str
+    pub branch: str = ""
+    pub rel_path: str = ""
+    /// `pull`, `push` or `two_way`.
+    pub direction: str
+    pub compression_level: i32 = 3
+    pub expected_head: Option<str> = .None
+    /// The other can do the row in which nothing is lost.
+    pub stream: Option<Offer> = .None
+    /// The session of a push that was cut off.
+    pub resume_session: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ToldBranch { pub name: str, pub head_commit: str, pub last_commit_unix: Option<i64>, pub last_commit_author: str, pub last_commit_summary: str }
+
+@derive(std.Json)
+pub struct ToldRepo {
+    pub repo_name: str
+    pub description: str
+    pub mode: str
+    pub default_branch: str
+    pub branches: Vec<ToldBranch>
+    pub last_commit_unix: Option<i64>
+    pub includes: Vec<str>
+    pub excludes: Vec<str>
+    pub allow_delete: bool
+    pub require_commit: bool
+}
+
+@derive(std.Json)
+pub struct ReposTold { pub repos: Vec<ToldRepo> }
+
+@derive(std.Json)
+pub struct ToldFile { pub rel_path: str, pub is_dir: bool, pub size: u64, pub blake3: str, pub mode: u32, pub mtime_unix: Option<i64> = .None }
+
+@derive(std.Json)
+pub struct TreeTold { pub ok: bool, pub error: Option<str> = .None, pub entries: Vec<ToldFile> = [] }
+
+@derive(std.Json)
+pub struct Accepted {
+    pub effective_mode: str
+    pub head_commit: str
+    pub last_commit_unix: Option<i64>
+    pub max_block_bytes: u64 = MOST_DATA
+    pub allow_delete: bool
+    pub require_commit: bool
+    pub stream: Option<Offer>
+}
+
+/// For a refusal and for an end in the middle.
+@derive(std.Json)
+pub struct Because { pub code: str, pub reason: str }
+
+@derive(std.Json)
+pub struct ListAsk { pub paths: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+pub struct ListLine { pub rel_path: str, pub size: u64, pub blake3: str, pub mode: u32, pub mtime_unix: Option<i64> = .None }
+
+@derive(std.Json)
+pub struct ListTold { pub entries: Vec<ListLine> }
+
+@derive(std.Json)
+pub struct ListEnd { pub total_entries: u64, pub head_commit: str }
+
+@derive(std.Json)
+pub struct PullFile { pub file_id: u64, pub rel_path: str, pub have_blocks: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct PullPlan { pub files: Vec<PullFile> }
+
+@derive(std.Json)
+pub struct FileEnd { pub file_id: u64, pub total_size: u64, pub file_blake3: str, pub mode: u32 = 0o644 }
+
+@derive(std.Json)
+pub struct PushFile { pub file_id: u64, pub rel_path: str, pub size: u64, pub blake3: str, pub mode: u32 = 0o644 }
+
+@derive(std.Json)
+pub struct PushPlan { pub files: Vec<PushFile>, pub deletes: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct HaveBlocks { pub file_id: u64, pub blocks: Vec<str> }
+
+@derive(std.Json)
+pub struct PushTold {
+    pub ok: bool
+    pub accepted_file_ids: Vec<u64> = []
+    pub rejected_paths: Vec<str> = []
+    pub error: Option<str> = .None
+    pub complete_file_ids: Vec<u64> = []
+    pub have: Vec<HaveBlocks> = []
+}
+
+@derive(std.Json)
+pub struct CommitAsk { pub commit: bool = false, pub commit_message: Option<str> = .None, pub expected_head: Option<str> = .None }
+
+@derive(std.Json)
+pub struct CommitTold {
+    pub ok: bool
+    pub committed: bool = false
+    pub new_head_commit: str = ""
+    pub files_written: u64 = 0
+    pub files_deleted: u64 = 0
+    pub conflict_current_head: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+/// All before `ack_up_to` came; each pair in `missing_ranges` is the first and the last that did not.
+@derive(std.Json, Eq, Show)
+pub struct Missed { pub ack_up_to: u64, pub missing_ranges: Vec<Vec<u64>> = [] }
+
+/// `.None` for what is not in the form it should have.
+pub fn read_json<T: std.Json>(data: Vec<u8>) -> Option<T> { match (try std.json.decode_bytes<T>(data)) { .Ok(x) => .Some(x), .Err(_) => .None } }
+pub fn json_bytes<T: std.Json>(x: T) -> Vec<u8> { std.bytes.of_str(std.json.encode(x)) }

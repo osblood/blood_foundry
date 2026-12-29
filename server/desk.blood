@@ -1,0 +1,524 @@
+/// The sessions of web sync that go on now, and what came for each. Nothing here waits or sends.
+namespace foundry_server.websync
+
+/// More bytes than this are not promised by all pushes together, unless a push is alone.
+priv const MOST_STAGED: u64 = 4 * MOST_SESSION
+pub const MOST_FILE: u64 = 67_108_864
+pub const MOST_SESSION: u64 = 536_870_912
+/// What a push that was cut off had sent is kept so long, and so much of all of them.
+priv const KEPT_MS: i64 = 1_800_000
+priv const MOST_KEPT: u64 = MOST_SESSION
+priv const IDLE_MS: i64 = 300_000
+/// A push whose end was announced fails when nothing of it comes for so long.
+priv const STALL_S: i64 = 20
+priv const STALL_MS: i64 = STALL_S * 1000
+priv const MOST_PARTS: u32 = 64
+priv const MOST_JOINING: u64 = 4
+priv const MOST_REASONS: u64 = 10
+
+@derive(Copy, Eq, Show)
+pub enum Way { Pull, Push, Both }
+
+pub fn way_of(word: str) -> Option<Way> { match word { "pull" => .Some(.Pull), "push" => .Some(.Push), "two_way" => .Some(.Both), _ => .None } }
+pub fn Way.word(w: Way) -> str { match w { .Pull => "pull", .Push => "push", .Both => "two_way" } }
+
+/// Where the answers of a session go.
+pub struct To { pub id: str, pub session: Vec<u8>, pub hero: str, pub topic: str, pub level: i32 = 3, pub row: bool = false }
+
+/// What a session is about.
+pub struct About { pub person: str = "", pub repo: str, pub branch: str, pub scope: str, pub way: Way, pub web: Web, pub began: i64 = 0 }
+
+/// A file of which not all came yet. With the row it is written into `image`, which can begin as an
+/// older copy; without it the pieces come in any order.
+priv struct Half { priv image: Option<Vec<u8>> = .None, priv pieces: Map<u64, Vec<u8>> = Map.new(), priv got: u64 = 0, priv end: Option<FileEnd> = .None }
+
+priv struct Joining { priv word: Word, priv count: u32, priv parts: Map<u32, Vec<u8>> = Map.new() }
+
+pub struct Whole { pub path: str, pub data: Vec<u8> }
+
+pub struct Session {
+    pub to: To
+    pub about: About
+    priv out: Outgoing = Outgoing {}
+    priv sending: bool = false
+    priv busy: u64 = 0
+    priv inn: Option<Incoming> = .None
+    /// From a push that was cut off, by the hash that the file should have.
+    priv resumed: Map<str, Vec<u8>> = Map.new()
+    priv seen: Set<u64> = Set.new()
+    priv raw: u64 = 0
+    priv wire: u64 = 0
+    priv active: i64
+    priv planned: Map<u64, PushFile> = Map.new()
+    priv has_plan: bool = false
+    priv deletes: Vec<str> = []
+    priv halves: Map<u64, Half> = Map.new()
+    priv whole: Map<u64, Whole> = Map.new()
+    /// Why the push fails: the first reason.
+    priv wrong: Option<str> = .None
+    priv ask: Option<CommitAsk> = .None
+    priv data_at: i64
+    priv joining: Map<u64, Joining> = Map.new()
+}
+
+/// `window`: how many messages may be on their way, when the other can do the row.
+pub fn Session.new(to: To, about: About, window: Option<u64>, now: i64) -> Session {
+    // The number 0 of the other is what opened it.
+    let inn: Option<Incoming> = match window { .Some(w) => .Some(Incoming.new(w, 1, now)), .None => .None }
+    Session { to: To { row: window is .Some(_), ..to.clone() }, about: about.clone(), out: Outgoing { window }, inn: move inn, active: now, data_at: now }
+}
+
+priv fn Session.fails(mut s: Session, file: u64, why: str) {
+    if s.wrong is .Some(_) { return }
+    let path = match s.planned.get_view(file) { .Some(f) => f.rel_path.clone(), .None => "?" }
+    s.wrong = .Some("pushed file '$path': $why")
+}
+
+/// Whether what comes of this file is still of use.
+priv fn Session.wants(s: Session, file: u64) -> bool { s.wrong is .None && s.planned.contains(file) && !s.whole.contains(file) }
+
+priv fn Session.half(mut s: Session, file: u64) -> Half {
+    let h = s.halves.remove(file) ?? Half {}
+    if s.to.row && h.image is .None { h.image = .Some(Vec.zeroed_u8(s.size_of(file))) }
+    h
+}
+
+priv fn Session.size_of(s: Session, file: u64) -> u64 { match s.planned.get_view(file) { .Some(f) => f.size, .None => 0 } }
+
+pub fn Session.piece(mut s: Session, file: u64, at: u64, data: [u8], now: i64) {
+    if !s.wants(file) { return }
+    s.data_at = now
+    let size = s.size_of(file)
+    if at > size || data.len > size - at { s.fails(file, "block at offset $at (${data.len} bytes) reaches past the announced size of $size bytes"); return }
+    let h = s.half(file)
+    if h.image is .Some(_) {
+        let image = std.mem.replace(mut h.image, .None) ?? []
+        image.copy_from_slice(at, data, 0, data.len)
+        h.image = .Some(move image)
+        h.got += data.len
+    } else if !h.pieces.contains(at) {
+        if h.got + data.len > size { s.fails(file, "${h.got + data.len} bytes arrived, more than the announced size of $size bytes"); return }
+        h.got += data.len
+        h.pieces.insert(at, data.to_vec())
+    }
+    s.settle(file, move h)
+}
+
+pub fn Session.file_end(mut s: Session, e: FileEnd, now: i64) {
+    if !s.wants(e.file_id) { return }
+    s.data_at = now
+    let h = s.half(e.file_id)
+    if h.end is .None { h.end = .Some(e.clone()) }
+    s.settle(e.file_id, move h)
+}
+
+/// Checks a file once its end was said and all of it is here.
+priv fn Session.settle(mut s: Session, file: u64, move h: Half) {
+    let size = s.size_of(file)
+    let Half { image, pieces, got, end } = move h
+    let .Some(e) = end else { s.halves.insert(file, Half { image: move image, pieces: move pieces, got }); return }
+    if e.total_size != size { s.fails(file, "FileEnd gives ${e.total_size} bytes, the push plan announced $size bytes"); return }
+    let wanted = match s.planned.get_view(file) { .Some(f) => f.blake3.clone(), .None => "" }
+    match move image {
+        // In the row the end comes last.
+        .Some(data) => if blake3_hex(data) == wanted { s.complete(file, move data) } else { s.fails(file, "BLAKE3 of the file does not match the push plan") },
+        .None => {
+            if got < size { s.halves.insert(file, Half { image: .None, pieces: move pieces, got, end: .Some(e) }); return }
+            let data: Vec<u8> = Vec.with_capacity(size)
+            let starts = pieces.keys()
+            starts.sort()
+            for at in starts {
+                if at != data.len() { s.fails(file, "blocks overlap or leave a gap"); return }
+                if pieces.get_view(at) is .Some(p) { data.push_bytes(p.view_range(0, p.len())) }
+            }
+            if blake3_hex(data) == e.file_blake3 { s.complete(file, move data) } else { s.fails(file, "BLAKE3 of the received bytes does not match FileEnd") }
+        }
+    }
+}
+
+pub fn Session.complete(mut s: Session, file: u64, move data: Vec<u8>) {
+    let path = match s.planned.get_view(file) { .Some(f) => f.rel_path.clone(), .None => return }
+    match (try placed(s.about.scope, path)) { .Ok(p) => s.whole.insert(file, Whole { path: p.clone(), data: move data }), .Err(f) => s.fails(file, f.text) }
+}
+
+/// An empty file has no pieces, and its end can be all that comes of it.
+priv fn Session.is_due(s: Session) -> bool { s.ask is .Some(_) && (s.wrong is .Some(_) || s.whole.len() == s.planned.len()) }
+
+/// Its end was announced, and nothing of it comes any more.
+pub fn Session.check_stall(mut s: Session, now: i64) {
+    if s.ask is .None || s.is_due() || now - s.data_at < STALL_MS { return }
+    let open = [k for k in s.planned.keys() if !s.whole.contains(k)]
+    open.sort()
+    if open.len() == 0 { return }
+    let file = open[0]
+    let (got, ended): (u64, bool) = match s.halves.get_view(file) { .Some(h) => (h.got, h.end is .Some(_)), .None => (0, false) }
+    s.fails(file, "incomplete: $got of ${s.size_of(file)} bytes arrived${if ended { "" } else { " and no FileEnd" }}, no data for $STALL_S s")
+}
+
+/// The path in the repository of one that is told from `scope`.
+fn placed(scope: str, path: str) -> str fails { rpcbin.Fault } {
+    let p = tidy_path(path)?
+    if p.len() == 0 { fail foundry_server.refused("empty path") }
+    joined_path(scope, p)
+}
+
+/// Why this path may not be written, or "".
+priv fn refusal_of(f: Filter, scope: str, path: str) -> str {
+    let .Ok(p) = (try placed(scope, path)) else { return "is not a valid path" }
+    for hidden in [".foundry", ".git"] { if p == hidden || p.starts_with("$hidden/") { return "is a reserved path (.foundry/ or .git/)" } }
+    // A list of a large file, an upload and the notes of the trash are for the server alone.
+    if (try foundry_server.repo.check_client_path(p)) is .Err(_) { return "is a reserved path" }
+    if !f.allows(p, scope) { return "is excluded by the hoster PCRE include/exclude rules" }
+    ""
+}
+
+/// All that is wrong with a plan: the paths, and why.
+pub fn plan_faults(p: PushPlan, about: About, f: Filter) -> (Vec<str>, Vec<str>) {
+    let paths: Vec<str> = []
+    let whys: Vec<str> = []
+    let most = if about.web.max_file_bytes > 0 { about.web.max_file_bytes } else { MOST_FILE }
+    let total: u64 = 0
+    for x in p.files {
+        let why = refusal_of(f, about.scope, x.rel_path)
+        if why.len() == 0 && x.size > most { why = "is ${x.size} bytes, over the max_file_bytes limit of $most bytes" }
+        if why.len() > 0 { paths.push(x.rel_path.clone()); whys.push("'${x.rel_path}' $why") }
+        total = std.u64.saturating_add(total, x.size)
+    }
+    let whole = if about.web.max_session_bytes > 0 { about.web.max_session_bytes } else { MOST_SESSION }
+    if total > whole {
+        for x in p.files { paths.push(x.rel_path.clone()) }
+        whys.push("the files are $total bytes together, over the max_session_bytes limit of $whole bytes; push them in parts")
+    }
+    for d in p.deletes {
+        let why = if about.web.allow_delete { refusal_of(f, about.scope, d) } else { "cannot be deleted: allow_delete is off" }
+        if why.len() > 0 { paths.push(d.clone()); whys.push("delete '$d' $why") }
+    }
+    (paths, whys)
+}
+
+priv fn told_faults(whys: Vec<str>) -> str {
+    let some = whys.slice(0, std.num.min(whys.len(), MOST_REASONS))
+    let out = "push refused: ${std.text.join(some, "; ")}"
+    if whys.len() > MOST_REASONS { out.push("; and ${whys.len() - MOST_REASONS} more") }
+    out
+}
+
+/// What a push had sent when it was cut off.
+priv struct Kept { priv id: str, priv place: str, priv images: Map<str, Vec<u8>>, priv bytes: u64, priv at: i64 }
+
+/// Who pushes where: only the same Hero goes on with a push, and to the same place.
+priv fn Session.place(s: Session) -> str { "${s.to.hero}\n${s.about.repo}\n${s.about.branch}\n${s.about.scope}" }
+
+priv fn Session.images(move s: Session) -> Map<str, Vec<u8>> {
+    let Session { resumed, wrong, whole, halves, planned, .. } = move s
+    let out = move resumed
+    if wrong is .Some(_) { return out }
+    let files = move planned
+    let (done, half) = (move whole, move halves)
+    for file in files.keys() {
+        let .Some(f) = files.get_cloned(file) else { continue }
+        if done.remove(file) is .Some(w) { out.insert(f.blake3.clone(), w.data) }
+        else if half.remove(file) is .Some(h) && h.image is .Some(data) { out.insert(f.blake3.clone(), data) }
+    }
+    out
+}
+
+pub struct DeskState {
+    pub timing: Timing = Timing {}
+    priv open: Map<str, Session> = Map.new()
+    priv kept: Vec<Kept> = []
+    pub total: u64 = 0
+    pub raw: u64 = 0
+    pub wire: u64 = 0
+}
+
+/// To be sent for a session.
+pub struct Due { pub to: To, pub missed: Option<Missed>, pub again: Option<Vec<u8>> }
+
+@derive(Copy, Eq, Show)
+pub enum Turn { Gone, Wait, Yours(u64) }
+
+pub struct Ready { pub to: To, pub about: About, pub files: Vec<Whole>, pub deletes: Vec<str>, pub ask: CommitAsk, pub wrong: Option<str> }
+
+pub fn DeskState.new() -> DeskState { DeskState {} }
+/// Other times, for a test.
+pub fn DeskState.with_timing(t: Timing) -> DeskState { DeskState { timing: t } }
+pub fn DeskState.has(d: DeskState, id: str) -> bool { d.open.contains(id) }
+pub fn DeskState.count(d: DeskState) -> u64 { d.open.len() }
+pub fn DeskState.has_rows(d: DeskState) -> bool { d.open.values_view().any({ s => s.to.row }) }
+
+/// Where the answers of a session go, or a place without a topic when there is none.
+pub fn DeskState.to_of(d: DeskState, id: str) -> To { match d.open.get_view(id) { .Some(s) => s.to.clone(), .None => To { id: id.clone(), session: [], hero: "", topic: "" } } }
+
+/// Takes out the session when it is one with this Hero. `keep` puts it back.
+priv fn DeskState.out(mut d: DeskState, id: str, hero: str) -> Option<Session> {
+    let own = match d.open.get_view(id) { .Some(s) => s.to.hero == hero, .None => false }
+    if own { d.open.remove(id) } else { .None }
+}
+
+priv fn DeskState.keep(mut d: DeskState, move s: Session) { let id = s.to.id.clone(); d.open.insert(id, move s) }
+
+/// False when it is open already: that one goes on. `resume`: the push that this one goes on with.
+pub fn DeskState.begin(mut d: DeskState, move s: Session, resume: Option<str>, now: i64) -> bool {
+    if d.open.contains(s.to.id) { return false }
+    if resume is .Some(old) && s.to.row && !(s.about.way is .Pull) { s.resumed = d.taken_over(old, s.place(), now) }
+    d.total += 1
+    d.keep(move s)
+    true
+}
+
+priv fn DeskState.taken_over(mut d: DeskState, id: str, place: str, now: i64) -> Map<str, Vec<u8>> {
+    let same = match d.open.get_view(id) { .Some(s) => s.place() == place, .None => false }
+    if same && d.open.remove(id) is .Some(s) { return s.images() }
+    d.kept.retain() { k => now - k.at < KEPT_MS }
+    let .Some(i) = d.kept.find_index({ k => k.id == id && k.place == place }) else { return Map.new() }
+    match (try d.kept.remove(i)) { .Ok(k) => k.images, .Err(_) => Map.new() }
+}
+
+/// Ends it. What a push had sent is kept for the next try when `keep`.
+pub fn DeskState.end(mut d: DeskState, id: str, hero: str, keep: bool, now: i64) {
+    let .Some(s) = d.out(id, hero) else { return }
+    if !keep { return }
+    let place = s.place()
+    let images = s.images()
+    d.kept.retain() { k => now - k.at < KEPT_MS }
+    if images.len() == 0 { return }
+    let bytes: u64 = 0
+    for x in images.values_view() { bytes += x.len() }
+    d.kept.push(Kept { id: id.clone(), place, images: move images, bytes, at: now })
+    let all: u64 = 0
+    for k in d.kept { all += k.bytes }
+    let drop: u64 = 0
+    while all > MOST_KEPT && drop < d.kept.len() { all -= d.kept[drop].bytes; drop += 1 }
+    d.kept.drop_front(drop)
+}
+
+/// After the last answer. With the row it stays until the other says that it came.
+pub fn DeskState.after_answer(mut d: DeskState, id: str) { if d.open.get_view(id) is .Some(s) && !s.to.row { let _ = d.open.remove(id) } }
+
+pub fn DeskState.touch(mut d: DeskState, id: str, hero: str, now: i64) { if d.out(id, hero) is .Some(s) { s.active = now; d.keep(move s) } }
+
+/// Puts a message of a session with the row in its place. `.None`: there is no such session.
+pub fn DeskState.in_row(mut d: DeskState, f: Frame, id: str, hero: str, now: i64) -> Option<Vec<Frame>> {
+    let .Some(s) = d.out(id, hero) else { return .None }
+    let out: Option<Vec<Frame>> = .None
+    if s.inn is .Some(_) {
+        // The end is the end, whatever still misses.
+        if f.word is .Done { out = .Some([f.clone()]) } else {
+            let .Some(r) = std.mem.replace(mut s.inn, .None) else { return .None }
+            out = .Some(r.take(f, now, d.timing))
+            s.inn = .Some(move r)
+        }
+    }
+    d.keep(move s)
+    out
+}
+
+/// Whether this number came before, in a session without the row.
+pub fn DeskState.is_double(mut d: DeskState, id: str, hero: str, seq: u64) -> bool {
+    if seq == NO_NUMBER { return false }
+    let .Some(s) = d.out(id, hero) else { return false }
+    let is_new = s.seen.insert(seq)
+    d.keep(move s)
+    !is_new
+}
+
+/// The whole of what was sent in more frames, once all are here. Fails with the reason to end it.
+pub fn DeskState.joined(mut d: DeskState, f: Frame, id: str, hero: str) -> Result<Option<Vec<u8>>, str> {
+    if f.parts > MOST_PARTS { return .Err("${f.word} spans ${f.parts} blocks, over the limit of $MOST_PARTS (64 MiB)") }
+    if f.part >= f.parts || f.seq < f.part.to_u64() { return .Err("malformed ${f.word}: block ${f.part} of ${f.parts}") }
+    let first = f.seq - f.part.to_u64()
+    let .Some(s) = d.out(id, hero) else { return .Ok(.None) }
+    let told = s.join(f, first)
+    d.keep(move s)
+    told
+}
+
+priv fn Session.join(mut s: Session, f: Frame, first: u64) -> Result<Option<Vec<u8>>, str> {
+    if !s.joining.contains(first) && s.joining.len() >= MOST_JOINING { return .Err("more than $MOST_JOINING multi-block payloads in flight") }
+    let j = s.joining.remove(first) ?? Joining { word: f.word, count: f.parts }
+    if j.word != f.word || j.count != f.parts { return .Err("malformed ${f.word}: blocks disagree on kind or count") }
+    j.parts.insert(f.part, f.data.clone())
+    if j.parts.len() < j.count.to_u64() { s.joining.insert(first, move j); return .Ok(.None) }
+    let out: Vec<u8> = []
+    for i in 0..j.count { if j.parts.get_view(i) is .Some(p) { out.push_bytes(p.view_range(0, p.len())) } }
+    .Ok(.Some(out))
+}
+
+/// Reads for this session: where to send, and what it is about. It counts as work until `rests`.
+pub fn DeskState.works(mut d: DeskState, id: str, hero: str) -> Option<(To, About)> {
+    let .Some(s) = d.out(id, hero) else { return .None }
+    s.busy += 1
+    let out = (s.to.clone(), s.about.clone())
+    d.keep(move s)
+    .Some(out)
+}
+
+pub fn DeskState.rests(mut d: DeskState, to: To, raw: u64, wire: u64, now: i64) {
+    d.raw += raw
+    d.wire += wire
+    let .Some(s) = d.out(to.id, to.hero) else { return }
+    if s.busy > 0 { s.busy -= 1 }
+    s.raw += raw
+    s.wire += wire
+    s.active = now
+    d.keep(move s)
+}
+
+/// One message at a time: its frames have numbers that follow each other.
+pub fn DeskState.turn(mut d: DeskState, to: To, frames: u64) -> Turn {
+    let .Some(s) = d.out(to.id, to.hero) else { return .Gone }
+    let out: Turn = .Wait
+    if !s.sending { s.sending = true; out = .Yours(s.out.next); s.out.next += frames }
+    d.keep(move s)
+    out
+}
+
+pub fn DeskState.turn_over(mut d: DeskState, to: To) { if d.out(to.id, to.hero) is .Some(s) { s.sending = false; d.keep(move s) } }
+
+/// Whether one more may be on its way.
+pub fn DeskState.has_room(d: DeskState, to: To) -> Turn { match d.open.get_view(to.id) { .Some(s) => if s.out.has_room() { .Yours(0) } else { .Wait }, .None => .Gone } }
+
+pub fn DeskState.sent(mut d: DeskState, to: To, seq: u64, data: Vec<u8>, now: i64) { if d.out(to.id, to.hero) is .Some(s) { s.out.keep(seq, data, now); d.keep(move s) } }
+
+pub fn DeskState.kept_answer(d: DeskState, id: str) -> Option<(To, Vec<u8>)> {
+    let .Some(s) = d.open.get_view(id) else { return .None }
+    match s.out.kept(0) { .Some(data) => .Some((s.to.clone(), data)), .None => .None }
+}
+
+/// The other says what came, and what it misses.
+pub fn DeskState.told(mut d: DeskState, id: str, hero: str, m: Missed, now: i64) -> Vec<Due> {
+    let .Some(s) = d.out(id, hero) else { return [] }
+    let out: Vec<Due> = []
+    for data in s.out.told(m, now) { out.push(Due { to: s.to.clone(), missed: .None, again: .Some(data.clone()) }) }
+    d.keep(move s)
+    out
+}
+
+/// What has to be sent now in the rows, or in one of them; and those whose other side is silent.
+pub fn DeskState.due(mut d: DeskState, only: Option<str>, now: i64) -> (Vec<Due>, Vec<(To, str)>) {
+    let out: Vec<Due> = []
+    let gone: Vec<(To, str)> = []
+    let ids: Vec<str> = match only { .Some(id) => [id.clone()], .None => d.open.keys() }
+    for id in ids {
+        let .Some(s) = d.open.remove(id) else { continue }
+        let .Some(r) = std.mem.replace(mut s.inn, .None) else { d.keep(move s); continue }
+        let told = try due_of(mut r, mut s.out, now, d.timing, s.busy > 0)
+        match told {
+            .Ok((missed, again)) => if missed is .Some(_) || again is .Some(_) { out.push(Due { to: s.to.clone(), missed: missed.clone(), again: again.clone() }) },
+            .Err(e) => gone.push((s.to.clone(), e.why.clone())),
+        }
+        s.inn = .Some(move r)
+        d.keep(move s)
+    }
+    (out, gone)
+}
+
+priv fn due_of(mut r: Incoming, mut o: Outgoing, now: i64, t: Timing, busy: bool) -> (Option<Missed>, Option<Vec<u8>>) fails { Silent } {
+    let missed = r.due(now, t, busy)?
+    (missed, o.due(now, t)?)
+}
+
+/// Looks at a plan, and takes it when nothing is wrong. `.None`: one was taken already.
+pub fn DeskState.plan(mut d: DeskState, to: To, p: PushPlan, may_write: bool, faults: (Vec<str>, Vec<str>), now: i64) -> Option<PushTold> {
+    let others: u64 = 0
+    for s in d.open.values_view() { if s.to.id != to.id { for f in s.planned.values_view() { others = std.u64.saturating_add(others, f.size) } } }
+    let total = others
+    for f in p.files { total = std.u64.saturating_add(total, f.size) }
+    let .Some(s) = d.out(to.id, to.hero) else { return .None }
+    if s.has_plan { d.keep(move s); return .None }
+    let out: PushTold = if s.about.way is .Pull || !may_write { PushTold { ok: false, error: .Some("write not permitted (read_only or unauthorized)") } }
+        else if others > 0 && total > MOST_STAGED { PushTold { ok: false, error: .Some("this Foundry is busy with other pushes; try again later") } }
+        else if faults.1.len() > 0 { PushTold { ok: false, rejected_paths: faults.0.clone(), error: .Some(told_faults(faults.1)) } }
+        else {
+            for f in p.files { s.planned.insert(f.file_id, f.clone()) }
+            s.deletes = p.deletes.clone()
+            s.has_plan = true
+            s.data_at = now
+            PushTold { ok: true, accepted_file_ids: [f.file_id for f in p.files] }
+        }
+    d.keep(move s)
+    .Some(out)
+}
+
+pub fn DeskState.take_resumed(mut d: DeskState, to: To) -> Map<str, Vec<u8>> {
+    let .Some(s) = d.out(to.id, to.hero) else { return Map.new() }
+    let out = std.mem.replace(mut s.resumed, Map.new())
+    d.keep(move s)
+    out
+}
+
+/// A file that is here already: all of it, or a copy of which only some blocks are other ones.
+pub fn DeskState.has_copy(mut d: DeskState, to: To, file: u64, move data: Vec<u8>, whole: bool) {
+    let .Some(s) = d.out(to.id, to.hero) else { return }
+    if whole { s.complete(file, move data) } else { s.halves.insert(file, Half { image: .Some(move data) }) }
+    d.keep(move s)
+}
+
+/// Each of these is true when the push can be put in the repository, or has failed.
+pub fn DeskState.piece(mut d: DeskState, id: str, hero: str, data: Vec<u8>, now: i64) -> bool {
+    let .Some((file, at)) = piece_head(data) else { return false }
+    let .Some(s) = d.out(id, hero) else { return false }
+    s.piece(file, at, data[PIECE_HEAD..data.len()], now)
+    let due = s.is_due()
+    d.keep(move s)
+    due
+}
+
+pub fn DeskState.file_end(mut d: DeskState, id: str, hero: str, e: FileEnd, now: i64) -> bool {
+    let .Some(s) = d.out(id, hero) else { return false }
+    s.file_end(e, now)
+    let due = s.is_due()
+    d.keep(move s)
+    due
+}
+
+/// It can come before the last pieces.
+pub fn DeskState.commit(mut d: DeskState, id: str, hero: str, ask: CommitAsk) -> bool {
+    let .Some(s) = d.out(id, hero) else { return false }
+    s.ask = .Some(ask.clone())
+    let due = s.is_due()
+    d.keep(move s)
+    due
+}
+
+/// All that a push sent, once.
+pub fn DeskState.ready(mut d: DeskState, id: str) -> Option<Ready> {
+    let .Some(s) = d.open.remove(id) else { return .None }
+    let .Some(ask) = s.ask.clone() else { d.keep(move s); return .None }
+    s.ask = .None
+    s.busy += 1
+    let whole = std.mem.replace(mut s.whole, Map.new())
+    let files: Vec<Whole> = []
+    for k in whole.keys() { if whole.remove(k) is .Some(w) { files.push(move w) } }
+    let out = Ready { to: s.to.clone(), about: s.about.clone(), files: move files, deletes: s.deletes.clone(), ask, wrong: s.wrong.clone() }
+    s.planned.clear()
+    s.halves.clear()
+    s.deletes = []
+    d.keep(move s)
+    .Some(move out)
+}
+
+/// Pushes that wait in vain, and sessions of which nothing was heard for long. Those end here.
+pub fn DeskState.old(mut d: DeskState, now: i64) -> (Vec<str>, Vec<To>) {
+    let due: Vec<str> = []
+    let gone: Vec<To> = []
+    d.kept.retain() { k => now - k.at < KEPT_MS }
+    for id in d.open.keys() {
+        let .Some(s) = d.open.remove(id) else { continue }
+        s.check_stall(now)
+        if s.is_due() { due.push(id.clone()) }
+        if now - s.active >= IDLE_MS { gone.push(s.to.clone()) }
+        d.keep(move s)
+    }
+    for to in gone { d.end(to.id, to.hero, true, now) }
+    (due, gone)
+}
+
+pub fn DeskState.told_sessions(d: DeskState) -> Vec<WebSyncSessionInfo> {
+    [WebSyncSessionInfo {
+        session_id: s.to.id.clone(), peer_pubkey: s.to.hero.clone(), peer_person: if s.about.person.len() > 0 { .Some(s.about.person.clone()) } else { .None },
+        repo_name: s.about.repo.clone(), branch: s.about.branch.clone(), rel_path: s.about.scope.clone(), direction: s.about.way.word(),
+        bytes_raw: s.raw, bytes_wire: s.wire, started_at: rpcbin.Time { secs: s.about.began },
+    } for s in d.open.values_view()]
+}

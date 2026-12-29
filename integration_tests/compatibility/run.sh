@@ -11,13 +11,15 @@ rust=$CARGO_TARGET_DIR/release/foundry_interop
 root=$here/../..
 blood=$root/target/interop
 core=$root/../hero_foundry/crates/hero_foundry_core/src
+web=$root/../hero_foundry/crates/hero_foundry_websync/src
 # What is tested is the checkout beside this one, not what is on the Forge.
 # Cargo waits for every other build on this box, so it only runs when the Rust side changed.
-if [ ! -e "$rust" ] || [ -n "$(find "$core" "$here/rust/src" "$here/rust/Cargo.toml" -newer "$rust" -name '*.*' -type f | head -1)" ]; then
+if [ ! -e "$rust" ] || [ -n "$(find "$core" "$web" "$here/rust/src" "$here/rust/Cargo.toml" -newer "$rust" -name '*.*' -type f | head -1)" ]; then
     # In a copy: this writes the lock for the local checkout, and the one in git names the Forge.
     mkdir -p "$root/target/interop_rust"; cp -rp "$here/rust/." "$root/target/interop_rust"
     (cd "$root/target/interop_rust" && nice -n 10 cargo build --release --offline --quiet -j 5 \
-        --config "patch.'https://forge.ourworld.tf/lhumina_code/hero_foundry.git'.hero_foundry_core.path='$core/..'") & cargo=$!
+        --config "patch.'https://forge.ourworld.tf/lhumina_code/hero_foundry.git'.hero_foundry_core.path='$core/..'" \
+        --config "patch.'https://forge.ourworld.tf/lhumina_code/hero_foundry.git'.hero_foundry_websync.path='$web/..'") & cargo=$!
 fi
 (cd "$root" && blood build foundry_interop.main -o target/interop)
 # A build that failed must not leave the test to an old program.
@@ -186,6 +188,15 @@ pair_syncs() { # PAIR: who begins, and who answers
     meet shared_behind yes bob yes
 }
 
+# Files over web sync: the client of Rust, and the foundry of Blood.
+webs() {
+    w=$dir/webs; mkdir -p "$w/root/r"
+    "$blood" make "$w/root/r/db.foundry"
+    timeout 100 "$rust" web "$blood" "$w/root" "$w" || fail "web sync"
+    "$rust" show "$w/root/r/db.foundry" "$w/root/store" > /dev/null || fail "what web sync wrote"
+    "$blood" check "$w/root/r/db.foundry" "$w/root/store"; sqlite_ok "$w/root/r/db.foundry"
+}
+
 # Both write to one repository and one store at the same time.
 together() {
     n=${1:-60}; both=$dir/both$n
@@ -230,6 +241,7 @@ small
 large
 moved
 synced
+webs
 together
 killed
 if [ "${1:-}" = big ]; then

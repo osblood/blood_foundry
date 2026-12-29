@@ -56,10 +56,10 @@ test "what a door lets through" {
     let own = mark("f")
     let rules = join_rules(own)
     let new = door([], mark("1"), rules) ?? foundry_server.others.AccessGrant {}
-    assert new.subject == mark("1") && !new.admin && ["${r.r#service}/${r.domain}/${r.method}" for r in new.access] == ["blood_foundry/repo/repo_share_join", "hero_router/messages/foundry.sync.ffffffffffffffff"]
+    assert new.subject == mark("1") && !new.admin && ["${r.r#service}/${r.domain}/${r.method}" for r in new.access] == ["blood_foundry/repo/repo_share_join", "hero_router/messages/foundry.sync.ffffffffffffffff", "hero_router/messages/foundry.websync.ffffffffffffffff"]
     let kept = foundry_server.others.AccessGrant { subject: mark("A").upper(), sid: .Some("7"), note: .Some("mine"), access: [reply_rule(own), foundry_server.others.AccessRule { r#service: "x", domain: "y", method: "z" }] }
     let more = door([kept.clone()], mark("a"), rules) ?? foundry_server.others.AccessGrant {}
-    assert more.sid == .Some("7") && more.note == .Some("mine") && more.access.len() == 3
+    assert more.sid == .Some("7") && more.note == .Some("mine") && more.access.len() == 4
     assert door([more], mark("a"), rules) is .None && door([foundry_server.others.AccessGrant { admin: true, ..kept }], mark("a"), rules) is .None
 }
 

@@ -1,0 +1,515 @@
+/// Web sync with other Heroes: what a repository shows is listed, fetched and changed over
+/// hero_router's messages. This side only answers.
+namespace foundry_server.websync
+
+/// What takes long. It is done beside the hearing, so that nobody waits for another.
+pub enum Errand {
+    Repos { to: To, person: str }
+    Tree { to: To, person: str, ask: TreeAsk }
+    Open { to: To, person: str, ask: OpenAsk }
+    Plan { to: To, about: About, plan: PushPlan }
+    Commit { id: str }
+    List { to: To, about: About, ask: ListAsk }
+    Pull { to: To, about: About, plan: PullPlan }
+}
+
+/// The desk as the methods see it.
+pub shareable service Desk {
+    fn ask(e: Errand)
+    fn sessions() -> Vec<WebSyncSessionInfo>
+    /// Now, in all, and the bytes before and after packing.
+    fn counts() -> (u64, u64, u64, u64)
+}
+
+/// Pulls and lists have their own tasks: they wait for the other side, and the rest should not.
+pub layer Desk.Here(desk: std.sync.Mutex<DeskState>, quick: std.sync.Channel<Errand>, long: std.sync.Channel<Errand>): Desk {
+    fn ask(e: Errand) {
+        let _ = match e { .List { .. } | .Pull { .. } => std.sync.Channel.try_send(long, e.clone()), _ => std.sync.Channel.try_send(quick, e.clone()) }
+    }
+    fn sessions() -> Vec<WebSyncSessionInfo> { desk.with({ mut d => d.told_sessions() }) }
+    fn counts() -> (u64, u64, u64, u64) { desk.with({ mut d => (d.count(), d.total, d.raw, d.wire) }) }
+}
+
+/// The topic for web sync of this foundry. The one of hero_foundry is another, so both can be here.
+pub fn topic_of(fingerprint: str) -> str { "foundry.websync.${fingerprint[0..std.num.min(16, fingerprint.len())]}" }
+
+priv const ROOM_MS: i64 = 5
+priv const TICK_MS: i64 = 100
+priv const REST_MS: i64 = 500
+priv const TIDY_MS: i64 = 5000
+
+priv fn over() -> foundry.Error { .Sync("the session was closed") }
+priv fn pause(ms: i64) needs { std.tasks.Tasks } fails { foundry.Error } { std.tasks.sleep(std.time.millis(ms)) catch { _ => fail .Sync("this foundry stops") } }
+priv fn clock() -> i64 needs { std.sys.Clock } { foundry_server.sync.clock_ms() }
+
+// Sending.
+
+/// Sends one message of a session, and gives the bytes before and after packing. It waits as long
+/// as too many are on their way.
+priv fn say(desk: std.sync.Mutex<DeskState>, to: To, word: Word, data: Vec<u8>) -> (u64, u64)
+    needs { foundry_server.sync.Bus, std.sys.Clock, std.tasks.Tasks, zstd.Zstd } fails { foundry.Error }
+{
+    let first: u64 = 0
+    loop {
+        match desk.with({ mut d => d.turn(to, frames_for(data.len())) }) { .Gone => fail over(), .Wait => pause(ROOM_MS)?, .Yours(seq) => { first = seq; break } }
+    }
+    let went = try said(desk, to, word, data, first)
+    desk.with({ mut d => d.turn_over(to) })
+    went?
+}
+
+priv fn said(desk: std.sync.Mutex<DeskState>, to: To, word: Word, data: Vec<u8>, first: u64) -> (u64, u64)
+    needs { foundry_server.sync.Bus, std.sys.Clock, std.tasks.Tasks, zstd.Zstd } fails { foundry.Error }
+{
+    let wire: u64 = 0
+    for i in 0..frames_for(data.len()) {
+        loop { match desk.with({ mut d => d.has_room(to) }) { .Gone => fail over(), .Wait => pause(ROOM_MS)?, .Yours(_) => break } }
+        let (bytes, n) = frame_of(to.session, first, word, data, i).bytes(to.level)
+        wire += n
+        if to.row {
+            let now = clock()
+            desk.with({ mut d => d.sent(to, first + i, bytes, now) })
+            // When the router refuses it, it is as one that was lost, and sent again.
+            send_quiet(to, bytes)
+        } else { let _ = foundry_server.sync.Bus.publish(to.hero, to.topic, bytes)? }
+    }
+    (data.len(), wire)
+}
+
+priv fn send_quiet(to: To, bytes: Vec<u8>) needs { foundry_server.sync.Bus } { let _ = foundry_server.sync.Bus.publish(to.hero, to.topic, bytes) catch { _ => return } }
+
+/// An answer that is no part of a session.
+priv fn answer_once(to: To, word: Word, data: Vec<u8>) needs { foundry_server.sync.Bus, zstd.Zstd } {
+    for i in 0..frames_for(data.len()) { send_quiet(to, frame_of(to.session, 0, word, data, i).bytes(3).0) }
+}
+
+/// Tells the other why the session ends here.
+priv fn end_with(desk: std.sync.Mutex<DeskState>, to: To, code: str, why: str, keep: bool) needs { foundry_server.sync.Bus, std.sys.Clock, zstd.Zstd } {
+    // One that is over already: the other knows.
+    if !desk.with({ mut d => d.has(to.id) }) { return }
+    tell_end(desk, to, code, why)
+    let now = clock()
+    desk.with({ mut d => d.end(to.id, to.hero, keep, now) })
+}
+
+priv fn tell_end(desk: std.sync.Mutex<DeskState>, to: To, code: str, why: str) needs { foundry_server.sync.Bus, zstd.Zstd } {
+    let data = json_bytes(Because { code: code.clone(), reason: why.clone() })
+    let f = aside_of(to.session, .Abort, data)
+    // One without the row drops a number that it saw, and does not know those outside it.
+    if !to.row { f.aside = false; f.seq = match desk.with({ mut d => d.turn(to, 1) }) { .Yours(n) => n, _ => NO_NUMBER - 1 } }
+    send_quiet(to, f.bytes(to.level).0)
+}
+
+/// Sends what has to be sent now in the rows, or in one.
+priv fn tend(desk: std.sync.Mutex<DeskState>, only: Option<str>) needs { foundry_server.sync.Bus, std.sys.Clock, zstd.Zstd } {
+    let now = clock()
+    let (due, gone) = desk.with({ mut d => d.due(only, now) })
+    for x in due { send_due(x) }
+    for (to, why) in gone { end_with(desk, to, "ConnectionLost", why, true) }
+}
+
+priv fn send_due(x: Due) needs { foundry_server.sync.Bus, zstd.Zstd } {
+    if x.missed is .Some(m) { send_quiet(x.to, aside_of(x.to.session, .Missed, json_bytes(m)).bytes(x.to.level).0) }
+    if x.again is .Some(data) { send_quiet(x.to, data) }
+}
+
+/// The clock of the rows. It rests while there are none.
+pub fn tend_all(desk: std.sync.Mutex<DeskState>) needs { foundry_server.sync.Bus, std.sys.Clock, std.tasks.Tasks, zstd.Zstd } {
+    while (try std.tasks.sleep(std.time.millis(if desk.with({ mut d => d.has_rows() }) { TICK_MS } else { REST_MS }))) is .Ok(_) { tend(desk, .None) }
+}
+
+// Hearing.
+
+/// Hears what comes for web sync until the task is ended.
+pub fn hear_web(desk: std.sync.Mutex<DeskState>) needs { Desk, foundry_server.sync.Bus, foundry_server.sync.Hub, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, zstd.Zstd } {
+    let topic = topic_of(foundry_server.sync.Hub.own())
+    let tidied = clock()
+    while !std.tasks.scope_cancelled() {
+        match (try foundry_server.sync.Bus.next(topic)) {
+            .Ok(.Some(c)) => heard(desk, c),
+            .Ok(.None) => {},
+            .Err(e) => {
+                if std.tasks.scope_cancelled() { return }
+                if foundry_server.sync.Hub.is_news("web receive") { std.sys.Stdio.eprintln("web sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
+                if (try std.tasks.sleep(std.time.millis(500))) is .Err(_) { return }
+            },
+        }
+        if clock() - tidied >= TIDY_MS { tidied = clock(); tidy(desk) }
+    }
+}
+
+priv fn tidy(desk: std.sync.Mutex<DeskState>) needs { Desk, foundry_server.sync.Bus, std.sys.Clock, zstd.Zstd } {
+    let now = clock()
+    let (due, gone) = desk.with({ mut d => d.old(now) })
+    for id in due { Desk.ask(.Commit { id: id.clone() }) }
+    for to in gone { send_quiet(to, aside_of(to.session, .Abort, json_bytes(Because { code: "IdleTimeout", reason: "session closed after 300 s without messages" })).bytes(to.level).0) }
+}
+
+pub fn heard(desk: std.sync.Mutex<DeskState>, c: foundry_server.sync.Came) needs { Desk, foundry_server.sync.Bus, std.sys.Clock, zstd.Zstd } {
+    let .Ok((f, wire)) = (try Frame.parse(c.data)) else { return }
+    let id = std.enc.hex_str(f.session)
+    let now = clock()
+    let raw = f.data.len()
+    desk.with({ mut d => d.raw += raw; d.wire += wire; d.touch(id, c.from, now) })
+    if f.word is .Missed {
+        if read_json<Missed>(f.data) is .Some(m) { for x in desk.with({ mut d => d.told(id, c.from, m, now) }) { send_due(x) } }
+        return
+    }
+    let row: Option<Vec<Frame>> = if f.word is .Abort { .None } else { desk.with({ mut d => d.in_row(f, id, c.from, now) }) }
+    match row {
+        .Some(ready) => {
+            // It opens again: the answer to that did not come there.
+            if ready.len() == 0 && f.word is .Open && desk.with({ mut d => d.kept_answer(id) }) is .Some((to, data)) { send_quiet(to, data) }
+            for x in ready { read_one(desk, c, x, id) }
+            tend(desk, .Some(id))
+        },
+        .None => if !desk.with({ mut d => d.is_double(id, c.from, f.seq) }) { read_one(desk, c, f, id) },
+    }
+}
+
+priv fn read_one(desk: std.sync.Mutex<DeskState>, c: foundry_server.sync.Came, f: Frame, id: str) needs { Desk, foundry_server.sync.Bus, std.sys.Clock, zstd.Zstd } {
+    let data = f.data.clone()
+    if f.parts > 1 {
+        match desk.with({ mut d => d.joined(f, id, c.from) }) {
+            .Ok(.Some(whole)) => data = whole.clone(),
+            .Ok(.None) => return,
+            .Err(why) => { end_with(desk, desk.with({ mut d => d.to_of(id) }), "PayloadRefused", why, false); return },
+        }
+    }
+    let now = clock()
+    let to = To { id: id.clone(), session: f.session.clone(), hero: c.from.clone(), topic: "" }
+    match f.word {
+        .ReposAsk => if read_json<ReposAsk>(data) is .Some(a) { Desk.ask(.Repos { to: To { topic: a.reply_topic.clone(), ..to }, person: c.person.clone() }) },
+        .TreeAsk => if read_json<TreeAsk>(data) is .Some(a) { Desk.ask(.Tree { to: To { topic: a.reply_topic.clone(), ..to }, person: c.person.clone(), ask: a }) },
+        .Open => if !desk.with({ mut d => d.has(id) }) && read_json<OpenAsk>(data) is .Some(a) {
+            Desk.ask(.Open { to: To { topic: a.reply_topic.clone(), level: std.num.max(1i32, std.num.min(a.compression_level, 9i32)), ..to }, person: c.person.clone(), ask: a })
+        },
+        .ListAsk => { let ask = read_json<ListAsk>(data) ?? ListAsk {}; if desk.with({ mut d => d.works(id, c.from) }) is .Some((t, about)) { Desk.ask(.List { to: t.clone(), about: about.clone(), ask }) } },
+        .Pull => if read_json<PullPlan>(data) is .Some(plan) && desk.with({ mut d => d.works(id, c.from) }) is .Some((t, about)) { Desk.ask(.Pull { to: t.clone(), about: about.clone(), plan }) },
+        .Push => if read_json<PushPlan>(data) is .Some(plan) && desk.with({ mut d => d.works(id, c.from) }) is .Some((t, about)) { Desk.ask(.Plan { to: t.clone(), about: about.clone(), plan }) },
+        .Piece => if desk.with({ mut d => d.piece(id, c.from, data, now) }) { Desk.ask(.Commit { id: id.clone() }) },
+        .FileEnd => if read_json<FileEnd>(data) is .Some(e) && desk.with({ mut d => d.file_end(id, c.from, e, now) }) { Desk.ask(.Commit { id: id.clone() }) },
+        .Commit => if read_json<CommitAsk>(data) is .Some(a) && desk.with({ mut d => d.commit(id, c.from, a) }) { Desk.ask(.Commit { id: id.clone() }) },
+        .Done | .Abort => desk.with({ mut d => d.end(id, c.from, false, now) }),
+        _ => {}
+    }
+}
+
+// The errands.
+
+priv fn errands(desk: std.sync.Mutex<DeskState>, jobs: std.sync.Channel<Errand>)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    while (try std.sync.Channel.recv(jobs)) is .Ok(e) { do_errand(desk, e) }
+}
+
+/// So many tasks that do them, until the task is ended.
+pub fn labor(desk: std.sync.Mutex<DeskState>, jobs: std.sync.Channel<Errand>, n: u64)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    if n <= 1 { errands(desk, jobs); return }
+    scope {
+        let one = fork { errands(desk, jobs) }
+        labor(desk, jobs, n - 1)
+        std.tasks.Task.cancel(move one)
+    }
+}
+
+pub fn do_errand(desk: std.sync.Mutex<DeskState>, e: Errand)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    match e {
+        .Repos { to, person } => answer_once(to, .Repos, json_bytes(ReposTold { repos: repos_for(to.hero, person) })),
+        .Tree { to, person, ask } => {
+            let told = match (try tree_for(to.hero, person, ask)) { .Ok(entries) => TreeTold { ok: true, entries: entries.clone() }, .Err(f) => TreeTold { ok: false, error: .Some(f.text.clone()) } }
+            answer_once(to, .Tree, json_bytes(told))
+        },
+        .Open { to, person, ask } => open_for(desk, to, person, ask),
+        .Plan { to, about, plan } => take_plan(desk, to, about, plan),
+        .Commit { id } => if desk.with({ mut d => d.ready(id) }) is .Some(r) { commit_push(desk, r) },
+        .List { to, about, ask } => {
+            match (try send_list(desk, to, about, ask)) { .Ok((raw, wire)) => rested(desk, to, raw, wire), .Err(f) => { rested(desk, to, 0, 0); end_with(desk, to, "ManifestError", f.text, false) } }
+        },
+        .Pull { to, about, plan } => {
+            match (try send_files(desk, to, about, plan)) { .Ok((raw, wire)) => rested(desk, to, raw, wire), .Err(f) => { rested(desk, to, 0, 0); end_with(desk, to, "PullFileUnavailable", f.text, false) } }
+        },
+    }
+}
+
+priv fn rested(desk: std.sync.Mutex<DeskState>, to: To, raw: u64, wire: u64) needs { std.sys.Clock } { let now = clock(); desk.with({ mut d => d.rests(to, raw, wire, now) }) }
+
+priv fn repos_for(hero: str, person: str) -> Vec<ToldRepo> needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    let out: Vec<ToldRepo> = []
+    for name in foundry_server.names() ?? [] {
+        let .Ok(file) = (try foundry_server.file_of(name)) else { continue }
+        let w = web_at(file) ?? Web {}
+        if !w.may_list(users_at(name), hero, person) { continue }
+        // One that cannot be read does not hide the others.
+        let .Ok(s) = (try summary(name, w)) else { continue }
+        out.push(ToldRepo {
+            repo_name: name.clone(), description: s.description.clone(), mode: mode_word(w), default_branch: s.default_branch.clone(), last_commit_unix: secs_of(s.last_commit_at),
+            includes: w.includes.clone(), excludes: w.excludes.clone(), allow_delete: w.allow_delete, require_commit: w.require_commit,
+            branches: [ToldBranch { name: b.name.clone(), head_commit: b.head_commit.clone(), last_commit_unix: secs_of(b.last_commit_at), last_commit_author: b.last_commit_author.clone(), last_commit_summary: b.last_commit_summary.clone() } for b in s.branches],
+        })
+    }
+    out
+}
+
+priv fn secs_of(t: Option<rpcbin.Time>) -> Option<i64> { match t { .Some(x) => .Some(x.secs), .None => .None } }
+priv fn mode_word(w: Web) -> str { if w.writes { "read_write" } else { "read_only" } }
+
+/// Who may not read is told that there is no such repository.
+priv fn web_for(name: str, hero: str, person: str) -> Web needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    let hidden = foundry_server.not_found("repository not found")
+    let .Ok(file) = (try foundry_server.file_of(name)) else { fail hidden }
+    let w = web_at(file) catch { e => fail foundry_server.fault_of(e) }
+    if !w.may_read(users_at(name), hero, person) { fail hidden }
+    w
+}
+
+priv fn tree_for(hero: str, person: str, a: TreeAsk) -> Vec<ToldFile> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    let w = web_for(a.repo_name, hero, person)?
+    let main = said_of(a.repo_name).1
+    let asked = a.branch.clone() ?? ""
+    let branch = if asked.len() == 0 { main.clone() } else { branch_named(asked) }
+    if !w.shows(branch, main) { fail foundry_server.refused("branch '$branch' is not exposed via websync") }
+    let found = try { tree_of(a.repo_name, w, branch, tidy_path(a.rel_path)?, a.recursive)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) }
+    [ToldFile { rel_path: x.rel_path.clone(), is_dir: x.is_dir, size: x.size, blake3: x.blake3.clone(), mode: x.mode } for x in found]
+}
+
+/// Whether this Hero, or its person, may write: by the settings of web sync or by a group.
+fn may_write(w: Web, name: str, hero: str, person: str) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    if !w.enabled || !w.writes { return false }
+    let keys: Vec<str> = []
+    if hero.len() > 0 { keys.push(hero.lower()) }
+    if person.len() > 0 { keys.push(person.lower()) }
+    if w.write_pubkeys.any({ k => k == hero.lower() }) || (person.len() > 0 && w.write_persons.contains(person.upper())) { return true }
+    match foundry_server.right_of_groups(users_at(name), keys) { .Some(.Write) | .Some(.Admin) => true, _ => false }
+}
+
+priv struct No { priv code: str, priv why: str }
+
+priv fn no(code: str, why: str) -> No { No { code: code.clone(), why: why.clone() } }
+
+/// What the session is about, and what to say when it opens. The window is how many may be on their way.
+priv fn looked_at(to: To, person: str, a: OpenAsk, most: u64) -> (About, Accepted) needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { No } {
+    let w = web_for(a.repo_name, to.hero, person) catch { f => fail no("NotFound", f.text) }
+    let .Some(way) = way_of(a.direction) else { fail no("InvalidPath", "unknown direction '${a.direction}'") }
+    if !(way is .Pull) && !may_write(w, a.repo_name, to.hero, person) { fail no("ReadOnly", "repository is read_only or caller lacks write permission") }
+    let main = said_of(a.repo_name).1
+    let branch = if a.branch.trim().len() == 0 { main.clone() } else { a.branch.clone() }
+    if !w.shows(branch, main) { fail no("BranchNotAllowed", "branch '$branch' is not exposed via websync") }
+    let scope = tidy_path(a.rel_path) catch { f => fail no("InvalidPath", f.text) }
+    let _ = filter_of(w.includes, w.excludes) catch { f => fail no("InvalidPolicy", f.text) }
+    let (tip, at) = tip_and_time(a.repo_name, branch) catch { e => fail no("NotFound", foundry_server.fault_of(e).text) }
+    let row: Option<Offer> = match a.stream { .Some(o) => if most > 0 { .Some(Offer { window: std.num.max(1, std.num.min(o.window, most)) }) } else { .None }, .None => .None }
+    let told = Accepted { effective_mode: mode_word(w), head_commit: tip, last_commit_unix: at, allow_delete: w.allow_delete, require_commit: w.require_commit, stream: row }
+    (About { person: person.clone(), repo: a.repo_name.clone(), branch, scope, way, web: w, began: foundry_server.now_ms() / 1000 }, told)
+}
+
+priv fn tip_and_time(name: str, branch: str) -> (str, Option<i64>) needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let tip = foundry_server.repo.tip_or_empty(mut r, branch)?
+    if tip.len() == 0 { return ("", .None) }
+    let at: Option<i64> = match foundry.time_ms(r.commit(tip)?.time) { .Some(ms) => .Some(ms / 1000), .None => .None }
+    (tip, at)
+}
+
+priv fn open_for(desk: std.sync.Mutex<DeskState>, to: To, person: str, a: OpenAsk)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd }
+{
+    match (try looked_at(to, person, a, desk.with({ mut d => d.timing.window }))) {
+        .Err(n) => answer_once(to, .Refuse, json_bytes(Because { code: n.code.clone(), reason: n.why.clone() })),
+        .Ok((about, told)) => {
+            let now = clock()
+            let window: Option<u64> = match told.stream { .Some(o) => .Some(o.window), .None => .None }
+            if !desk.with({ mut d => d.begin(Session.new(to, about, window, now), a.resume_session, now) }) { return }
+            let _ = say(desk, To { row: window is .Some(_), ..to.clone() }, .Accept, json_bytes(told)) catch { _ => return }
+        },
+    }
+}
+
+/// The files that this session shows at the tip, with their paths from its scope.
+priv fn shown_files(mut r: foundry.Repo, about: About) -> (str, Vec<(str, foundry.FileInfo)>) needs { std.sys.Fs } fails { foundry.Error, rpcbin.Fault } {
+    let f = filter_of(about.web.includes, about.web.excludes)?
+    let (tip, files) = files_of(mut r, about.branch)?
+    let out: Vec<(str, foundry.FileInfo)> = []
+    for x in files { if f.allows(x.path, about.scope) && within(x.path, about.scope) is .Some(rel) { out.push((rel.clone(), x.clone())) } }
+    (tip, out)
+}
+
+priv const LINES: u64 = 500
+
+priv fn send_list(desk: std.sync.Mutex<DeskState>, to: To, about: About, a: ListAsk) -> (u64, u64)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd } fails { rpcbin.Fault }
+{
+    try {
+        let (tip, lines) = list_of_files(about, a)?
+        let raw: u64 = 0
+        let wire: u64 = 0
+        let at: u64 = 0
+        while at < lines.len() {
+            let next = std.num.min(at + LINES, lines.len())
+            let (r, w) = say(desk, to, .List, json_bytes(ListTold { entries: lines.slice(at, next) }))?
+            raw += r
+            wire += w
+            at = next
+        }
+        let (r, w) = say(desk, to, .ListEnd, json_bytes(ListEnd { total_entries: lines.len(), head_commit: tip }))?
+        (raw + r, wire + w)
+    } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) }
+}
+
+/// The repository is given back before anything is sent: that can take long.
+priv fn list_of_files(about: About, a: ListAsk) -> (str, Vec<ListLine>) needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
+    let only: Set<str> = Set.new()
+    if a.paths is .Some(all) { for p in all { let _ = only.insert(p.clone()) } }
+    let r = foundry_server.reading(about.repo)?
+    defer foundry_server.done(move r)
+    let (tip, files) = shown_files(mut r, about)?
+    let out: Vec<ListLine> = []
+    for (rel, x) in files {
+        if a.paths is .Some(_) && !only.contains(rel) { continue }
+        let data = r.read(tip, x.path)?
+        out.push(ListLine { rel_path: rel.clone(), size: data.len(), blake3: blake3_hex(data), mode: if x.mode is .Some(m) && m.contains("x") { 0o755 } else { 0o644 } })
+    }
+    (tip, out)
+}
+
+priv fn send_files(desk: std.sync.Mutex<DeskState>, to: To, about: About, p: PullPlan) -> (u64, u64)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd } fails { rpcbin.Fault }
+{
+    let f = filter_of(about.web.includes, about.web.excludes)?
+    // All of them as they are at one moment, also when somebody writes meanwhile.
+    let (tip, _) = tip_and_time(about.repo, about.branch) catch { e => fail foundry_server.fault_of(e) }
+    let raw: u64 = 0
+    let wire: u64 = 0
+    for x in p.files {
+        let data = file_for(about, f, tip, x.rel_path) catch { why => fail foundry_server.refused("pull refused: '${x.rel_path}' ${why.why}") }
+        let have: Vec<str> = if to.row { x.have_blocks.clone() } else { [] }
+        for (from, end) in pieces_of(data, have) {
+            let (r, w) = say(desk, to, .Piece, piece_bytes(x.file_id, from, data[from..end])) catch { e => fail foundry_server.fault_of(e) }
+            raw += r
+            wire += w
+        }
+        let (r, w) = say(desk, to, .FileEnd, json_bytes(FileEnd { file_id: x.file_id, total_size: data.len(), file_blake3: blake3_hex(data) })) catch { e => fail foundry_server.fault_of(e) }
+        raw += r
+        wire += w
+    }
+    (raw, wire)
+}
+
+/// Why a file is not given.
+priv struct NotGiven { priv why: str }
+
+priv fn file_for(about: About, f: Filter, tip: str, path: str) -> Vec<u8> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { NotGiven } {
+    let whole = placed(about.scope, path) catch { e => fail NotGiven { why: "is not a valid path (${e.text})" } }
+    if !f.allows(whole, about.scope) { fail NotGiven { why: "is not exposed by this repository's WebSync rules" } }
+    read_at(about.repo, tip, whole) catch { e => fail NotGiven { why: "cannot be read (${foundry_server.fault_of(e).text})" } }
+}
+
+priv fn read_at(name: str, tip: str, path: str) -> Vec<u8> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    if tip.len() == 0 { fail .NotFound("file $path") }
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    r.read(tip, path)?
+}
+
+/// Looks at what is going to be pushed, and says what need not be sent: files that a push of before
+/// brought already, and blocks of large files that are the same.
+priv fn take_plan(desk: std.sync.Mutex<DeskState>, to: To, about: About, p: PushPlan)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd }
+{
+    let allowed = may_write(about.web, about.repo, to.hero, about.person)
+    let faults: (Vec<str>, Vec<str>) = match (try filter_of(about.web.includes, about.web.excludes)) { .Ok(f) => plan_faults(p, about, f), .Err(f) => ([""], [f.text.clone()]) }
+    let now = clock()
+    let .Some(told) = desk.with({ mut d => d.plan(to, p, allowed, faults, now) }) else { rested(desk, to, 0, 0); return }
+    if told.ok && to.row { offer(desk, to, about, p, mut told) }
+    let (raw, wire) = say(desk, to, .PushTold, json_bytes(told)) catch { _ => (0u64, 0u64) }
+    rested(desk, to, raw, wire)
+    if !told.ok { desk.with({ mut d => d.after_answer(to.id) }) }
+}
+
+priv fn offer(desk: std.sync.Mutex<DeskState>, to: To, about: About, p: PushPlan, mut told: PushTold) needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    let before = desk.with({ mut d => d.take_resumed(to) })
+    let tip = match (try tip_and_time(about.repo, about.branch)) { .Ok(t) => t.0.clone(), .Err(_) => "" }
+    for f in p.files {
+        let large = f.size > MOST_DATA
+        let copy: Option<Vec<u8>> = before.remove(f.blake3)
+        if copy is .None && large && (try placed(about.scope, f.rel_path)) is .Ok(path) && (try read_at(about.repo, tip, path)) is .Ok(data) { copy = .Some(data.clone()) }
+        let .Some(image) = move copy else { continue }
+        let whole = image.len() == f.size && blake3_hex(image) == f.blake3
+        if whole { told.complete_file_ids.push(f.file_id) }
+        else if large { image.resize_u8(f.size, 0); told.have.push(HaveBlocks { file_id: f.file_id, blocks: block_hashes(image) }) }
+        else { continue }
+        desk.with({ mut d => d.has_copy(to, f.file_id, move image, whole) })
+    }
+}
+
+priv fn commit_push(desk: std.sync.Mutex<DeskState>, r: Ready)
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let told = if r.wrong is .Some(why) { CommitTold { ok: false, error: .Some("push refused, nothing written: $why") } } else { put_push(r) }
+    let (raw, wire) = say(desk, r.to, .Committed, json_bytes(told)) catch { _ => (0u64, 0u64) }
+    rested(desk, r.to, raw, wire)
+    if !told.ok { desk.with({ mut d => d.after_answer(r.to.id) }) }
+}
+
+/// Puts a whole push in the repository, as one commit.
+priv fn put_push(r: Ready) -> CommitTold needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } {
+    // Asked again: what was allowed at the start can have ended.
+    let still = match (try foundry_server.file_of(r.about.repo)) { .Ok(file) => web_at(file) ?? Web {}, .Err(_) => return CommitTold { ok: false, error: .Some("repository not found") } }
+    if !may_write(still, r.about.repo, r.to.hero, r.about.person) { return CommitTold { ok: false, error: .Some("write permission denied") } }
+    match (try put_files(r)) {
+        .Ok(t) => t.clone(),
+        .Err(.Moved { expected, found, .. }) => CommitTold { ok: false, conflict_current_head: .Some(found.clone()), error: .Some("branch head changed (expected $expected, current $found)") },
+        .Err(e) => CommitTold { ok: false, error: .Some("commit failed: ${foundry_server.fault_of(e).text}") },
+    }
+}
+
+priv fn put_files(x: Ready) -> CommitTold needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let expected: Option<str> = match x.ask.expected_head { .Some(h) => if h.len() > 0 { .Some(h.clone()) } else { .None }, .None => .None }
+    let gone: Vec<str> = []
+    for d in x.deletes { if (try placed(x.about.scope, d)) is .Ok(p) { gone.push(p.clone()) } }
+    let put = [foundry.File { path: w.path.clone(), data: w.data.clone() } for w in x.files]
+    let done = CommitTold { ok: true, files_written: put.len(), files_deleted: gone.len() }
+    let author = if x.about.person.len() > 0 { "websync:${x.about.person}" } else { "websync:${x.to.hero[0..std.num.min(12, x.to.hero.len())]}" }
+    let commits = x.ask.commit || x.about.web.require_commit
+    // Only for trunk can writes wait; on another branch there is always a commit.
+    if !commits && x.about.branch == foundry.TRUNK && put.len() + gone.len() > 0 { return staged_push(x, author, put, gone, expected, done)? }
+    let r = foundry_server.writing(x.about.repo)?
+    defer foundry_server.done(move r)
+    let tip = foundry_server.repo.tip_or_empty(mut r, x.about.branch)?
+    if expected is .Some(e) && e != tip { fail .Moved { branch: x.about.branch.clone(), expected: e.clone(), found: tip } }
+    let there: Vec<str> = []
+    if tip.len() > 0 { for p in gone { if r.stat(tip, p)? is .Some(_) { there.push(p.clone()) } } }
+    if put.len() + there.len() == 0 { done.new_head_commit = tip; return done }
+    let said = (x.ask.commit_message.clone() ?? "").trim().clone()
+    let c = foundry.Change {
+        branch: x.about.branch.clone(), author, put, remove: there, only_new: true, base: expected,
+        message: if said.len() > 0 { said } else { "websync: ${done.files_written} written, ${done.files_deleted} deleted" },
+    }
+    let hash = r.change(c)?
+    // All of it was there already.
+    done.committed = hash.len() > 0
+    done.new_head_commit = if hash.len() > 0 { hash } else { tip }
+    done
+}
+
+/// Leaves it for a later commit, as other staged writes.
+priv fn staged_push(x: Ready, author: str, put: Vec<foundry.File>, gone: Vec<str>, expected: Option<str>, done: CommitTold) -> CommitTold
+    needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    let r = foundry_server.writing_only(x.about.repo)?
+    defer foundry_server.done(move r)
+    let tip = foundry_server.repo.tip_or_empty(mut r, "")?
+    if expected is .Some(e) && e != tip { fail .Moved { branch: x.about.branch.clone(), expected: e.clone(), found: tip } }
+    let s = foundry_server.staging_made(x.about.repo)?
+    defer foundry_server.staging_done(move s)
+    let large = put.any({ f => f.data.len() > foundry.LARGE })
+    let _ = s.add(mut r, foundry.Batch { author: author.clone(), put: put.clone(), remove: gone.clone() })?
+    let p = s.pending()?
+    if large || p.files >= foundry_server.MAX_FILES || p.bytes >= foundry_server.MAX_BYTES { let _ = s.flush(mut r, foundry_server.FLUSHED)? }
+    done.clone()
+}
