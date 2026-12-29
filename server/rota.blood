@@ -144,6 +144,10 @@ priv fn left(name: str, mark: str) needs { foundry_server.House, std.sys.Fs } fa
     foundry_server.set_policy_at(file, p)?
 }
 
+priv fn goes_to(name: str, mark: str) -> bool needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    peers_of(name)?.any({ r => r.fingerprint == mark }) || shared_with(foundry_server.policy_at(foundry_server.file_of(name)?)?).any({ r => r.fingerprint == mark })
+}
+
 /// A round that nobody asked for. How it went is kept for who asks how the repository is.
 priv fn by_itself(name: str, r: foundry_server.SyncRoute, event: bool)
     needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
@@ -151,6 +155,8 @@ priv fn by_itself(name: str, r: foundry_server.SyncRoute, event: bool)
     let pair = pair_of(name, r.fingerprint)
     let hero = r.mycelium_pubkey
     if !Hub.begin(pair, event) { return }
+    // It can have been taken off the list while this waited.
+    if !(goes_to(name, r.fingerprint) ?? false) { let _ = Hub.end(pair); return }
     if Hub.may(pair, hero, event) {
         let (a, how) = tried_now(name, r)
         Hub.went(pair, hero, how)
