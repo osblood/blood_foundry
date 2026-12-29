@@ -19,7 +19,7 @@ priv const OWN: str = "
 "
 
 /// What runs for each call. Each method asks first whether the caller may: see access.blood.
-priv layer App: rpcbin.Handler needs { House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
+priv layer App: rpcbin.Handler needs { foundry_server.sync.Bus, foundry_server.sync.Hub, House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         provide { rpcbin.Caller.Is(who) } {
             provide {
@@ -59,20 +59,60 @@ pub fn main() -> u8 {
         let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
         let shelf = std.sync.Mutex.new(Shelf.new())
         defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
-        provide { Allocator } { in_house(root, blocks, rpcbin.router(), idle, shelf, bus, server, watch) }
+        let own = foundry.sync_fingerprint(root) catch { e => { std.sys.Stdio.eprintln("the key of this foundry: ${fault_of(e).text}"); return 1 } }
+        let w = Works {
+            hub: std.sync.Mutex.new(foundry_server.sync.HubState.new()), open: std.sync.Mutex.new<Option<rpcbin.Peer>>(.None),
+            answers: std.sync.Channel.unbounded<foundry_server.sync.Job>(), goes: std.sync.Channel.unbounded<foundry_server.sync.Job>(), ends: std.sync.Channel.unbounded<foundry_server.sync.Wire>(),
+        }
+        let code = provide { Allocator } { in_house(root, blocks, rpcbin.router(), idle, shelf, w.hub, w.open, w.answers, w.goes, w.ends, own, bus, server, watch) }
+        Works.close(move w)
+        code
     }
 }
 
+/// What the tasks for sync have together.
+priv linear struct Works {
+    priv hub: std.sync.Mutex<foundry_server.sync.HubState>
+    priv open: std.sync.Mutex<Option<rpcbin.Peer>>
+    priv answers: std.sync.Channel<foundry_server.sync.Job>
+    priv goes: std.sync.Channel<foundry_server.sync.Job>
+    priv ends: std.sync.Channel<foundry_server.sync.Wire>
+}
+
+priv fn Works.close(move w: Works) {
+    let Works { hub, open, answers, goes, ends } = move w
+    let _ = std.sync.Mutex.into_inner(move hub)
+    let _ = std.sync.Mutex.into_inner(move open)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move goes)
+    std.sync.Channel.release(move ends)
+}
+
+/// So many rounds go on at the same time that others asked for, and that this one asks for.
+priv const ANSWERS: u64 = 8
+priv const GOES: u64 = 4
+
 /// Serves until it is told to stop. A part of its own, because a layer can hold only what was given.
-priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
+priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, hub: std.sync.Mutex<foundry_server.sync.HubState>, open: std.sync.Mutex<Option<rpcbin.Peer>>, answers: std.sync.Channel<foundry_server.sync.Job>, goes: std.sync.Channel<foundry_server.sync.Job>, ends: std.sync.Channel<foundry_server.sync.Wire>, own: str, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
 {
-    provide { House.At(root, blocks, router, idle, shelf) } { provide { Signer.Router } {
+    provide { House.At(root, blocks, router, idle, shelf), foundry_server.sync.Bus.Router(router, open), foundry_server.sync.Hub.Here(own, hub, answers, goes, ends) } { provide { Signer.Router } {
         let code = provide { App } {
             scope {
                 // This sleep ends when the task is cancelled, and a flush that runs is finished first.
                 let due = fork { while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) { flush_due(false); let_go(""); if House.is_time() { give_back() } } }
+                let hears = fork { foundry_server.sync.hear_all() }
+                let plans = fork { foundry_server.sync.plan_rounds() }
+                let stays = fork { foundry_server.sync.stay(ends) }
+                let answer = fork { foundry_server.sync.crew(answers, ANSWERS) }
+                let ask = fork { foundry_server.sync.crew(goes, GOES) }
                 let code = rpcbin.serve_until_told(server, bus, watch)
+                std.tasks.Task.cancel(move ask)
+                std.tasks.Task.cancel(move answer)
+                std.tasks.Task.cancel(move stays)
+                std.tasks.Task.cancel(move plans)
+                std.tasks.Task.cancel(move hears)
+                foundry_server.sync.Bus.leave(foundry_server.repo.topic_of(own))
                 std.tasks.Task.cancel(move due)
                 code
             }

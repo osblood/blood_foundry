@@ -13,5 +13,6 @@ Package {
         Dep { name: "rpcbin", source: .Path { path: "../lib/rpcbin" } }
         Dep { name: "command_line", source: .Path { path: "../lib/command_line" } }
         Dep { name: "toml", source: .Blood }
+        Dep { name: "regex", source: .Blood }
     ]
 }

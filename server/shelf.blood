@@ -22,11 +22,16 @@ pub linear struct Shelf {
     /// Commits that were not signed and should have been, by file.
     pub gaps: Map<str, u64>
     pub groups: Map<str, Members>
+    pub owner: Owner
+    pub wrote: Map<str, bool>
 }
+
+/// Whom this Hero acts for, asked again after `until`.
+pub struct Owner { pub name: str, pub until: u64, pub sure: bool }
 
 pub struct Waits { pub state: str, pub what: foundry.Pending }
 
-pub fn Shelf.new() -> Shelf { Shelf { free: Vec.new_linear<foundry.Repo>(), since: [], used: false, given: std.perf.now_ns(), store: .None, waits: Map.new(), gaps: Map.new(), groups: Map.new() } }
+pub fn Shelf.new() -> Shelf { Shelf { free: Vec.new_linear<foundry.Repo>(), since: [], used: false, given: std.perf.now_ns(), store: .None, waits: Map.new(), gaps: Map.new(), groups: Map.new(), owner: Owner { name: "box", until: 0, sure: false }, wrote: Map.new() } }
 
 pub fn Shelf.close(move s: Shelf) needs { std.sys.Fs } {
     let Shelf { free, .. } = move s
@@ -98,7 +103,7 @@ pub fn Shelf.old(mut s: Shelf, file: str) -> Vec<foundry.Repo> {
 }
 
 /// The store of all repositories here. It is opened once.
-priv fn the_store() -> foundry.Store needs { House, std.sys.Fs } fails { foundry.Error } {
+pub fn the_store() -> foundry.Store needs { House, std.sys.Fs } fails { foundry.Error } {
     if House.store() is .Some(s) { return s }
     let s = foundry.Store.open(House.blocks())?
     House.keep_store(s)
@@ -117,6 +122,7 @@ priv fn taken(file: str, write: bool) -> Option<foundry.Repo> needs { House, std
 
 /// Ends the use of a repository that `reading` or `writing` gave.
 pub fn done(move r: foundry.Repo) needs { House, std.sys.Fs } {
+    if r.is_writable() { House.wrote(r.path()) }
     if r.can_stay() && (try r.rest()).is_ok() { close_all(House.give(move r)) } else { foundry.Repo.close(move r) }
 }
 

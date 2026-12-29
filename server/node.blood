@@ -1,0 +1,267 @@
+/// Rounds with foundries on other Heroes: those that ask for one, and those that this one asks.
+namespace foundry_server.sync
+
+/// Why this side has no round with the one that asks. The numbers are part of what Heroes say to each other.
+priv enum Admission {
+    In { name: str, mark: str, other: Other }
+    /// `mark`: whose topic gets the answer; "" is the one that the message names.
+    No { mark: str, code: u8, why: str }
+    Ignore
+}
+
+/// What a share says of the Hero that asks, or is asked.
+@derive(Eq, Show)
+pub enum Verdict { NotShared, Live(str), Ended { mark: str, why: str } }
+
+pub const SHARE_REVOKED: str = "share-revoked"
+pub const PERSON_UNBOUND: str = "share-person-unbound"
+
+/// One that was shared again after an end counts as shared.
+pub fn verdict(p: foundry_server.Policy, hero: str, person: str) -> Verdict {
+    let out: Verdict = .NotShared
+    for g in p.grants {
+        for h in g.heroes {
+            if h.router_key != hero { continue }
+            if g.revoked_at is .Some(_) { if out is .NotShared { out = .Ended { mark: h.fingerprint.clone(), why: SHARE_REVOKED } }; continue }
+            if person.len() == 0 { return .Ended { mark: h.fingerprint.clone(), why: PERSON_UNBOUND } }
+            if person != g.person { return .Ended { mark: h.fingerprint.clone(), why: "share-person-mismatch" } }
+            return .Live(h.fingerprint.clone())
+        }
+    }
+    out
+}
+
+/// The other foundries that a repository goes to: those in its file, or else those noted here.
+pub fn peers_of(name: str) -> Vec<foundry_server.SyncRoute> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    foundry_server.repo.routes_of(name)?
+}
+
+/// The Heroes that joined through a share that goes on.
+fn shared_with(p: foundry_server.Policy) -> Vec<foundry_server.SyncRoute> {
+    let out: Vec<foundry_server.SyncRoute> = []
+    for g in p.grants {
+        if g.revoked_at is .Some(_) { continue }
+        for h in g.heroes { out.push(foundry_server.SyncRoute { fingerprint: h.fingerprint.clone(), mycelium_pubkey: h.router_key.clone(), name: "share:${g.person}", mode: "push" }) }
+    }
+    out
+}
+
+/// What a Hero may do that a share let in: `ids` are its key and its person.
+priv fn authors_of(users: foundry_server.Listed, ids: Vec<str>) -> Vec<str> needs { foundry_server.House } {
+    if users.configured {
+        if may(users.users.right_of(ids), false) { return ids.clone() }
+        if may(foundry_server.right_of_groups(users.users, ids), false) { return ids.clone() }
+    }
+    []
+}
+
+/// A list that cannot be read lets nobody in.
+priv fn list_of(name: str) -> foundry_server.Listed needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    match (try foundry_server.users_of(name)) {
+        .Ok(l) => foundry_server.Listed { configured: l.configured, users: l.users.clone() },
+        .Err(.Damaged(_)) => foundry_server.Listed { configured: false, users: foundry_server.Users { version: 1 } },
+        .Err(e) => fail e,
+    }
+}
+
+priv fn with_signing(p: foundry_server.Policy, o: Other) -> Other { Other { signing: p.signing.clone() ?? "off", root_keys: p.root_keys.clone(), ..o.clone() } }
+
+priv fn admitted(code: str, hero: str, person: str) -> Admission needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let .Some(name) = foundry_server.repo.name_of_project(code)? else { return .No { mark: "", code: 1, why: "the receiving Hero has no copy of that repository" } }
+    let p = match (try foundry_server.policy_at(foundry_server.file_of(name)?)) { .Ok(p) => p, .Err(_) => return .Ignore }
+    let mark = ""
+    for r in foundry_server.repo.routes_in_file(name) ?? [] { if r.mycelium_pubkey == hero { mark = r.fingerprint.clone(); break } }
+    if mark.len() == 0 { for r in p.sync_peers { if r.mycelium_pubkey == hero { mark = r.fingerprint.clone(); break } } }
+    let ids: Vec<str> = [hero.clone()]
+    if person.len() > 0 { ids.push(person.lower()) }
+    let shared = false
+    match verdict(p, hero, person) {
+        .NotShared => {},
+        .Live(m) => { shared = true; if mark.len() == 0 { mark = m.clone() } },
+        .Ended { mark: m, why } => return .No { mark: if mark.len() > 0 { mark } else { m.clone() }, code: 0, why: why.clone() },
+    }
+    let l = list_of(name)?
+    let open = l.configured && l.users.public_read
+    let no: u8 = match p.sync_keys { .None => 2, .Some(k) => if k.allow.len() == 0 { 3 } else if mark.len() == 0 { 5 } else if k.allow.contains(mark) { 0 } else { 4 } }
+    if mark.len() == 0 && !open { return .No { mark: "", code: 7, why: "the sending Hero is not a sync peer of that repository here" } }
+    if no > 0 && !open { return .No { mark, code: no, why: refusal_word(no) } }
+    let owner = mark.len() > 0 && p.joined_from == .Some(mark.clone())
+    let other = Other { answers: false, is_owner: owner, may_write: false, authors: .Some([]) }
+    if no == 0 {
+        if shared {
+            let authors = authors_of(l, ids)
+            other.may_write = authors.len() > 0
+            other.authors = .Some(authors)
+        } else {
+            let writes = match p.sync_keys { .Some(k) => match k.write { .Some(w) => w.contains(mark), .None => true }, .None => false }
+            other.may_write = writes || (l.configured && may(foundry_server.right_of_groups(l.users, ids), false))
+            other.authors = .None
+        }
+    }
+    .In { name, mark, other: with_signing(p, other) }
+}
+
+fn refusal_word(code: u8) -> str {
+    match code {
+        1 => "unknown-project", 2 => "sync-not-configured", 3 => "sync-allows-nobody", 4 => "key-not-allowed", 5 => "no-peer-certificate",
+        6 => "policy-unreadable", 7 => "not-a-sync-peer", 8 => "protocol-mismatch", _ => "refused",
+    }
+}
+
+/// A refusal in words for who asked for the round.
+fn refusal_told(code: u8, why: str) -> foundry.Error {
+    match code {
+        1 => .SyncDenied("the other Hero has no copy of this repository"),
+        2 | 3 => .SyncDenied("the other Hero has not allowed anyone to sync that repository"),
+        4 => .SyncDenied("the other Hero does not allow this Hero to sync that repository"),
+        5 => .SyncDenied("this Hero did not prove its key to the other Hero"),
+        6 => .SyncDenied("the other Hero could not read its sync settings for that repository"),
+        7 => .SyncDenied("this Hero is not a sync peer of that repository on the other Hero"),
+        8 => .SyncOld("the other Hero runs a different sync version; update both Heroes"),
+        _ => .SyncDenied(why.clone()),
+    }
+}
+
+/// Gives a message to its round, or starts one for it.
+fn received(c: Came) needs { Hub, std.sys.Stdio } {
+    let .Ok(e) = (try foundry.Envelope.parse(c.data)) else { if Hub.is_news("bad ${c.from}") { std.sys.Stdio.eprintln("sync: ${c.from} sent what is no message of a round") }; return }
+    let id = std.enc.hex_str(e.session)
+    match Hub.give(id, c.from, e) {
+        .Taken => return,
+        .Foreign => { if Hub.is_news("foreign ${c.from}") { std.sys.Stdio.eprintln("sync: ${c.from} sent a message for a round of another Hero") }; return },
+        .New => {},
+    }
+    if !(e.kind is .Open) || e.seq != 0 || e.parts != 1 || !Hub.open(id, c.from, false) { return }
+    let _ = Hub.give(id, c.from, e)
+    Hub.ask(.Answer { came: Came { from: c.from.clone(), person: c.person.clone(), data: [] }, first: e.clone() })
+}
+
+/// Hears what comes for this foundry until the task is ended.
+fn hear_all() needs { Bus, Hub, std.sys.Stdio, std.tasks.Tasks } {
+    let topic = foundry_server.repo.topic_of(Hub.own())
+    // That nothing came says not that the task goes on.
+    while !std.tasks.scope_cancelled() {
+        match (try Bus.next(topic)) {
+            .Ok(.Some(c)) => received(c),
+            .Ok(.None) => {},
+            .Err(e) => {
+                if std.tasks.scope_cancelled() { return }
+                if Hub.is_news("receive") { std.sys.Stdio.eprintln("sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
+                if (try std.tasks.sleep(std.time.millis(500))) is .Err(_) { return }
+            },
+        }
+    }
+}
+
+/// A round that another foundry asked for.
+fn answer(c: Came, first: foundry.Envelope)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let id = std.enc.hex_str(first.session)
+    match (try answered(id, c, first)) {
+        .Ok(_) => {},
+        .Err(e) => { Hub.close(id); if Hub.is_news("answer ${c.from}") { std.sys.Stdio.eprintln("sync: a round that ${c.from} asked for: ${foundry_server.fault_of(e).text}") } },
+    }
+}
+
+priv fn answered(id: str, c: Came, first: foundry.Envelope)
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    let o = foundry.Opening.parse(first.data)?
+    let sender = std.enc.hex_str(first.sender)
+    let (name, mark, other) = match admitted(o.project_code, c.from, c.person)? {
+        .Ignore => { Hub.close(id); return },
+        .No { mark, code, why } => { say_no(id, c.from, if mark.len() > 0 { mark } else { sender }, code, why)?; return },
+        .In { name, mark, other } => (name.clone(), mark.clone(), other.clone()),
+    }
+    // Who only may read since anyone may has no name here: the message names it.
+    let back = if mark.len() > 0 { mark } else { sender }
+    if mark.len() > 0 && sender != mark && sender != c.from { Hub.close(id); return }
+    if o.version != foundry.SYNC_VERSION {
+        say_no(id, c.from, back, 8, "the sending Hero speaks sync protocol ${o.version}; the receiving Hero speaks ${foundry.SYNC_VERSION}")?
+        return
+    }
+    other.limits = o.limits.with_other()?
+    let w = Wire.new(id, Hub.own(), Ear { hero: c.from.clone(), topic: foundry_server.repo.topic_of(back) })?
+    w.paced = o.extensions.contains(foundry.PACED)
+    let held = std.sync.Mutex.new<Option<Wire>>(.Some(move w))
+    let told = try answered_on(held, name, other)
+    let end = std.sync.Mutex.into_inner(move held)
+    if told is .Ok(r) && r.outcome is .Validated { Hub.met(pair_of(name, if mark.len() > 0 { mark } else { c.from }), Session { at: foundry_server.now_ms(), heads: r.heads.clone() }) }
+    match move end { .Some(w) => if told is .Ok(_) { Hub.after(w) } else { finish(w) }, .None => Hub.close(id) }
+    let _ = told?
+}
+
+priv fn say_no(id: str, hero: str, mark: str, code: u8, why: str) needs { Bus, Hub } fails { foundry.Error } {
+    Hub.close(id)
+    for e in foundry.envelopes(unhex(id)?, unhex(Hub.own())?, foundry.Message { kind: .Refuse, data: foundry.refusal_bytes(code, why) }, 0) {
+        let _ = Bus.publish(hero, foundry_server.repo.topic_of(mark), e.bytes())?
+    }
+}
+
+priv fn answered_on(held: std.sync.Mutex<Option<Wire>>, name: str, other: Other) -> Outcome
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    provide { Line.Over(held) } {
+        if !(Line.receive()?.kind is .Open) { fail .Sync("sync bus node: expected the session open first") }
+        Line.send(foundry.Message { kind: .Accept, data: foundry.accept_bytes(foundry.Limits {}, [foundry.PACED]) })?
+        round_of(name, other)?
+    }
+}
+
+priv fn round_of(name: str, other: Other) -> Outcome
+    needs { Line, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    let r = if foundry_server.is_writable(name)? { foundry_server.writing(name)? } else { foundry_server.reading(name)? }
+    defer foundry_server.done(move r)
+    round(mut r, other)?
+}
+
+/// A round with another foundry, which this one begins.
+fn go(name: str, hero: str, mark: str, other: Other) -> Outcome
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    let code = foundry_server.repo.code_of(name)?
+    if !Bus.lets_in(hero, foundry_server.repo.topic_of(Hub.own())) { fail .SyncRefused("this Hero does not let replies from that Hero in: add a grant for it on this Hero's router") }
+    let id = std.enc.hex_str(try { std.sys.Random.bytes(16)? } catch { _ => fail .Sync("no random numbers") })
+    let _ = Hub.open(id, hero, true)
+    let w = Wire.new(id, Hub.own(), Ear { hero: hero.clone(), topic: foundry_server.repo.topic_of(mark) }) catch { e => { Hub.close(id); fail e } }
+    let held = std.sync.Mutex.new<Option<Wire>>(.Some(move w))
+    let told = try gone(held, name, code, other)
+    match move std.sync.Mutex.into_inner(move held) {
+        .Some(w) => if told is .Ok(_) { Hub.after(w) } else {
+            // It may have heard the question, and would wait long for the rest.
+            if told is .Err(.SyncSilent(why)) { send_aside(w, .Abort, foundry.abort_bytes(why)) catch { _ => () } }
+            finish(w)
+        },
+        .None => Hub.close(id),
+    }
+    told?
+}
+
+priv fn gone(held: std.sync.Mutex<Option<Wire>>, name: str, code: str, other: Other) -> Outcome
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    provide { Line.Over(held) } {
+        Line.send(foundry.Message { kind: .Open, data: (foundry.Opening { project_code: code.clone() }).bytes() })?
+        let w = taken_wire(held)?
+        w.until = .Some(clock_ms() + OPEN_MS)
+        put_wire(held, move w)
+        let m = match (try Line.receive()) { .Ok(m) => m, .Err(.SyncSilent(why)) => fail .SyncSilent(why), .Err(e) => fail .SyncSilent("the peer did not answer the session open: ${foundry_server.fault_of(e).text}") }
+        let o = other.clone()
+        match m.kind {
+            .Accept => {
+                let (limits, extensions) = foundry.accept_parse(m.data)?
+                let w = taken_wire(held)?
+                w.until = .None
+                w.paced = extensions.contains(foundry.PACED)
+                put_wire(held, move w)
+                o.limits = limits.with_other()?
+            },
+            .Refuse => { let (number, why) = foundry.refusal_parse(m.data)?; fail refusal_told(number, why) },
+            .Abort => fail .Sync("sync bus node: peer aborted before accepting the session"),
+            k => fail .Sync("sync bus node: expected session accept, got $k"),
+        }
+        round_of(name, o)?
+    }
+}

@@ -110,9 +110,9 @@ priv fn history() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wr
     let made = foundry_server.repo.RepoApi.repo_create_commit(foundry_server.repo.CommitInput { repo_name: REPO, message: "two\nlines", author: .Some("somebody else"), files: move texts })?
     let edit = foundry_server.repo.RepoApi.repo_write_file(put("h/x", "1\nTWO\n3\n"))?
     let c = foundry_server.repo.RepoApi.repo_get_commit(foundry_server.repo.GetCommitInput { repo_name: REPO, hash: edit.commit[0..12].clone() })?
-    holds(c.hash == edit.commit && c.parents == [made.hash.clone()] && c.author == "box" && c.branch == "trunk", "a commit by the start of its hash")?
+    holds(c.hash == edit.commit && c.parents == [made.hash.clone()] && is_own(c.author) && c.branch == "trunk", "a commit by the start of its hash")?
     let log = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 2 })?
-    holds(log.len() == 2 && log[1].message == "two\nlines" && log[1].author == "box", "the log, with the caller as the author")?
+    holds(log.len() == 2 && log[1].message == "two\nlines" && is_own(log[1].author), "the log, with the caller as the author")?
     let d = foundry_server.repo.RepoApi.repo_get_commit_diff(foundry_server.repo.GetCommitDiffInput { repo_name: REPO, hash: edit.commit.clone() })?
     holds(d.files_changed == 1 && d.total_additions == 1 && d.total_deletions == 1 && d.base_hash == made.hash, "the counts of a change")?
     holds(d.files[0].hunks[0].header == "@@ -1,3 +1,3 @@" && [l.content.clone() for l in d.files[0].hunks[0].lines] == ["1", "2", "TWO", "3"], "the lines of a change")?
@@ -299,7 +299,7 @@ priv fn issues() needs { foundry_server.repo.RepoApi, foundry_server.issues.Issu
     let _ = foundry_server.issues.IssuesApi.label_set(foundry_server.issues.LabelSpec { project: id.clone(), name: "Urgent", color: "#f00" })?
     refused(try foundry_server.issues.IssuesApi.label_set(foundry_server.issues.LabelSpec { project: id.clone(), name: "urgent" }), -32000, "already there: label")?
     let i = foundry_server.issues.IssuesApi.issue_create(foundry_server.issues.IssueNew { project: id.clone(), title: " No \"fuel\" ", body: "one\n\ttwo \\ é", priority: .Some(.Major), labels: ["Urgent", " "], milestone_sid: .Some(m.sid.clone()), author: .Some("not me") })?
-    holds(i.number == 1 && i.sid == "0001" && i.title == "No \"fuel\"" && i.labels == ["Urgent"] && i.author == "box" && i.status == .Open, "an issue")?
+    holds(i.number == 1 && i.sid == "0001" && i.title == "No \"fuel\"" && i.labels == ["Urgent"] && is_own(i.author) && i.status == .Open, "an issue")?
     let j = foundry_server.issues.IssuesApi.issue_create(foundry_server.issues.IssueNew { project: id.clone(), title: "Second", issue_type: .Some(.Bug) })?
     let ref = foundry_server.issues.ItemRef { project: id.clone(), sid: i.sid.clone() }
     let same = foundry_server.issues.IssuesApi.issue_get(ref)?
@@ -542,6 +542,11 @@ priv fn strangers(service: str, peer: rpcbin.Peer) needs { foundry_server.repo.R
         refused(try foundry_server.server.ServerApi.server_delete_repository(REPO), -32001, "")?
         refused(try foundry_server.repo.RepoApi.repo_open(foundry_server.repo.OpenRepoInput { path: "/etc/passwd" }), -32001, "")?
     }
+    provide { foundry_server.websync.WebsyncApi.Remote(other) } {
+        refused(try foundry_server.websync.WebsyncApi.websync_config_set(foundry_server.websync.WebSyncConfig { repo_name: REPO, enabled: true }), -32001, "")?
+        refused(try foundry_server.websync.WebsyncApi.websync_expose_path(foundry_server.websync.WebSyncExposePathInput { repo_name: REPO }), -32001, "")?
+        refused(try foundry_server.websync.WebsyncApi.websync_list_tree(foundry_server.websync.WebSyncTreeInput { repo_name: REPO }), -32002, "")?
+    }
     // A list that nobody can read lets nobody in.
     let _ = foundry_server.repo.RepoApi.repo_write_file(put(".foundry/users.toml", "public_read = true"))?
     provide { foundry_server.repo.RepoApi.Remote(other) } { refused(try read("", "h/y"), -32603, "")? }
@@ -559,7 +564,7 @@ priv fn hidden(other: rpcbin.Peer) needs { std.sys.Net } fails { rpcbin.Fault, W
     }
 }
 
-priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
+priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_server.websync.WebsyncApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.issues.IssuesApi, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
     repositories()?
     say("ok: repositories")
     files()?
@@ -591,7 +596,57 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     let last: Map<str, str> = Map.new()
     let _ = last.insert("staged/last", "still here")
     let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, writes: move last })?
-    refused(try foundry_server.repo.RepoApi.repo_sync_push(foundry_server.repo.RepoSyncInput { repo_name: REPO, url: "" }), -32601, "`repo_sync_push` is not written yet")?
+    syncs()?
+    webs()?
+}
+
+/// What this Hero does by itself is by the person it belongs to, or by its key when that is not one.
+priv fn is_own(author: str) -> bool { author == "box" || author.len() == 40 || author.len() == 64 }
+
+/// What others may see of a repository over web sync.
+priv fn webs() needs { foundry_server.repo.RepoApi, foundry_server.websync.WebsyncApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+    let first = foundry_server.websync.WebsyncApi.websync_config_get(REPO)?
+    holds(!first.enabled && first.require_commit && first.mode is .ReadOnly && foundry_server.websync.WebsyncApi.websync_list_repos()?.len() == 0, "web sync shows nothing by itself")?
+    let bad = foundry_server.websync.WebSyncConfig { repo_name: REPO, enabled: true, excludes: ["^(?!docs/)"] }
+    refused(try foundry_server.websync.WebsyncApi.websync_config_set(bad), -32000, "Invalid PCRE filter: invalid excludes[0] PCRE '^(?!docs/)': an assertion may name one class or scalar, no more")?
+    refused(try foundry_server.websync.WebsyncApi.websync_config_get("test_none"), -32002, "Repository 'test_none' not found")?
+    let tree = foundry_server.websync.WebSyncTreeInput { repo_name: REPO }
+    refused(try foundry_server.websync.WebsyncApi.websync_list_tree(tree), -32002, "Repository '$REPO' not found")?
+
+    let e = foundry_server.websync.WebsyncApi.websync_expose_path(foundry_server.websync.WebSyncExposePathInput { repo_name: REPO, rel_path: "docs/" })?
+    holds(e.rel_path == "docs" && e.include_pattern == "^docs(/.*)?$$" && e.commit_hash == foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip && e.matched_count > 0 && e.config.public_read, "a folder that is shown")?
+    tree.recursive = true
+    let all = foundry_server.websync.WebsyncApi.websync_list_tree(tree)?
+    holds(all.len() == e.matched_count && !all.any({ x => !x.rel_path.starts_with("docs/") || x.is_dir }), "all in that folder, and nothing else")?
+    let b = foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: all[0].rel_path.clone() })?
+    holds(all[0].size == b.size && all[0].blake3.len() == 64 && all[0].mode == 0o644, "what the list says of a file")?
+    tree.recursive = false
+    let top = foundry_server.websync.WebsyncApi.websync_list_tree(tree)?
+    holds(top.len() == 1 && top[0].is_dir && top[0].rel_path == "docs", "the top shows one folder")?
+    tree.branch = .Some("other")
+    refused(try foundry_server.websync.WebsyncApi.websync_list_tree(tree), -32000, "Branch 'other' is not exposed via websync")?
+    let p = foundry_server.websync.WebsyncApi.websync_filter_preview(foundry_server.websync.WebSyncFilterPreviewInput { repo_name: REPO, includes: ["^docs/"], limit: 1 })?
+    holds(p.matched_count == e.matched_count && p.sample_paths.len() == 1 && p.truncated == (p.matched_count > 1) && p.excluded_count > 0, "what a filter would show")?
+    let repos = foundry_server.websync.WebsyncApi.websync_list_repos()?
+    holds(repos.len() == 1 && repos[0].repo_name == REPO && repos[0].branches.len() == 1 && repos[0].branches[0].head_commit == e.commit_hash, "the repositories that are shown")?
+    holds(foundry_server.websync.WebsyncApi.websync_stats()?.enabled_repos == 1 && foundry_server.websync.WebsyncApi.websync_sessions_list()?.len() == 0, "how much goes on")?
+    holds(foundry_server.websync.WebsyncApi.websync_config_delete(REPO)? && !foundry_server.websync.WebsyncApi.websync_config_delete(REPO)? && foundry_server.websync.WebsyncApi.websync_list_repos()?.len() == 0, "nothing is shown any more")?
+    say("ok: what web sync shows")
+}
+
+/// What is refused before another Hero is asked anything. Two foundries that sync are in the tests of the server.
+priv fn syncs() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+    let sync = foundry_server.repo.RepoSyncInput { repo_name: REPO, url: "" }
+    refused(try foundry_server.repo.RepoApi.repo_sync_push(sync), -32602, "unsupported sync locator '': provide a 64-hex router pubkey (or mycelium://<pubkey>)")?
+    sync.url = "mycelium://${"d".repeat(64)}"
+    refused(try foundry_server.repo.RepoApi.repo_sync_pull(sync), -32602, "the foundry on ${"d".repeat(64)} is not known here: give peer_fingerprint, or add it to the sync peers")?
+    let invite = foundry_server.server.JoinInvite { repo_name: "test_copy", project_code: "a b", owner_foundry_fingerprint: "e".repeat(64), owner_router_key: "d".repeat(64), to_person: "", description: "" }
+    refused(try foundry_server.server.ServerApi.server_join_repository(invite), -32602, "a project code holds only letters, digits, `_` and `-`")?
+    let id = foundry_server.server.ServerApi.server_get_sync_identity()?
+    if id.mycelium_pubkey.len() == 64 {
+        refused(try foundry_server.repo.RepoApi.repo_sync_with_hero(foundry_server.repo.SyncWithHeroInput { repo_name: REPO, router_key: id.mycelium_pubkey.clone(), hero_name: "" }), -32602, "that is this Hero itself")?
+    }
+    say("ok: sync, and what it refuses")
 }
 
 priv fn remains() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
@@ -609,7 +664,7 @@ pub fn main() -> u8 {
         try {
             let peer = foundry_client.connect(args[0])?
             defer { foundry_client.disconnect(peer) ?? () }
-            provide { foundry_server.repo.RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer), foundry_server.issues.IssuesApi.Remote(peer) } {
+            provide { foundry_server.repo.RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer), foundry_server.issues.IssuesApi.Remote(peer), foundry_server.websync.WebsyncApi.Remote(peer) } {
                 if args[2] == "all" { everything(args[0], args[1], peer)? } else { remains()? }
             }
             0

@@ -1,0 +1,56 @@
+namespace foundry_server.websync
+
+priv fn made(includes: Vec<str>, excludes: Vec<str>) -> Filter fails { rpcbin.Fault } { filter_of(includes, excludes)? }
+
+test "the settings of a repository are never shown, nor what lies outside" {
+    let f = made([], [])?
+    for p in [".foundry/settings.toml", ".foundry", ".git/config", "../secret.txt", "/etc/passwd", "a//b", ""] { assert !f.allows(p, "") }
+    assert f.allows("docs/readme.md", "") && f.allows(".foundryx", "") && f.allows("a/.git", "")
+}
+
+test "what must not fit wins, and the scope makes it smaller" {
+    let f = made(["^docs/.*\\.md$$"], ["(?i)secret|private/"])?
+    assert f.allows("docs/guide.md", "") && !f.allows("docs/guide.txt", "") && !f.allows("docs/SECRET_notes.md", "")
+    assert !f.allows("docs/private/internal.md", "") && !f.allows("src/main.rs", "")
+    assert f.allows("docs/public/intro.md", "docs/public") && !f.allows("docs/other/intro.md", "docs/public") && !f.allows("docs/publicity.md", "docs/public")
+}
+
+test "a pattern that is not known here is refused" {
+    for p in ["[unclosed", "^(?!private/).*", "(?<=a)b", "(a)\\1"] {
+        let .Err(f) = (try made([], [p.clone()])) else { assert false; return }
+        assert f.text.starts_with("Invalid PCRE filter: invalid excludes[0] PCRE '$p': ")
+    }
+}
+
+test "the pattern of a folder is that folder and what is in it" {
+    assert pattern_for("") == ".*" && pattern_for("a.b/c+é") == "^a\\.b/c\\+é(/.*)?$$"
+    let f = made([pattern_for("a.b/c+é (1)")], [])?
+    assert f.allows("a.b/c+é (1)/x", "") && f.allows("a.b/c+é (1)", "") && !f.allows("a.b/c+é (1)x", "") && !f.allows("aXb/c+é (1)/x", "")
+}
+
+test "paths" {
+    assert tidy_path("a/b//")? == "a/b" && tidy_path("")? == ""
+    for p in ["/", "/a", "a/../b", "./a", "a\\b", "a\0", "a//b"] { assert (try tidy_path(p)) is .Err(_) }
+    assert within("a/b", "a") == .Some("b") && within("a", "a") is .None && within("ab/c", "a") is .None && within("x", "") == .Some("x")
+}
+
+test "who may see it" {
+    let k = "a".repeat(64)
+    let p = Web { enabled: true, read_pubkeys: [k.clone()], write_persons: ["B".repeat(40)] }
+    let none = foundry_server.Users { version: 1 }
+    assert p.may_read(none, k, "") && p.may_read(none, "", "b".repeat(40)) && !p.may_read(none, "", "") && !p.may_read(none, "c".repeat(64), "C".repeat(40))
+    assert p.may_read(foundry_server.Users { version: 1, public_read: true }, "", "") && !p.may_list(none, "", "")
+    let listable = foundry_server.Users { version: 1, listable: true }
+    assert p.may_list(listable, "", "") && !p.may_read(listable, "", "")
+    p.enabled = false
+    assert !p.may_read(none, k, "") && !p.may_list(listable, k, "")
+}
+
+test "which branches it shows" {
+    let p = Web { enabled: true }
+    assert p.shows("main", "main") && !p.shows("dev", "main") && p.shows("", "trunk")
+    p.allowed_branches = ["dev"]
+    assert p.shows("dev", "main") && !p.shows("main", "main")
+    p.allowed_branches = ["*"]
+    assert p.shows("x", "main")
+}

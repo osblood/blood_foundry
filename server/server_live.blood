@@ -1,7 +1,7 @@
 /// What the domain `server` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace foundry_server.server
 
-pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.tasks.Tasks } {
+pub layer ServerApi.Live: ServerApi needs { foundry_server.sync.Hub, foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer, std.sys.Net, std.tasks.Tasks } {
     fn server_list_repositories() -> std.Vec<RepositoryInfo> fails { rpcbin.Fault } { 
         let names: Vec<str> = try { foundry_server.names()? } catch { e => fail foundry_server.fault_of(e) }
         [told(n) for n in names if foundry_server.may_read(n)]
@@ -11,9 +11,9 @@ pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller,
     fn server_open_repository(path: str) -> RepoOpenRegistration fails { rpcbin.Fault } { foundry_server.admin_only("server_open_repository")?; try { open(path)? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_close_repository(path: str) -> bool fails { rpcbin.Fault } { foundry_server.admin_only("server_close_repository")?; try { close(path)? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_create_repository(req: CreateRepositoryInput) -> RepoCreateResult fails { rpcbin.Fault } { foundry_server.known_only("server_create_repository")?; try { create(req)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn server_delete_repository(repo_name: str) -> bool fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; try { delete(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn server_delete_repository(repo_name: str) -> bool fails { rpcbin.Fault } { foundry_server.allow(repo_name, .Admin)?; let gone = try { delete(repo_name)? } catch { e => fail foundry_server.fault_of(e) }; foundry_server.sync.Hub.gone(repo_name); gone }
     fn server_set_repository_aside(repo_name: str) -> str fails { rpcbin.Fault } { foundry_server.admin_only("server_set_repository_aside")?; try { aside(repo_name)? } catch { e => fail foundry_server.fault_of(e) } }
-    fn server_join_repository(invite: JoinInvite) -> RepoCreateResult fails { rpcbin.Fault } { rpcbin.not_made("server_join_repository")? }
+    fn server_join_repository(invite: JoinInvite) -> RepoCreateResult fails { rpcbin.Fault } { foundry_server.known_only("server_join_repository")?; try { foundry_server.repo.join_repository(invite)? } catch { rpcbin.Fault { status, code, text } => fail rpcbin.Fault { status, code, text }, e => fail foundry_server.fault_of(e) } }
     fn server_discover_repositories() -> DiscoverResult fails { rpcbin.Fault } { foundry_server.admin_only("server_discover_repositories")?; try { discover()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_get_storage_stats() -> StorageStats fails { rpcbin.Fault } { try { stats()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_ping() -> PingResult fails { rpcbin.Fault } { PingResult { ok: true, r#service: "blood_foundry", version: foundry_server.VERSION } }
@@ -27,7 +27,9 @@ pub layer ServerApi.Live: ServerApi needs { foundry_server.House, rpcbin.Caller,
 
 /// One that cannot be read is in the list too, without a time: it should be seen.
 priv fn told(name: str) -> RepositoryInfo needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    let p = foundry_server.policy_at(foundry_server.file_of(name) ?? "") ?? foundry_server.Policy {}
     RepositoryInfo {
+        shared_from: p.joined_from.clone() ?? "", shared_by: p.joined_by.clone() ?? "",
         name: name.clone(), path: (foundry_server.file_of(name) ?? ""), read_write: foundry_server.is_writable(name) ?? false, is_default: .Some(name == "default"), is_system: .Some(false),
         last_change_unix: match (try last_change(name)) { .Ok(t) => t, .Err(_) => .None },
     }
@@ -42,10 +44,14 @@ priv fn last_change(name: str) -> Option<u64> needs { foundry_server.House, std.
 }
 
 /// The first commit holds what the repository says of itself, and who made it as its admin.
-priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
-    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
-{
-    let name = foundry.repo_name(req.name)
+/// An empty one, that gets all it has from the repository of that project.
+pub fn create_copy(raw: str, description: str, code: str) -> RepoCreateResult needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    let (name, path) = empty_one(raw, .Some(code.clone()))?
+    RepoCreateResult { name, path, description: description.clone(), read_write: true }
+}
+
+priv fn empty_one(raw: str, code: Option<str>) -> (str, str) needs { foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    let name = foundry.repo_name(raw)
     if name.len() == 0 { fail .Invalid("name must contain at least one ascii alphanumeric character") }
     let path = foundry_server.own_file(name)?
     if foundry_server.there(path)? || foundry_server.note_of(name)? is .Some(_) { fail .Exists("repository $name") }
@@ -55,7 +61,7 @@ priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
     let own = foundry_server.there(folder)?
     let work = if own { folder.clone() } else { foundry_server.unseen("new")? }
     try { std.sys.Fs.make_dir_all(work)? } catch { e => fail foundry_server.io_error(work, e) }
-    foundry.Repo.close(foundry.Repo.create("$work/db.foundry", .None)?)
+    foundry.Repo.close(foundry.Repo.create("$work/db.foundry", code)?)
     if !own {
         try { std.sys.Fs.rename(work, folder)? } catch { e => {
             std.sys.Fs.remove_tree(work) ?? ()
@@ -63,9 +69,16 @@ priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
             fail foundry_server.io_error(folder, e)
         } }
     }
+    (name, path)
+}
+
+priv fn create(req: CreateRepositoryInput) -> RepoCreateResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    let (name, path) = empty_one(req.name, .None)?
     let r = foundry_server.writing_only(name)?
     defer foundry_server.done(move r)
-    let first = foundry.Change { author: foundry_server.author(), message: "Create repository settings", put: [foundry.File.text(foundry_server.repo.SETTINGS, foundry_server.repo.settings_text(req.description, foundry.TRUNK))] }
+    let first = foundry.Change { author: foundry_server.author_on(path), message: "Create repository settings", put: [foundry.File.text(foundry_server.repo.SETTINGS, foundry_server.repo.settings_text(req.description, foundry.TRUNK))] }
     if !rpcbin.Caller.who().box && rpcbin.Caller.who().user_key is .Some(key) {
         first.put.push(foundry.File.text(foundry_server.USERS, foundry_server.Users { version: 1, admins: [foundry_server.User { pubkey: key.trim().upper() }] }.text()))
     }

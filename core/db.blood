@@ -137,12 +137,7 @@ priv fn whole<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T 
     let landed = false
     defer {
         if !landed {
-            // What was remembered can be of a commit that is not there now.
-            r.listed = ""
-            r.told.clear()
-            r.dated.clear()
-            r.chain.clear()
-            r.place = Map.new()
+            forget(mut r)
         }
         if !landed && r.db.is_in_transaction() {
             // The failure that brought us here says more than one of the rollback.
@@ -153,4 +148,13 @@ priv fn whole<T>(mut r: Repo, body: |mut Repo| -> T from { body } fails E) -> T 
     script(mut r, "COMMIT")?
     landed = true
     out
+}
+
+/// What was remembered can be of a commit that is not there now.
+priv fn forget(mut r: Repo) {
+    r.listed = ""
+    r.told.clear()
+    r.dated.clear()
+    r.chain.clear()
+    r.place = Map.new()
 }

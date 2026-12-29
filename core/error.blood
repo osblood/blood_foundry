@@ -26,4 +26,14 @@ pub enum Error {
     Signing(str)
     /// A repository file that is not taken.
     BadBundle(str)
+    /// A round of sync that broke off.
+    Sync(str)
+    /// This side does not take part, or does not take what the other sent.
+    SyncRefused(str)
+    /// The other side answered, and said no.
+    SyncDenied(str)
+    /// The other side did not answer.
+    /// The two do not speak the same version.
+    SyncOld(str)
+    SyncSilent(str)
 }

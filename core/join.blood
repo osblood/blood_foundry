@@ -54,6 +54,29 @@ priv fn join(mut r: Repo, branch: str, ends: Vec<str>) -> str needs { std.sys.Fs
     add_commit(mut r, tree, about)?
 }
 
+/// Whether a commit is what [[Repo.join_ends]] makes of its parents, to the last file. Then it does
+/// not matter who sent it: anyone would have made the same.
+pub fn Repo.is_join(mut r: Repo, commit: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let m = Manifest.parse(r.artifact(commit)?)?
+    if m.author.trim() != JOINER || m.parents.len() < 2 { return false }
+    let branch = branch_of(mut r, rid_of(mut r, m.parents[0])?)?
+    if m.tags != ["*branch * $branch", "*sym-$branch *"] { return false }
+    let last: Option<i64> = .None
+    let newest: i64 = 0
+    for p in m.parents {
+        let .Some(ms) = time_ms(parsed(r.artifact(p)?, false)?.time) else { return false }
+        if last is .Some(l) && l < ms { return false }
+        last = .Some(ms)
+        newest = std.num.max(newest, ms)
+    }
+    if time_ms(m.time) != .Some(newest + 10) { return false }
+    let want = joined_files(mut r, m.parents)?.files
+    let have = files_of(mut r, commit)?
+    if want.len() != have.len() { return false }
+    for path in want.keys() { if !same(want.get_cloned(path), have.get_cloned(path)) { return false } }
+    true
+}
+
 priv fn files_of(mut r: Repo, commit: str) -> Map<str, Held> needs { std.sys.Fs } fails { Error } {
     let out: Map<str, Held> = Map.new()
     for e in r.tree(commit)? {

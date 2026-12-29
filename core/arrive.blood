@@ -1,0 +1,135 @@
+/// What came from another copy: looked at first, and then taken whole or not at all.
+namespace foundry
+
+/// Artifacts that came, packed as the repository will hold them.
+pub struct Arrived { priv all: Map<str, Came> = Map.new(), priv bytes: u64 = 0 }
+
+pub fn Arrived.nothing() -> Arrived { Arrived {} }
+
+priv struct Came { priv size: u64, priv packed: Vec<u8> }
+
+pub fn Arrived.len(a: Arrived) -> u64 { a.all.len() }
+pub fn Arrived.has(a: Arrived, hash: str) -> bool { a.all.contains(hash) }
+
+/// Its content must be what its hash says. `max`: bytes of all of them together.
+pub fn Arrived.add(mut a: Arrived, hash: str, content: [u8], max: u64) fails { Error } {
+    if a.bytes + content.len > max { fail broken("peer exceeds negotiated session-byte limit") }
+    if hash_named(hash, content) != hash { fail broken("artifact hash mismatch for $hash") }
+    a.bytes += content.len
+    a.all.insert(hash.clone(), Came { size: content.len, packed: pack(content) })
+}
+
+priv fn put_arrived(mut r: Repo, a: Arrived, order: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    for hash in order {
+        let .Some(h) = a.all.get_view(hash) else { continue }
+        if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1", [txt(hash)])? is .Some(_) { continue }
+        let _ = run(mut r, "INSERT INTO blob(uuid, size, content) VALUES (?1, ?2, ?3)", [txt(hash), num(h.size.to_i64()), bsqlite.OwnedVal.Blob(h.packed.clone())])?
+    }
+}
+
+/// Does `body` with the repository as it would be with `a` in it, and leaves nothing of that. `given`
+/// is checked first: what it says of these artifacts is so.
+@inline
+pub fn Repo.as_if<T>(mut r: Repo, a: Arrived, given: Outline, body: |mut Repo| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { Error, E } {
+    if !r.writable { fail .ReadOnly }
+    let turn = turn_of(r)?
+    defer { std.sys.Fs.close(move turn) ?? () }
+    script(mut r, "BEGIN IMMEDIATE")?
+    defer { let _ = try script(mut r, "ROLLBACK"); forget(mut r) }
+    put_arrived(mut r, a, given.order)?
+    r.outline_holds(given)?
+    let _ = rebuild_in(mut r)?
+    body(mut r)?
+}
+
+/// Takes them, and joins the branches that have more than one end now.
+pub fn Repo.take_arrived(mut r: Repo, a: Arrived, given: Outline) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
+    if a.len() == 0 { return [] }
+    atomic(mut r) { mut r =>
+        put_arrived(mut r, a, given.order)?
+        let _ = rebuild_in(mut r)?
+    }?
+    r.listed = ""
+    r.join_ends()?
+}
+
+// ---- the blocks of large files ----
+
+/// The lists of the large files that are in the newest commits of `p`, by hash.
+pub fn Repo.live_lists(mut r: Repo, p: Outline) -> Map<str, LargeFile> needs { std.sys.Fs } fails { Error } {
+    let out: Map<str, LargeFile> = Map.new()
+    for (_, end) in p.roots {
+        for e in r.tree(end)? {
+            if !is_list_name(stored_path(e)) || out.contains(e.hash) { continue }
+            out.insert(e.hash.clone(), list_in(r.artifact(e.hash)?)?)
+        }
+    }
+    out
+}
+
+/// The blocks these need. False: the list of one is itself in blocks that are not here, so there
+/// are more that nobody here can name yet.
+pub fn Store.named_blocks(s: Store, lists: Map<str, LargeFile>) -> (Vec<str>, bool) needs { std.sys.Fs } fails { Error } {
+    let names: Set<str> = Set.new()
+    let whole = true
+    for hash in lists.keys() {
+        let .Some(f) = lists.get_cloned(hash) else { continue }
+        let depth: u64 = 0
+        loop {
+            for b in f.blocks { let _ = names.insert(std.enc.hex_str(b.address)) }
+            if f.kind is .File { break }
+            if depth == MAX_DEPTH { fail .Invalid("nested blob manifest exceeds depth limit") }
+            depth += 1
+            if !all_there(s, f.blocks)? { whole = false; break }
+            f = LargeFile.parse(joined(s, f, MAX_ARTIFACT)?)?
+        }
+    }
+    let out = names.items()
+    out.sort_by() { a, b => std.text.cmp(a, b) }
+    (out, whole)
+}
+
+pub fn Store.missing(s: Store, names: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<str> = []
+    for n in names { if !has_block(s, n)? { out.push(n.clone()) } }
+    out
+}
+
+/// A block as it lies in the store, or `.None`.
+pub fn Store.sealed(s: Store, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Error } {
+    if name.len() != 48 || !has_block(s, name)? { return .None }
+    let path = block_path(s, name)
+    .Some(try { std.sys.Fs.read(path)? } catch { e => fail io(e) })
+}
+
+/// Keeps these blocks for the round `batch`, which waits for them or for the commits that need
+/// them: no cleanup takes them. hero_foundry keeps the same list.
+pub fn Repo.expect_blocks(mut r: Repo, batch: str, names: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    if names.len() == 0 && !has_table(mut r, "sync_pending_locator")? { return }
+    atomic(mut r) { mut r =>
+        script(mut r, "CREATE TABLE IF NOT EXISTS sync_pending_locator(batch_id TEXT NOT NULL, locator BLOB NOT NULL, PRIMARY KEY(batch_id, locator), CHECK(length(locator) = 24))")?
+        let _ = run(mut r, "DELETE FROM sync_pending_locator WHERE batch_id = ?1", [txt(batch)])?
+        for n in names { let _ = run(mut r, "INSERT INTO sync_pending_locator(batch_id, locator) VALUES (?1, ?2)", [txt(batch), blob(n)?])? }
+    }?
+    if r.store.clone() is .Some(s) { settle(s, r.source, names)? }
+}
+
+/// Puts blocks that came in the store. Each must be what its name says.
+pub fn Repo.keep_blocks(mut r: Repo, some: Vec<(str, Vec<u8>)>) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let .Some(s) = r.store.clone() else { fail .Invalid("no block store attached") }
+    let ready: Vec<Sealed> = []
+    for (name, data) in some {
+        if std.enc.hex_str(blake3_24(data)) != name { fail broken("block $name does not match its name") }
+        ready.push(Sealed { address: name.clone(), data: data.clone() })
+    }
+    let index = open_index(s)?
+    defer Repo.close(move index)
+    put_some(mut index, s, r.source, ready)?
+}
+
+/// Whether every file of every open branch is here, with all its blocks.
+pub fn Repo.is_whole(mut r: Repo) -> bool needs { std.sys.Fs } fails { Error } {
+    if r.store is .None { return false }
+    for b in r.branches()? { if r.missing(b.tip)?.len() > 0 { return false } }
+    true
+}

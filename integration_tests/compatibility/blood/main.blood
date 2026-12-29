@@ -2,7 +2,7 @@
 namespace foundry_interop
 
 pub fn main() -> u8 {
-    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
         let args = std.os.args()
         // What is not given is empty.
         let path = if args.len() > 1 { args[1].clone() } else { "" }
@@ -25,6 +25,8 @@ pub fn main() -> u8 {
                 "import" => import(path, store, branch)?,
                 "merge" => merge(path, store, branch)?,
                 "fork" => fork(path, store, branch)?,
+                "commit" => commit(path, store, args[3..6].to_vec())?,
+                "sync" => sync(path, store, args[3..7].to_vec()),
                 "free" => free(path, store)?,
                 "many" => many(path, store, branch, std.num.parse_u64(args[4]) ?? 0)?,
                 _ => { std.sys.Stdio.eprintln("see ../run.sh"); return 2 }

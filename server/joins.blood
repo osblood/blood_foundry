@@ -1,0 +1,263 @@
+/// A copy here of a repository on another Hero: one that somebody shared, or one of the same person.
+namespace foundry_server.repo
+
+priv const SHOW_MS: i64 = 30_000
+priv const JOIN_MS: i64 = 60_000
+priv const OWN_JOIN_MS: i64 = 100_000
+/// The call waits so long for the first round. After that it goes on by itself.
+priv const FIRST_MS: i64 = 120_000
+priv const OWN_FIRST_MS: i64 = 60_000
+
+priv fn no_answer(ms: i64) -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32000, text: "no answer within ${ms / 1000}s" } }
+
+/// Has the router here show another Hero whose this one is. It opens nothing on either side.
+pub fn show_whose(hero: str) needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    try { with_timeout(std.time.millis(SHOW_MS)) { shown(router, hero)? } } catch { std.tasks.Timeout => fail no_answer(SHOW_MS), _ => ? }
+}
+
+priv fn shown(router: rpcbin.Peer, hero: str) needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    let _ = provide { foundry_server.others.UsersApi.Remote(peer) } { foundry_server.others.UsersApi.user_connect_to(hero)? }
+}
+
+/// What is asked of the foundry on another Hero.
+priv enum Ask { Share(ShareJoinInput), Mark, Copy(foundry_server.server.JoinInvite) }
+priv enum Told { Shared(RepoShareJoined), Mark(foundry_server.server.SyncIdentityInfo), Copied(foundry_server.server.RepoCreateResult) }
+
+priv fn ask(hero: str, a: Ask) -> Told needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let router = foundry_server.House.router()
+    let ms = match a { .Copy(_) => OWN_JOIN_MS, _ => JOIN_MS }
+    try { with_timeout(std.time.millis(ms)) { asked(router, hero, a)? } } catch { std.tasks.Timeout => fail no_answer(ms), _ => ? }
+}
+
+priv fn asked(router: rpcbin.Peer, hero: str, a: Ask) -> Told needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, foundry_server.NAME, .Some(hero.clone()))?
+    defer foundry_server.others.leave(router, peer)
+    provide { RepoApi.Remote(peer), foundry_server.server.ServerApi.Remote(peer) } {
+        match a {
+            .Share(req) => .Shared(RepoApi.repo_share_join(req)?),
+            .Mark => .Mark(foundry_server.server.ServerApi.server_get_sync_identity()?),
+            .Copy(invite) => .Copied(foundry_server.server.ServerApi.server_join_repository(invite)?),
+        }
+    }
+}
+
+/// The other Hero must know whose this one is. When it forgot, it is shown once more.
+priv fn ask_known(hero: str, a: Ask) -> Told needs { foundry_server.House, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let shown = try show_whose(hero)
+    match (try ask(hero, a)) {
+        .Ok(t) => t.clone(),
+        .Err(f) => {
+            if !f.text.contains(NOT_BOUND) { fail f.clone() }
+            if shown is .Err(_) { shown = try show_whose(hero) }
+            match (try ask(hero, a)) {
+                .Ok(t) => t.clone(),
+                .Err(g) => {
+                    if g.text.contains(NOT_BOUND) && shown is .Err(why) { fail failed("${g.text} (this Hero could not show that Hero whose it is: ${why.text})") }
+                    fail g.clone()
+                },
+            }
+        },
+    }
+}
+
+/// A name for people: one line, and not long.
+fn label_of(raw: str) -> str {
+    let all = std.bytes.of_str(raw.trim())
+    all.retain() { c => c >= 32 && c != 127 }
+    let end = std.num.min(all.len(), 80)
+    // Not in the middle of a letter of more bytes.
+    while end > 0 && end < all.len() && all[end] >= 128 && all[end] < 192 { end -= 1 }
+    std.text.from_utf8_lossy(all[0..end]).trim().clone()
+}
+
+priv fn hero_label(raw: str) -> str { let l = label_of(raw); if l.len() > 0 { "hero:$l" } else { "hero" } }
+
+/// Lets this one read and write here, and knows where it is.
+fn let_sync(mut p: foundry_server.Policy, r: foundry_server.SyncRoute) {
+    p.sync_peers.retain() { x => x.fingerprint != r.fingerprint }
+    p.sync_peers.push(r.clone())
+    let keys = p.sync_keys.clone() ?? foundry_server.SyncKeys { write: .Some([]) }
+    if !keys.allow.contains(r.fingerprint) { keys.allow.push(r.fingerprint.clone()) }
+    if keys.write is .Some(w) && !w.contains(r.fingerprint) { let write = w.clone(); write.push(r.fingerprint.clone()); keys.write = .Some(write) }
+    p.sync_keys = .Some(keys)
+}
+
+/// Whether the caller is the Hero that has the repository, and of the person this one belongs to.
+priv fn own_hero_only(owner: str) needs { foundry_server.House, rpcbin.Caller, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if who.box || (who.router_key.clone() ?? "").trim().lower() != owner { fail foundry_server.forbidden("a synced copy is made only when the Hero it copies from asks, through the router") }
+    let person = person_in(who.user_key.clone() ?? "")
+    if person.len() == 0 { fail foundry_server.forbidden(NOT_BOUND) }
+    let all = owners() catch { f => fail failed("cannot tell whose this Hero is: ${f.text}") }
+    if !all.contains(person) { fail foundry_server.forbidden("the asking Hero belongs to someone else, so it cannot sync a folder here") }
+}
+
+/// The copy that is here already, when an earlier join of the same made it. Any other is refused:
+/// an invite names whatever project its sender likes.
+priv fn joined_before(code: str, owner: str, own: bool) -> Option<str> needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
+    let .Some(name) = name_of_project(code)? else { return .None }
+    let p = foundry_server.policy_at(foundry_server.file_of(name)?)?
+    let same = if own { p.joined_from is .None && p.sync_peers.any({ x => x.fingerprint == owner && x.mode == "both" }) } else { p.joined_from == .Some(owner.clone()) }
+    if !same { fail foundry_server.forbidden("this server already holds a repository of this project that was not joined from this owner") }
+    .Some(name)
+}
+
+pub fn join_repository(invite: foundry_server.server.JoinInvite) -> foundry_server.server.RepoCreateResult
+    needs { foundry_server.sync.Hub, foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error, rpcbin.Fault }
+{
+    let owner = key_of(invite.owner_router_key, "owner_router_key")?
+    let mark = key_of(invite.owner_foundry_fingerprint, "owner_foundry_fingerprint")?
+    let code = invite.project_code
+    foundry.check_project_code(code)?
+    let own = invite.own ?? false
+    if own { own_hero_only(owner)? }
+    let before = joined_before(code, mark, own)?
+    // One at a time. While the first round runs, asking again tells just that.
+    if foundry_server.sync.Hub.joined(code) is .Some(j) && j.done is .None {
+        if j.name.len() == 0 { fail failed("this project is already being joined; try again in a moment") }
+        return foundry_server.server.RepoCreateResult { name: j.name.clone(), path: foundry_server.file_of(j.name)?, description: invite.description.clone(), read_write: true, pulling: .Some(true) }
+    }
+    foundry_server.sync.Hub.join(code, .Some(foundry_server.sync.Joined { name: "" }))
+    let (made, route) = joining(invite, owner, mark, own, before) catch {
+        rpcbin.Fault { status, code: number, text } => { foundry_server.sync.Hub.join(code, .None); fail rpcbin.Fault { status, code: number, text } },
+        e => { foundry_server.sync.Hub.join(code, .None); fail foundry_server.fault_of(e) },
+    }
+    foundry_server.sync.Hub.join(code, .Some(foundry_server.sync.Joined { name: made.name.clone() }))
+    foundry_server.sync.Hub.ask(.Join { code: code.clone(), name: made.name.clone(), route })
+    let until = foundry_server.sync.clock_ms() + if own { OWN_FIRST_MS } else { FIRST_MS }
+    while foundry_server.sync.clock_ms() < until {
+        if foundry_server.sync.Hub.joined(code) is .Some(j) && j.done is .Some(d) {
+            foundry_server.sync.Hub.join(code, .None)
+            if d is .Err(why) { fail failed("joined '${made.name}', but the first pull failed: $why. The sync sweep keeps trying; calling server_join_repository again retries now") }
+            return made
+        }
+        std.tasks.sleep(std.time.millis(50)) catch { _ => break }
+    }
+    foundry_server.server.RepoCreateResult { pulling: .Some(true), ..made }
+}
+
+/// All but the first round.
+priv fn joining(invite: foundry_server.server.JoinInvite, owner: str, mark: str, own: bool, before: Option<str>) -> (foundry_server.server.RepoCreateResult, foundry_server.SyncRoute)
+    needs { foundry_server.sync.Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error, rpcbin.Fault }
+{
+    let here = foundry_server.sync.Hub.own()
+    let person = ""
+    if !own {
+        // First: a copy of what the owner does not give would only be in the way.
+        let told = ask_known(owner, .Share(ShareJoinInput { project_code: invite.project_code.clone(), foundry_fingerprint: here.clone() })) catch { f => fail failed("the owner's repo_share_join failed: ${f.text}") }
+        let .Shared(j) = told else { fail failed("the owner gave another answer") }
+        if j.project_code != invite.project_code { fail failed("the owner answered for project '${j.project_code}', not the invite's '${invite.project_code}'") }
+        person = person_in(j.person.clone() ?? "")
+    }
+    let made = match before {
+        .Some(name) => foundry_server.server.RepoCreateResult { name: name.clone(), path: foundry_server.file_of(name)?, description: invite.description.clone(), read_write: true },
+        .None => foundry_server.server.create_copy(invite.repo_name, invite.description, invite.project_code)?,
+    }
+    let label = label_of(invite.shared_by ?? "")
+    let route = foundry_server.SyncRoute { fingerprint: mark.clone(), mycelium_pubkey: owner.clone(), name: if own { hero_label(label) } else { "share:${invite.repo_name}" }, mode: if own { "both" } else { "pull" } }
+    keep_join(made.name, route, if own { .None } else { .Some((person, label)) })?
+    foundry_server.sync.Hub.forget(made.name)
+    // The owner answers on the topic of this foundry. The router here drops that unless it may.
+    open_door(owner, [reply_rule(here)]) catch { f => fail failed("joined '${made.name}', but this Hero's router could not let the owner's answers in, so nothing was copied yet: ${f.text}. Calling server_join_repository again retries") }
+    (made, route)
+}
+
+/// `share`: the person this Hero is for the owner, and who shared it.
+priv fn keep_join(name: str, route: foundry_server.SyncRoute, share: Option<(str, str)>) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let file = foundry_server.file_of(name)?
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    if share is .Some(s) {
+        p.joined_from = .Some(route.fingerprint.clone())
+        p.joined_person = if s.0.len() > 0 { .Some(s.0.clone()) } else { .None }
+        if s.1.len() > 0 { p.joined_by = .Some(s.1.clone()) }
+    }
+    let_sync(mut p, route)
+    foundry_server.set_policy_at(file, p)?
+}
+
+/// Makes a copy on another Hero of the same person, and keeps the two the same.
+fn sync_with_hero(req: SyncWithHeroInput) -> SyncWithHero
+    needs { foundry_server.sync.Hub, foundry_server.House, std.sys.Fs, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { foundry.Error, rpcbin.Fault }
+{
+    let name = req.repo_name
+    let file = foundry_server.file_of(name)?
+    let hero = key_of(req.router_key, "router_key")?
+    let own = foundry_server.sync.Hub.own()
+    let here = foundry_server.server.own_key() ?? ""
+    if key_in(here).len() == 0 { fail failed("this Hero's router key is not known (is hero_router up?)") }
+    if hero == key_in(here) { fail foundry_server.bad_input("that is this Hero itself") }
+    if foundry_server.policy_at(file)?.joined_from is .Some(_) { fail foundry_server.forbidden("this folder was shared with you, so only its owner can sync it with another Hero") }
+    let person = person_of(hero) catch { f => fail failed("cannot tell whose $hero is: ${f.text}") }
+    if person.len() == 0 { fail foundry_server.forbidden("that Hero is not bound to a person yet, so it cannot be told apart from a stranger's") }
+    let all = owners() catch { f => fail failed("cannot tell whose this Hero is: ${f.text}") }
+    if !all.contains(person) { fail foundry_server.forbidden("that Hero is not one of yours; to give another person a copy, share the folder") }
+    let told = ask(hero, .Mark) catch { f => fail failed("the other Hero's server_get_sync_identity failed: ${f.text}") }
+    let .Mark(id) = told else { fail failed("that Hero gave another answer") }
+    let mark = key_in(id.fingerprint)
+    if !id.configured || mark.len() == 0 { fail failed("that Hero has no sync identity (no foundry directory), so it cannot hold a copy") }
+    if id.mycelium_pubkey.trim().len() > 0 && key_in(id.mycelium_pubkey) != hero { fail failed("that Hero answered with another router key than the one asked") }
+    if mark == own { fail foundry_server.bad_input("that is this Hero itself") }
+    let invite = foundry_server.server.JoinInvite {
+        repo_name: name.clone(), project_code: code_of(name)?, owner_foundry_fingerprint: own.clone(), owner_router_key: key_in(here), to_person: person,
+        description: match (try get_settings(name)) { .Ok(s) => s.description.clone(), .Err(_) => "" }, own: .Some(true),
+    }
+    let before = admit_hero(file, foundry_server.SyncRoute { fingerprint: mark.clone(), mycelium_pubkey: hero.clone(), name: hero_label(req.hero_name), mode: "both" })?
+    let made = ask_known(hero, .Copy(invite)) catch { f => {
+        // Nothing stays half done here.
+        put_back(file, before) catch { e => fail failed("the copy on that Hero failed (${f.text}), and undoing the admission on '$name' failed too: ${foundry_server.fault_of(e).text}") }
+        fail failed("could not make the copy on that Hero: ${f.text}")
+    } }
+    foundry_server.sync.Hub.forget(name)
+    let pulling = match made { .Copied(c) => c.pulling ?? false, _ => false }
+    SyncWithHero { repo_name: name.clone(), router_key: hero, foundry_fingerprint: mark, pulling }
+}
+
+priv fn admit_hero(file: str, r: foundry_server.SyncRoute) -> foundry_server.Policy needs { std.sys.Fs } fails { foundry.Error } {
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let before = foundry_server.policy_at(file)?
+    let p = before.clone()
+    p.sync_peers.retain() { x => x.mycelium_pubkey != r.mycelium_pubkey }
+    let_sync(mut p, r)
+    foundry_server.set_policy_at(file, p)?
+    before
+}
+
+priv fn put_back(file: str, before: foundry_server.Policy) needs { std.sys.Fs } fails { foundry.Error } {
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    p.sync_keys = before.sync_keys.clone()
+    p.sync_peers = before.sync_peers.clone()
+    foundry_server.set_policy_at(file, p)?
+}
+
+/// `repo_sync_push` and `repo_sync_pull`: both bring each side what it misses.
+fn sync_now(req: RepoSyncInput, operation: SyncOperation) -> SyncResult
+    needs { foundry_server.sync.Bus, foundry_server.sync.Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error, rpcbin.Fault }
+{
+    let name = req.repo_name
+    let file = foundry_server.file_of(name)?
+    if !foundry_server.is_writable(name)? { fail .ReadOnly }
+    let url = req.url.trim()
+    let start = "mycelium://"
+    let hero = key_in(if url.starts_with(start) { url[start.len()..url.len()] } else { url })
+    if hero.len() == 0 { fail foundry_server.bad_input("unsupported sync locator '$url': provide a 64-hex router pubkey (or mycelium://<pubkey>)") }
+    let mark = req.peer_fingerprint.trim().lower()
+    if mark.len() == 0 || mark == hero {
+        mark = ""
+        let all = foundry_server.sync.peers_of(name)?
+        for s in foundry_server.sync.shared_with(foundry_server.policy_at(file)?) { all.push(s.clone()) }
+        for r in all { if r.mycelium_pubkey == hero { mark = r.fingerprint.clone(); break } }
+        // Without it there is only the topic that all foundries of a Hero hear, and this one never uses that.
+        if mark.len() == 0 { fail foundry_server.bad_input("the foundry on $hero is not known here: give peer_fingerprint, or add it to the sync peers") }
+    }
+    if key_in(mark).len() == 0 { fail foundry_server.bad_input("peer_fingerprint must be 64 hex characters") }
+    let o = foundry_server.sync.with_peer(name, hero, mark)?
+    SyncResult { repo_name: name.clone(), operation, artifacts_sent: o.sent, artifacts_received: o.received, blobs_sent: o.blocks_sent, blobs_received: o.blocks_received, protocol: "Bus", outcome: o.outcome }
+}

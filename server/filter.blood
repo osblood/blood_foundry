@@ -1,0 +1,63 @@
+/// Which files web sync shows: patterns that a path must fit, and patterns that it must not.
+namespace foundry_server.websync
+
+pub struct Filter { priv includes: Vec<regex.Matcher>, priv excludes: Vec<regex.Matcher> }
+
+/// The path without a slash at its end. "" is the whole repository.
+fn tidy_path(raw: str) -> str fails { rpcbin.Fault } {
+    if raw.len() == 0 { return "" }
+    if raw.contains("\0") { fail wrong_path("path contains NUL byte") }
+    if raw.contains("\\") { fail wrong_path("path contains backslash") }
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 || raw.starts_with("/") { fail wrong_path("path must be relative (no leading '/')") }
+    let path = raw[0..end].clone()
+    for part in path.split("/") { if part.len() == 0 || part == "." || part == ".." { fail wrong_path("invalid path segment in '$raw'") } }
+    path
+}
+
+priv fn wrong_path(why: str) -> rpcbin.Fault { foundry_server.refused("Invalid rel_path: $why") }
+
+/// The path as seen from `scope`; `.None` when it lies outside, or is `scope` itself.
+fn within(path: str, scope: str) -> Option<str> {
+    if scope.len() == 0 { return .Some(path.clone()) }
+    if path.len() > scope.len() + 1 && path.starts_with("$scope/") { .Some(path[scope.len() + 1..path.len()].clone()) } else { .None }
+}
+
+fn joined_path(scope: str, path: str) -> str { if scope.len() == 0 { path.clone() } else { "$scope/$path" } }
+
+/// A pattern that Blood does not know is refused, so that nothing is shown by mistake: those that
+/// look ahead or back, and those that refer to what matched before.
+fn filter_of(includes: Vec<str>, excludes: Vec<str>) -> Filter fails { rpcbin.Fault } {
+    Filter { includes: matchers(includes, "includes")?, excludes: matchers(excludes, "excludes")? }
+}
+
+priv fn matchers(all: Vec<str>, what: str) -> Vec<regex.Matcher> fails { rpcbin.Fault } {
+    let out: Vec<regex.Matcher> = []
+    for i in 0..all.len() {
+        out.push(regex.Matcher.compile(all[i], regex.CompileOptions { budget: .Runtime }) catch { e => fail foundry_server.refused("Invalid PCRE filter: invalid $what[$i] PCRE '${all[i]}': ${e.why}") })
+    }
+    out
+}
+
+/// `.foundry` and `.git` are never shown.
+fn Filter.allows(f: Filter, path: str, scope: str) -> bool {
+    let .Ok(p) = (try tidy_path(path)) else { return false }
+    for hidden in [".foundry", ".git"] { if p == hidden || p.starts_with("$hidden/") { return false } }
+    if p.len() == 0 || (scope.len() > 0 && p != scope && within(p, scope) is .None) { return false }
+    if f.excludes.any({ m => regex.is_match(m, p) }) { return false }
+    f.includes.len() == 0 || f.includes.any({ m => regex.is_match(m, p) })
+}
+
+/// The pattern for `path` and all that is in it.
+fn pattern_for(path: str) -> str {
+    if path.len() == 0 { return ".*" }
+    let out = "^"
+    let from: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) < 128 && "\\.+*?()|[]{}^$$".contains(path[i..i + 1]) { out.push(path[from..i]); out.push("\\"); from = i }
+    }
+    out.push(path[from..path.len()])
+    out.push("(/.*)?$$")
+    out
+}

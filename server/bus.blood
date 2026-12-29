@@ -1,0 +1,96 @@
+/// Messages to foundries on other Heroes: hero_router carries them, and says who sent one.
+namespace foundry_server.sync
+
+pub struct Came {
+    /// The key of the Hero that sent it, and the person it acts for or "".
+    pub from: str
+    pub person: str
+    pub data: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fate { Waits, There, Lost }
+
+pub shareable service Bus {
+    /// The name by which to ask for its fate.
+    fn publish(hero: str, topic: str, data: Vec<u8>) -> str fails { foundry.Error }
+    fn fate(id: str) -> Fate fails { foundry.Error }
+    /// Waits for the next one, but not longer than some seconds.
+    fn next(topic: str) -> Option<Came> fails { foundry.Error }
+    fn leave(topic: str)
+    /// False when the router here says that this Hero may not send to that topic.
+    fn lets_in(hero: str, topic: str) -> bool
+}
+
+priv const WAIT_S: u64 = 2
+priv const CHECK_MS: i64 = 2000
+
+/// One session for all messages. It is opened again when something went wrong.
+pub layer Bus.Router(router: rpcbin.Peer, open: std.sync.Mutex<Option<rpcbin.Peer>>): Bus needs { std.sys.Net, std.tasks.Tasks } {
+    fn publish(hero: str, topic: str, data: Vec<u8>) -> str fails { foundry.Error } {
+        let peer = at_bus(router, open)?
+        let req = foundry_server.others.PublishInput { destination: hero.clone(), topic: topic.clone(), payload: std.enc.base64_str(data, .Standard) }
+        match (try publish_at(peer, req)) { .Ok(id) => id, .Err(f) => { open.with { mut o => o = .None }; fail bus_error(f) } }
+    }
+    fn fate(id: str) -> Fate fails { foundry.Error } {
+        let peer = at_bus(router, open)?
+        match (try fate_at(peer, id)) { .Ok(x) => x, .Err(f) => { open.with { mut o => o = .None }; fail bus_error(f) } }
+    }
+    fn next(topic: str) -> Option<Came> fails { foundry.Error } {
+        let peer = at_bus(router, open)?
+        match (try next_at(peer, topic)) { .Ok(c) => c, .Err(f) => { open.with { mut o => o = .None }; fail bus_error(f) } }
+    }
+    fn leave(topic: str) {
+        let .Ok(peer) = (try at_bus(router, open)) else { return }
+        // When it does not go, the router forgets the topic after a while.
+        provide { foundry_server.others.MessagesApi.Remote(peer) } { let _ = foundry_server.others.MessagesApi.topic_unsubscribe(topic) catch { _ => return } }
+        foundry_server.others.leave(router, peer)
+        open.with { mut o => o = .None }
+    }
+    fn lets_in(hero: str, topic: str) -> bool {
+        match (try checked_door(router, hero, topic)) { .Ok(yes) => yes, .Err(_) => true }
+    }
+}
+
+priv fn bus_error(f: rpcbin.Fault) -> foundry.Error { .Sync("router bus: ${f.text}") }
+
+priv fn at_bus(router: rpcbin.Peer, open: std.sync.Mutex<Option<rpcbin.Peer>>) -> rpcbin.Peer needs { std.sys.Net } fails { foundry.Error } {
+    if open.with({ mut o => o.clone() }) is .Some(p) { return p }
+    let p = foundry_server.others.at(router, "hero_router", .None) catch { f => fail bus_error(f) }
+    open.with { mut o => o = .Some(p.clone()) }
+    p
+}
+
+priv fn publish_at(peer: rpcbin.Peer, req: foundry_server.others.PublishInput) -> str needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { foundry_server.others.MessagesApi.Remote(peer) } { foundry_server.others.MessagesApi.message_publish(req)?.message_id }
+}
+
+priv fn fate_at(peer: rpcbin.Peer, id: str) -> Fate needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { foundry_server.others.MessagesApi.Remote(peer) } {
+        match foundry_server.others.MessagesApi.message_status(id)?.state { .Received | .Read => .There, .Aborted => .Lost, _ => .Waits }
+    }
+}
+
+/// It subscribes each time: the router can have been started again since.
+priv fn next_at(peer: rpcbin.Peer, topic: str) -> Option<Came> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { foundry_server.others.MessagesApi.Remote(peer) } {
+        let _ = foundry_server.others.MessagesApi.topic_subscribe(topic)?
+        let got = foundry_server.others.MessagesApi.message_receive(foundry_server.others.ReceiveInput { topic: topic.clone(), timeout_secs: WAIT_S })?
+        if !got.found { return .None }
+        let m = got.message.clone()
+        let data = try { std.enc.base64_decode_vec(m.payload, .Standard)? } catch { _ => fail rpcbin.Fault { status: 13, code: -32000, text: "inbound payload is not base64" } }
+        .Some(Came { from: m.source_pubkey.lower(), person: foundry_server.repo.person_in(m.source_person ?? ""), data })
+    }
+}
+
+priv fn checked_door(router: rpcbin.Peer, hero: str, topic: str) -> bool needs { std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    try { with_timeout(std.time.millis(CHECK_MS)) { asked_door(router, hero, topic)? } } catch { std.tasks.Timeout => true, _ => ? }
+}
+
+priv fn asked_door(router: rpcbin.Peer, hero: str, topic: str) -> bool needs { std.sys.Net } fails { rpcbin.Fault } {
+    let peer = foundry_server.others.at(router, "hero_router", .None)?
+    defer foundry_server.others.leave(router, peer)
+    provide { foundry_server.others.RemotingApi.Remote(peer) } {
+        foundry_server.others.RemotingApi.access_check(foundry_server.others.AccessCheck { pubkey: hero.clone(), r#service: "hero_router", domain: "messages", method: .Some(topic.clone()) })?.allowed
+    }
+}

@@ -1,0 +1,137 @@
+/// Two copies of a repository that tell each other what they have.
+namespace foundry
+
+/// All that `b` misses of `a`, taken as sync does it. Gives the commits that joined two ends.
+priv fn bring(mut a: Repo, mut b: Repo) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, Signer } fails { Error } {
+    let (told, _) = a.outline()?
+    let plan = Outline.parse(told.bytes(MAX_ROUND)?, Limits {})?
+    assert plan == told
+    let (_, all) = b.outline()?
+    let got = Arrived {}
+    for h in plan.order { if !all.contains(h) { got.add(h, a.artifact(h)?, MAX_ROUND)? } }
+    let lists = b.as_if(got, plan) { mut r => r.live_lists(plan)? }?
+    let (_, after) = b.outline()?
+    assert after == all
+    let (.Some(from), .Some(to)) = (a.store.clone(), b.store.clone()) else { fail .Invalid("no store") }
+    for _ in 0..3 {
+        let (names, whole) = to.named_blocks(lists)?
+        b.expect_blocks("t", names)?
+        let some: Vec<(str, Vec<u8>)> = []
+        for n in to.missing(names)? { if from.sealed(n)? is .Some(d) { some.push((n.clone(), d.clone())) } }
+        if whole && some.len() == 0 { break }
+        b.keep_blocks(some)?
+    }
+    let made = b.take_arrived(got, plan)?
+    b.expect_blocks("t", [])?
+    made
+}
+
+priv fn apart_store(folder: str, code: str) -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail io(e) }
+    let r = Repo.create("$folder/db.foundry", .Some(code.clone()))?
+    errdefer Repo.close(move r)
+    r.attach(Store.open("$folder/blocks")?)?
+    r
+}
+
+test "two copies bring each other what they miss" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let a = some_repo("/a")?
+        defer Repo.close(move a)
+        let b = apart_store("/b", a.project_code()?)?
+        defer Repo.close(move b)
+        assert bring(mut a, mut b)?.len() == 0
+        assert b.branches()? == a.branches()? && b.is_whole()? && b.outline()? .0 == a.outline()? .0
+        assert b.read(b.tip("")?, "big")? == a.read(a.tip("")?, "big")?
+        // Both go on, and meet: each makes the same commit of the two ends.
+        let _ = a.change(Change { author: "ada", message: "a", put: [File.text("x", "1\n")] })?
+        let _ = b.change(Change { author: "bob", message: "b", put: [File.text("y", "2\n"), File { path: "big2", data: prose(200_000, 9) }] })?
+        let (ours, _) = a.outline()?
+        let joined = bring(mut a, mut b)?
+        assert joined.len() == 1 && b.is_join(joined[0])? && !b.is_join(b.commit(joined[0])?.parents[0])?
+        // `a` had not heard of it. It takes both.
+        assert bring(mut b, mut a)?.len() == 0 && a.tip("")? == joined[0] && a.outline()? .0 == b.outline()? .0 && a.is_whole()?
+        assert a.outline()? .0 != ours
+        // Nothing waits any more, and no block may go.
+        assert number(mut b, "SELECT count(*) FROM sync_pending_locator", [])? == .Some(0) && b.free_blocks()? == 0 && b.is_whole()?
+    }
+}
+
+test "what is not right is not taken" {
+    provide { zstd.Zstd, Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let a = some_repo("/a")?
+        defer Repo.close(move a)
+        let b = apart_store("/b", a.project_code()?)?
+        defer Repo.close(move b)
+        let (plan, _) = a.outline()?
+        let got = Arrived {}
+        for h in plan.order { got.add(h, a.artifact(h)?, MAX_ROUND)? }
+        assert (try got.add(plan.order[0], [1], MAX_ROUND)) is .Err(.Sync(_)) && (try got.add(plan.order[0], a.artifact(plan.order[0])?, 1)) is .Err(.Sync(_))
+        let more = plan.clone()
+        let odd = PlanNode { hash: sha3_hex([1]), kind: .File }
+        more.order.push(odd.hash.clone())
+        more.nodes.insert(odd.hash.clone(), odd)
+        assert (try b.as_if(got, more) { mut r => r.tip("")? }) is .Err(.Sync(_))
+        // A file that is planned as the list of no blocks.
+        let less = plan.clone()
+        for h in plan.order { if less.nodes.get_cloned(h) is .Some(n) && n.blocks.len() > 0 { n.blocks = []; less.nodes.insert(h.clone(), n) } }
+        assert (try b.as_if(got, less) { mut r => r.tip("")? }) is .Err(.Sync(_))
+        assert b.as_if(got, plan) { mut r => r.tip("")? }? == a.tip("")? && b.artifacts()?.len() == 0 && b.branches()?.len() == 0
+        assert (try b.keep_blocks([("00".repeat(24), [1])])) is .Err(.Sync(_))
+        // Its bytes, cut and with one changed.
+        let bytes = plan.bytes(MAX_ROUND)?
+        for n in 0..std.num.min(bytes.len(), 400) { assert (try Outline.parse(bytes[0..n], Limits {})) is .Err(_) }
+        assert (try Outline.parse(bytes, Limits { nodes: 2 })) is .Err(_) && (try Outline.parse(bytes, Limits { edges: 1 })) is .Err(_)
+        for at in 0..std.num.min(bytes.len(), 400) {
+            let bad = bytes.clone()
+            bad[at] = bad[at] ^ 1
+            if (try Outline.parse(bad, Limits {})) is .Ok(p) { assert p != plan }
+        }
+    }
+}
+
+priv fn letters(n: u64) -> Vec<u8> { [(i % 251).to_u8() for i in 0..n] }
+
+test "messages go in envelopes and come out again" {
+    let id = letters(16)
+    let me = letters(32)
+    for n in [0u64, 1, PART - 1, PART, PART + 1, PART * 3 + 7] {
+        let m = Message { kind: .Artifact, data: letters(n) }
+        let all = envelopes(id, me, m, 5)
+        let j = Joiner {}
+        for i in 0..all.len() {
+            let e = Envelope.parse(all[i].bytes())?
+            assert e == all[i] && e.seq == 5 + i && e.bytes().len() == HEAD + e.data.len()
+            let done = j.add(e)?
+            assert if i + 1 < all.len() { done is .None } else { done == .Some(m.clone()) }
+        }
+    }
+    let all = envelopes(id, me, Message { kind: .Plan, data: letters(PART * 2) }, 0)
+    let j = Joiner {}
+    assert (try j.add(all[1])) is .Err(.Sync(_))
+    let bad = all[1].clone()
+    bad.data[7] = bad.data[7] ^ 1
+    let j = Joiner {}
+    assert j.add(all[0])? is .None && (try j.add(bad)) is .Err(.Sync(_))
+    let bytes = all[0].bytes()
+    for cut in [0u64, 6, 50, HEAD, bytes.len() - 1] { assert (try Envelope.parse(bytes[0..cut])) is .Err(.Sync(_)) }
+}
+
+test "what the messages say" {
+    let o = Opening { project_code: "ab12" }
+    assert Opening.parse(o.bytes())? == o
+    assert std.enc.hex_str(o.bytes()) == "0006000000046162313202000000000186a00007a120040000000000000020000000 00030d400000000101".replace(" ", "")
+    assert accept_parse(accept_bytes(Limits {}, [1]))? == (Limits {}, [1u8])
+    assert refusal_parse(refusal_bytes(7, "no"))? == (7u8, "no")
+    assert nack_parse(nack_bytes([(1, 2), (9, 9)]))? == [(1u64, 2u64), (9u64, 9u64)] && (try nack_parse(nack_bytes([(2, 1)]))) is .Err(_)
+    assert abort_parse(abort_bytes("why")) == "why" && abort_parse([1, 2]) == "unstated" && abort_parse(abort_bytes("é".repeat(3000))).len() == 4096
+    let h = "0f".repeat(32)
+    assert hashes_parse(hashes_bytes([h.clone()])?, "list")? == [h.clone()] && (try hashes_parse(hashes_bytes(["zz".repeat(32)])?, "list")) is .Err(_)
+    assert blocks_parse(blocks_bytes(["ab".repeat(24)])?)? == ["ab".repeat(24)]
+    assert artifact_parse(artifact_bytes(h, [7]))? == (h.clone(), 65u64)
+    let r = Receipt { complete: true, heads: [("trunk", h.clone())], locks: [Lock { path: "/a", holder: "ada", since: 5, seconds: 60, deep: true }], declined: .Some("commit x\nrefused") }
+    let back = Receipt.parse(r.bytes(99_999)?, 99_999)?
+    assert back.declined == .Some("commit x refused") && back.locks == r.locks && back.heads == r.heads && back.complete
+    assert (try Receipt.parse([4, 0, 0, 0, 0, 0, 0, 0, 0], 99)) is .Err(_) && (try r.bytes(10)) is .Err(_)
+    assert (Limits { nodes: 5 }).with_other()?.nodes == 5 && (try (Limits { frames: 0 }).with_other()) is .Err(_)
+}

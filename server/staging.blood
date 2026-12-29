@@ -32,7 +32,7 @@ fn stage(req: StageInput) -> StageResult
     defer foundry_server.done(move r)
     let s = foundry_server.staging_made(req.repo_name)?
     defer foundry_server.staging_done(move s)
-    let present = s.add(mut r, foundry.Batch { author: foundry_server.author(), put: move put, remove: req.deletes.clone(), absent: req.absent.clone() })?
+    let present = s.add(mut r, foundry.Batch { author: foundry_server.author_on(r.path()), put: move put, remove: req.deletes.clone(), absent: req.absent.clone() })?
     let p = s.pending()?
     // The content of a large file belongs in the store, and only a commit puts it there.
     if large || p.files >= foundry_server.MAX_FILES || p.bytes >= foundry_server.MAX_BYTES {

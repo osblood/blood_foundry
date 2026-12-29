@@ -83,7 +83,7 @@ to provide it: `provide { zstd.Zstd, ... }` in `main`, with `allow_ffi: true` on
 `lib/zstd` holds libzstd's compressor. Blood's own has no levels, and another level gives other bytes,
 so other addresses: Rust and Blood would each keep their own copy of everything.
 
-Not in Blood yet: sync between machines, bundles, and stores with their blocks in HeroDB.
+Not in Blood yet: web sync, and stores with their blocks in HeroDB.
 
 ## Checks
 

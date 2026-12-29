@@ -1,0 +1,200 @@
+/// Two copies that sync, each as a Hero of its own.
+namespace foundry_server.sync
+
+priv const ADA: str = "ada"
+priv const BOB: str = "bob"
+
+priv layer Line.Pipe(to: std.sync.Channel<foundry.Message>, from: std.sync.Channel<foundry.Message>): Line {
+    fn send(m: foundry.Message) fails { foundry.Error } {
+        match std.sync.Channel.try_send(to, m.clone()) { .Ok(_) => {}, .Err(_) => fail .SyncSilent("closed") }
+    }
+    fn receive() -> foundry.Message fails { foundry.Error } {
+        match std.sync.Channel.recv_timeout(from, 20_000_000_000) { .Ok(m) => m, .Err(_) => fail .SyncSilent("nothing came") }
+    }
+}
+
+/// One side: the copy in `/NAME`, with its own blocks.
+priv fn side(name: str, other: Other, to: std.sync.Channel<foundry.Message>, from: std.sync.Channel<foundry.Message>) -> Result<Outcome, foundry.Error>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, foundry.Signer }
+{
+    let shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer { foundry_server.Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+    on_shelf(shelf, name, other, to, from)
+}
+
+priv fn on_shelf(shelf: std.sync.Mutex<foundry_server.Shelf>, name: str, other: Other, to: std.sync.Channel<foundry.Message>, from: std.sync.Channel<foundry.Message>) -> Result<Outcome, foundry.Error>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, foundry.Signer }
+{
+    let router = rpcbin.Peer { service: "hero_router", path: "/none", session: rpcbin.no_session() }
+    provide { foundry_server.House.At("/", "/$name/blocks", router, 0, shelf), Line.Pipe(to, from) } { try one_round(name, other) }
+}
+
+priv fn one_round(name: str, other: Other) -> Outcome
+    needs { Line, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, foundry.Signer } fails { foundry.Error }
+{
+    let r = open_copy(name)?
+    defer foundry.Repo.close(move r)
+    round(mut r, other)?
+}
+
+priv fn open_copy(name: str) -> foundry.Repo needs { std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry.Repo.open_rw("/$name/db.foundry")?
+    errdefer foundry.Repo.close(move r)
+    r.attach(foundry.Store.open("/$name/blocks")?)?
+    r
+}
+
+/// `a` begins, and has `b` before it; `b` answers.
+priv fn meet(a: Other, b: Other) -> (Result<Outcome, foundry.Error>, Result<Outcome, foundry.Error>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, foundry.Signer }
+{
+    let up = std.sync.Channel.unbounded<foundry.Message>()
+    defer std.sync.Channel.release(move up)
+    let down = std.sync.Channel.unbounded<foundry.Message>()
+    defer std.sync.Channel.release(move down)
+    scope {
+        let there = fork { side("b", b, down, up) }
+        let here = side("a", a, up, down)
+        (here, std.tasks.Task.join_ok(move there))
+    }
+}
+
+priv fn list(admins: Vec<str>, writers: Vec<str>) -> foundry.File {
+    let u = foundry_server.Users { version: 1, admins: [foundry_server.User { pubkey: k.clone() } for k in admins], writers: [foundry_server.User { pubkey: k.clone() } for k in writers] }
+    foundry.File.text(foundry_server.USERS, u.text())
+}
+
+priv fn write(name: str, author: str, put: Vec<foundry.File>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = open_copy(name)?
+    defer foundry.Repo.close(move r)
+    r.change(foundry.Change { author: author.clone(), message: "by $author", put: put.clone() })?
+}
+
+priv fn new_copy(name: str, code: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { foundry.Error } {
+    try { std.sys.Fs.make_dir_all("/$name/blocks")? } catch { e => fail .Damaged("$e") }
+    let r = foundry.Repo.create("/$name/db.foundry", code)?
+    defer foundry.Repo.close(move r)
+    r.project_code()?
+}
+
+priv fn tip_of(name: str) -> str needs { std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = open_copy(name)?
+    defer foundry.Repo.close(move r)
+    r.tip("")?
+}
+
+priv fn noise(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let x: u64 = 88172645463325252
+    while out.len() < n { x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17); out.push((x & 0xff).to_u8()) }
+    out
+}
+
+priv fn both() -> Vec<Other> { [Other { answers: true }, Other { answers: false }] }
+
+/// `a` has a list, a text and a large file; `b` is empty.
+priv fn start(admins: Vec<str>, writers: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let code = new_copy("a", .None)?
+    let _ = new_copy("b", .Some(code))?
+    let _ = write("a", ADA, [list(admins, writers), foundry.File.text("one", "1\n"), foundry.File { path: "big", data: noise(300_000) }])?
+}
+
+test "two Heroes sync, and are the same after it" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let (.Ok(a), .Ok(b)) = meet(sides[0], sides[1]) else { assert false; return }
+        assert a.outcome is .Validated && b.outcome is .Validated && a.sent == b.received && a.received == 0 && b.changed && !a.changed
+        assert a.blocks_sent > 0 && a.blocks_sent == b.blocks_received && tip_of("a")? == tip_of("b")?
+        // Both write, and `b` joins the ends. The next round brings `a` the join.
+        let _ = write("a", ADA, [foundry.File.text("two", "2\n")])?
+        let _ = write("b", BOB, [foundry.File.text("three", "3\n")])?
+        let (.Ok(a), .Ok(b)) = meet(sides[0], sides[1]) else { assert false; return }
+        assert a.received > 0 && b.received > 0
+        let (.Ok(a), .Ok(b)) = meet(sides[0], sides[1]) else { assert false; return }
+        assert a.outcome is .Validated && b.outcome is .Validated && tip_of("a")? == tip_of("b")?
+        let (.Ok(a), .Ok(b)) = meet(sides[0], sides[1]) else { assert false; return }
+        assert a.sent + a.received + b.sent + b.received == 0 && a.heads == b.heads
+    }
+}
+
+test "who is not in the list brings nothing in" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let _ = meet(sides[0], sides[1])
+        let before = tip_of("b")?
+        let _ = write("a", "eve", [foundry.File.text("evil", "x")])?
+        let (a, b) = meet(sides[0], sides[1])
+        let .Err(.SyncRefused(why)) = b else { assert false; return }
+        assert why.contains("author 'eve' may not change content (needs write): it is not listed at its parent") && a is .Err(.Sync(_)) && tip_of("b")? == before
+    }
+}
+
+test "a writer may not change the list, and an admin may" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let _ = write("a", ADA, [list([ADA], [BOB, "cy"])])?
+        let (.Ok(_), .Ok(b)) = meet(sides[0], sides[1]) else { assert false; return }
+        assert b.outcome is .Validated
+        let _ = write("a", BOB, [list([ADA, BOB], [])])?
+        let (_, b) = meet(sides[0], sides[1])
+        assert b is .Err(.SyncRefused(why)) && why.contains("may not change .foundry/ (needs admin): it is listed as Write")
+    }
+}
+
+test "who may only read brings nothing in, and still gets what is new" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let _ = meet(sides[0], sides[1])
+        let mine = write("a", ADA, [foundry.File.text("two", "2\n")])?
+        // Without a share it is refused, and both know why.
+        let (a, b) = meet(sides[0], Other { answers: false, may_write: false })
+        assert a is .Err(.SyncDenied(_)) && b is .Err(.SyncRefused(_)) && tip_of("b")? != mine
+        // `b` owns the share: it says no to what is brought, and gives what it has.
+        let theirs = write("b", BOB, [foundry.File.text("three", "3\n")])?
+        let (.Ok(a), .Ok(b)) = meet(Other { answers: true, is_owner: true }, Other { answers: false, may_write: false, authors: .Some([]) }) else { assert false; return }
+        assert a.declined > 0 && a.received > 0 && b.received == 0 && tip_of("b")? == theirs
+        let r = open_copy("a")?
+        defer foundry.Repo.close(move r)
+        assert r.commit(theirs)?.author == BOB
+    }
+}
+
+test "through a share only its own commits come in" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let _ = meet(sides[0], sides[1])
+        let owner = Other { answers: false, authors: .Some([BOB]) }
+        let _ = write("a", BOB, [foundry.File.text("two", "2\n")])?
+        let (.Ok(a), .Ok(b)) = meet(Other { answers: true, is_owner: true }, owner) else { assert false; return }
+        assert a.declined == 0 && b.outcome is .Validated && tip_of("a")? == tip_of("b")?
+        // ada may write, but this is not a Hero of ada.
+        let before = tip_of("b")?
+        let _ = write("a", ADA, [foundry.File.text("three", "3\n")])?
+        let (.Ok(a), .Ok(b)) = meet(Other { answers: true, is_owner: true }, owner) else { assert false; return }
+        assert a.declined > 0 && a.declined_why.contains("is not the sending Hero's own identity (bob)") && !b.changed && tip_of("b")? == before
+        // The same from one that is not known as the owner is not in order.
+        let (a, _) = meet(sides[0], owner)
+        assert a is .Err(.Sync(_))
+    }
+}
+
+test "commits without a signature wait where signatures are required" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        start([ADA], [BOB])?
+        let sides = both()
+        let (_, b) = meet(sides[0], Other { answers: false, signing: "required" })
+        assert b is .Err(.SyncRefused(why)) && why.contains("changes .foundry/ without a verified admin")
+        let _ = meet(sides[0], sides[1])
+        let before = tip_of("b")?
+        let _ = write("a", BOB, [foundry.File.text("two", "2\n")])?
+        let (.Ok(_), .Ok(b)) = meet(sides[0], Other { answers: false, signing: "required" }) else { assert false; return }
+        assert b.outcome is .Unverified && b.unsigned.len() == 1 && !b.changed && tip_of("b")? == before
+        let (.Ok(_), .Ok(b)) = meet(sides[0], Other { answers: false, signing: "advisory" }) else { assert false; return }
+        assert b.outcome is .Validated && b.unsigned.len() == 1 && b.changed
+    }
+}

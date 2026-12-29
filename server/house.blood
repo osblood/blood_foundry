@@ -15,6 +15,11 @@ pub shareable service House {
     fn give(move r: foundry.Repo) -> Vec<foundry.Repo>
     fn old(file: str) -> Vec<foundry.Repo>
     fn is_time() -> bool
+    /// The person this Hero belongs to when it is one, or else its key, or `box`.
+    fn acts_for() -> str
+    fn wrote(file: str)
+    /// The files that may have changed since the last time.
+    fn written() -> Vec<str>
     fn waits(file: str) -> Option<Waits>
     fn keep_waits(file: str, w: Waits)
     /// A commit that should have been signed was not. How many since this started.
@@ -46,6 +51,16 @@ pub layer House.At(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf
         shelf.with { mut s => s.groups.insert(key.clone(), m.clone()) }
         m.keys
     }
+    fn acts_for() -> str {
+        let before = shelf.with { mut s => s.owner.clone() }
+        let now = std.perf.now_ns()
+        if now < before.until { return before.name }
+        let o = asked_owner(router, before)
+        shelf.with { mut s => s.owner = o.clone() }
+        o.name
+    }
+    fn wrote(file: str) { shelf.with { mut s => { s.wrote.insert(file.clone(), true) } } }
+    fn written() -> Vec<str> { shelf.with { mut s => { let out = s.wrote.keys(); s.wrote.clear(); out } } }
     fn is_time() -> bool { shelf.with { mut s => s.is_time() } }
     fn old(file: str) -> Vec<foundry.Repo> { shelf.with { mut s => s.old(file) } }
 }
@@ -74,6 +89,10 @@ pub fn fault_of(e: foundry.Error) -> rpcbin.Fault {
         .Conflicts(paths) => refused("conflicts: $paths"),
         .BadBundle(why) => refused("Repository file refused: $why"),
         .Signing(why) => internal("Commit signing failed: $why"),
+        .Sync(why) => internal("sync failed: Sync error: $why"),
+        .SyncRefused(why) | .SyncDenied(why) => internal("sync failed: Sync refused: $why"),
+        .SyncOld(why) => internal("sync failed: Sync incompatible: $why"),
+        .SyncSilent(why) => internal("sync failed: Sync peer unreachable: $why"),
         .Damaged(what) => internal("damaged: $what"),
         .Io { path, why } => internal("$path: $why"),
         .Db(why) => internal("database: $why"),
@@ -278,6 +297,15 @@ pub fn author() -> str needs { rpcbin.Caller } {
     if who.user_key is .Some(key) { return key.clone() }
     if who.router_key is .Some(key) { return key.clone() }
     "anonymous"
+}
+
+/// The same for a commit in the repository at `file`. No list can name `box`, and then no other copy
+/// would take the commit: what this Hero writes by itself is by who it acts for.
+pub fn author_on(file: str) -> str needs { House, rpcbin.Caller, std.sys.Fs } {
+    let who = author()
+    if who != "box" { return who }
+    if (policy_at(file) ?? Policy {}).joined_person is .Some(p) { return p.lower() }
+    House.acts_for()
 }
 
 /// Seconds since 1970 of a commit.

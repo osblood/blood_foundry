@@ -1,0 +1,300 @@
+/// The messages of one round, over a bus that loses some, brings some twice and in any order. Each
+/// has a number. What does not come is asked for again, and what was sent is kept until the end,
+/// in a file.
+namespace foundry_server.sync
+
+/// So many may be on their way at the same time, and so many bytes.
+priv const FIRST_WINDOW: u64 = 8
+priv const MOST_WINDOW: u64 = 32
+priv const MOST_BYTES: u64 = 2_097_152
+priv const PACE_MS: i64 = 50
+priv const LOOK_MS: i64 = 100
+priv const READ_MS: i64 = 2
+/// How long to wait before asking for what misses: twice as long each time, up to `GAP_MS`.
+priv const FIRST_ASK_MS: i64 = 2000
+priv const GAP_MS: i64 = 30_000
+priv const GAP_ROUNDS: i64 = 5
+priv const SILENCE_MS: i64 = 390_000
+pub const OPEN_MS: i64 = 60_000
+priv const MOST_ASKED: u64 = 128
+priv const MOST_RANGES: u64 = 256
+priv const MOST_LOST: u64 = 5
+priv const LOOKS: u64 = 4
+
+/// One that is not there yet, or not known to be. `id` is "" when it has to be sent again.
+priv struct Out { priv seq: u64, priv bytes: u64, priv id: str, priv lost: u64 = 0, priv since: i64 }
+
+pub struct Wire {
+    pub id: str
+    priv session: Vec<u8>
+    priv sender: Vec<u8>
+    pub hero: str
+    priv topic: str
+    priv file: str
+    /// Where each lies in the file, and how long it is.
+    priv sent: Vec<(u64, u64)> = []
+    priv size: u64 = 0
+    priv out: Vec<Out> = []
+    priv window: u64 = FIRST_WINDOW
+    priv credit: u64 = 0
+    priv confirmed: Map<u64, i64> = Map.new()
+    priv looked: i64 = 0
+    priv expected: u64 = 0
+    priv early: Map<u64, foundry.Envelope> = Map.new()
+    priv joiner: foundry.Joiner = foundry.Joiner.new()
+    priv stalled: i64
+    priv heard: i64
+    priv delay: i64 = GAP_MS
+    priv ask_at: i64
+    /// The other holds back what it sends again, so it may be asked often.
+    pub paced: bool = false
+    /// Give up then, without an answer.
+    pub until: Option<i64> = .None
+    /// When it was over.
+    priv ended: i64 = 0
+}
+
+priv fn sync_file(id: str) -> str needs { foundry_server.House } { "${foundry_server.House.root()}/.sync-$id" }
+
+/// Where another foundry hears.
+struct Ear { hero: str, topic: str }
+
+/// `sender`: the fingerprint of this foundry.
+fn Wire.new(id: str, sender: str, to: Ear) -> Wire needs { foundry_server.House, std.sys.Clock } fails { foundry.Error } {
+    let now = clock_ms()
+    Wire { id: id.clone(), session: unhex(id)?, sender: unhex(sender)?, hero: to.hero.clone(), topic: to.topic.clone(), file: sync_file(id), stalled: now, heard: now, ask_at: now + GAP_MS }
+}
+
+pub fn unhex(text: str) -> Vec<u8> fails { foundry.Error } { try { std.enc.hex_decode_vec(text)? } catch { _ => fail .Sync("not hexadecimal: $text") } }
+
+/// Files that a server left which did not end by itself.
+fn sweep_files() needs { foundry_server.House, std.sys.Fs } {
+    let root = foundry_server.House.root()
+    let .Ok(all) = (try std.sys.Fs.list(root)) else { return }
+    for e in all { if e.name.starts_with(".sync-") { std.sys.Fs.remove("$root/${e.name}") catch { _ => () } } }
+}
+
+fn finish(w: Wire) needs { Hub, std.sys.Fs } {
+    Hub.close(w.id)
+    std.sys.Fs.remove(w.file) catch { _ => () }
+}
+
+priv fn rest(ms: i64) needs { std.tasks.Tasks } fails { foundry.Error } { std.tasks.sleep(std.time.millis(ms)) catch { _ => fail .Sync("this foundry stops") } }
+
+priv fn keep(mut w: Wire, data: Vec<u8>) needs { std.sys.Fs } fails { foundry.Error } {
+    try {
+        let fd = std.sys.Fs.open(w.file, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+    } catch { e => fail foundry_server.io_error(w.file, e) }
+    w.sent.push((w.size, data.len()))
+    w.size += data.len()
+}
+
+priv fn kept(w: Wire, seq: u64) -> Vec<u8> needs { std.sys.Fs } fails { foundry.Error } {
+    let (at, len) = w.sent[seq]
+    try {
+        let fd = std.sys.Fs.open(w.file, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, at, len)?
+    } catch { e => fail foundry_server.io_error(w.file, e) }
+}
+
+priv fn has_room(w: Wire, bytes: u64) -> bool {
+    let n: u64 = 0
+    let used: u64 = 0
+    for o in w.out { if o.id.len() > 0 { n += 1; used += o.bytes } }
+    n == 0 || (n < w.window && used + bytes <= MOST_BYTES)
+}
+
+/// Asks the router what became of those on their way, and sends again what was lost.
+priv fn look(mut w: Wire) needs { Bus, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let now = clock_ms()
+    let under_way: u64 = 0
+    for o in w.out { if o.id.len() > 0 { under_way += 1 } }
+    let shrunk = false
+    let waiting: u64 = 0
+    let left: Vec<Out> = []
+    for o in w.out {
+        let x = o.clone()
+        if x.id.len() == 0 || waiting >= LOOKS { left.push(x); continue }
+        match Bus.fate(x.id)? {
+            .There => {
+                w.confirmed.insert(x.seq, now)
+                w.credit += 1
+                if w.credit >= w.window { w.window = std.num.min(w.window + 1, MOST_WINDOW); w.credit = 0 }
+                continue
+            },
+            .Lost => {
+                if !shrunk { w.window = std.num.max(under_way / 2, 1); w.credit = 0; shrunk = true }
+                if under_way <= 1 { x.lost += 1 }
+                if x.lost >= MOST_LOST { fail .Sync("sync bus session: envelope ${x.seq} still undeliverable after ${x.lost} attempts") }
+                x.id = ""
+            },
+            .Waits => {
+                waiting += 1
+                if now - x.since >= SILENCE_MS { fail .Sync("sync bus session: the router has not confirmed delivery of envelope ${x.seq} to ${w.hero} for ${(now - x.since) / 1000} s") }
+            },
+        }
+        left.push(x)
+    }
+    w.out = left
+    for i in 0..w.out.len() {
+        if w.out[i].id.len() > 0 { continue }
+        if !has_room(w, w.out[i].bytes) { break }
+        let id = Bus.publish(w.hero, w.topic, kept(w, w.out[i].seq)?)?
+        w.out[i].id = id
+        w.out[i].since = now
+    }
+}
+
+fn Wire.send(mut w: Wire, m: foundry.Message) needs { Bus, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { foundry.Error } {
+    for e in foundry.envelopes(w.session, w.sender, m, w.sent.len()) {
+        let data = e.bytes()
+        keep(mut w, data)?
+        loop {
+            if !w.out.any({ o => o.id.len() == 0 }) && has_room(w, data.len()) { break }
+            look(mut w)?
+            if !w.out.any({ o => o.id.len() == 0 }) && has_room(w, data.len()) { break }
+            rest(PACE_MS)?
+        }
+        let id = Bus.publish(w.hero, w.topic, data)?
+        w.out.push(Out { seq: e.seq, bytes: data.len(), id, since: clock_ms() })
+    }
+}
+
+/// These have no number, and are not sent again.
+priv fn send_aside(w: Wire, k: foundry.Kind, data: Vec<u8>) needs { Bus } fails { foundry.Error } {
+    let _ = Bus.publish(w.hero, w.topic, foundry.aside(w.session, w.sender, foundry.Message { kind: k, data: data.clone() }).bytes())?
+}
+
+/// Sends again what the other says it misses, but not what is still on its way or just came there.
+priv fn answer_nack(mut w: Wire, data: Vec<u8>) needs { Bus, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
+    let now = clock_ms()
+    for (from, to) in foundry.nack_parse(data)? {
+        if from >= w.sent.len() { continue }
+        for seq in from..std.num.min(to, w.sent.len() - 1) + 1 {
+            if w.out.any({ o => o.seq == seq }) { continue }
+            if w.confirmed.get_cloned(seq) is .Some(at) && now - at < FIRST_ASK_MS { continue }
+            w.out.push(Out { seq, bytes: w.sent[seq].1, id: "", since: now })
+        }
+    }
+    look(mut w)?
+}
+
+priv fn missing(w: Wire) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let next = w.expected
+    let early = w.early.keys()
+    early.sort()
+    for there in early {
+        if out.len() + 1 >= MOST_RANGES { break }
+        if there > next { out.push((next, there - 1)) }
+        next = there + 1
+    }
+    if w.paced { out.push((next, next + MOST_ASKED - 1)) } else if out.len() == 0 { out.push((w.expected, w.expected)) }
+    out
+}
+
+priv fn went_on(mut w: Wire) needs { std.sys.Clock } {
+    let now = clock_ms()
+    w.stalled = now
+    w.delay = if w.paced { FIRST_ASK_MS } else { GAP_MS }
+    w.ask_at = now + w.delay
+}
+
+priv fn on_stall(mut w: Wire, now: i64) needs { Bus } fails { foundry.Error } {
+    let still = now - std.num.max(w.stalled, w.heard)
+    let why = if w.early.len() > 0 {
+        if still >= GAP_MS * GAP_ROUNDS { "gap recovery exhausted its nack rounds" } else { "" }
+    } else if still >= SILENCE_MS { "gap recovery exhausted its nack rounds (peer silent)" } else { "" }
+    if why.len() > 0 {
+        send_aside(w, .Abort, foundry.abort_bytes(why)) catch { _ => () }
+        fail .Sync("sync bus session: $why")
+    }
+    send_aside(w, .Nack, foundry.nack_bytes(missing(w)))?
+    w.delay = std.num.min(w.delay * 2, GAP_MS)
+    w.ask_at = now + w.delay
+}
+
+/// The next whole message of those that are here.
+priv fn ready(mut w: Wire) -> Option<foundry.Message> needs { std.sys.Clock } fails { foundry.Error } {
+    while w.early.remove(w.expected) is .Some(e) {
+        w.expected += 1
+        went_on(mut w)
+        if w.joiner.add(e)? is .Some(m) { return .Some(m) }
+    }
+    .None
+}
+
+fn Wire.receive(mut w: Wire) -> foundry.Message needs { Bus, Hub, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { foundry.Error } {
+    went_on(mut w)
+    let idle = READ_MS
+    loop {
+        if ready(mut w)? is .Some(m) { return m }
+        let came = Hub.take(w.id)
+        let now = clock_ms()
+        for e in came {
+            idle = READ_MS
+            match e.kind {
+                .Nack => { answer_nack(mut w, e.data)?; continue },
+                .Abort => return foundry.Message { kind: .Abort, data: foundry.abort_bytes(foundry.abort_parse(e.data)) },
+                _ => {}
+            }
+            if e.seq < w.expected || w.early.contains(e.seq) { continue }
+            w.early.insert(e.seq, e.clone())
+            w.heard = now
+        }
+        if came.len() > 0 { continue }
+        if w.until is .Some(t) && now >= t { fail .SyncSilent("the peer did not answer the session open") }
+        if w.out.len() > 0 && now - w.looked >= LOOK_MS { look(mut w)?; w.looked = clock_ms() }
+        if now >= w.ask_at { on_stall(mut w, now)? }
+        rest(idle)?
+        // Another Hero needs a while. Asking less often then costs nothing.
+        idle = std.num.min(idle * 2, 20)
+    }
+}
+
+/// After the round: the other may still miss the last messages. True when nothing is left to do.
+fn Wire.is_over(mut w: Wire) -> bool needs { Bus, Hub, std.sys.Fs, std.sys.Clock } {
+    let now = clock_ms()
+    if w.ended == 0 { w.ended = now; w.heard = now }
+    if now - w.ended > GAP_MS * (GAP_ROUNDS + 2) { return true }
+    let waited = w.out.len() > 0
+    if (try look(mut w)) is .Err(_) { return true }
+    if waited && w.out.len() == 0 { w.heard = now }
+    for e in Hub.take(w.id) {
+        if !(e.kind is .Nack) { continue }
+        if (try answer_nack(mut w, e.data)) is .Err(_) { return true }
+        w.heard = now
+    }
+    w.out.len() == 0 && now - w.heard >= if w.paced { FIRST_ASK_MS * 2 } else { GAP_MS }
+}
+
+/// The wire is taken out as long as it is used: it can wait for long. It is never copied, for it
+/// holds what came.
+pub layer Line.Over(held: std.sync.Mutex<Option<Wire>>): Line needs { Bus, Hub, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    fn send(m: foundry.Message) fails { foundry.Error } {
+        let w = taken_wire(held)?
+        let went = try w.send(m)
+        put_wire(held, move w)
+        went?
+    }
+    fn receive() -> foundry.Message fails { foundry.Error } {
+        let w = taken_wire(held)?
+        let got = try w.receive()
+        put_wire(held, move w)
+        got?
+    }
+}
+
+fn taken_wire(held: std.sync.Mutex<Option<Wire>>) -> Wire fails { foundry.Error } {
+    let out: Option<Wire> = .None
+    held.with { mut h => std.mem.swap(mut h, mut out) }
+    match move out { .Some(w) => w, .None => fail .Sync("this round is over") }
+}
+
+priv fn put_wire(held: std.sync.Mutex<Option<Wire>>, move w: Wire) {
+    let back: Option<Wire> = .Some(move w)
+    held.with { mut h => std.mem.swap(mut h, mut back) }
+}

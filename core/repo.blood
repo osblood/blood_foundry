@@ -144,7 +144,7 @@ priv fn has_table(mut r: Repo, name: str) -> bool needs { std.sys.Fs } fails { E
 /// Makes a new repository. `code` is the project it is a copy of: copies of one project have the
 /// same code. `.None` starts a new project.
 pub fn Repo.create(path: str, code: Option<str>) -> Repo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    if code is .Some(c) { check_code(c)? }
+    if code is .Some(c) { check_project_code(c)? }
     let there = try { std.sys.Fs.exists(path)? } catch { e => fail .Io { path: path.clone(), why: "${e.kind}" } }
     if there { fail .Exists("repository $path") }
     let r = connected(path, true)?

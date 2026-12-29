@@ -1,0 +1,287 @@
+/// Two foundries over a bus that loses messages, brings some twice and mixes them up.
+namespace foundry_server.sync
+
+priv struct Post { priv id: u64, priv from: str, priv to: str, priv topic: str, priv data: Vec<u8> }
+
+priv struct BusState { priv posts: Vec<Post> = [], priv lost: Set<str> = Set.new(), priv next: u64 = 0, priv bad: bool, priv quiet: bool, priv shut: bool = false }
+
+/// Time goes 30 times faster: what is lost is asked for again only after a while.
+priv layer Clock.Fast: std.sys.Clock {
+    fn now() -> u64 { std.perf.now_ns() * 30 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_800_000_000_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// The bus as the Hero `me` has it. A bad one loses every 7th message and says so; a quiet one also loses
+/// every 11th, and says it came.
+priv layer Bus.Fake(me: str, state: std.sync.Mutex<BusState>): Bus needs { std.tasks.Tasks } {
+    fn publish(hero: str, topic: str, data: Vec<u8>) -> str fails { foundry.Error } {
+        state.with { mut s =>
+            s.next += 1
+            let id = "${s.next}"
+            if s.bad && s.next % 7 == 3 { let _ = s.lost.insert(id.clone()); return id }
+            if s.quiet && s.next % 11 == 5 { return id }
+            let p = Post { id: s.next, from: me.clone(), to: hero.clone(), topic: topic.clone(), data: data.clone() }
+            if s.bad && s.next % 5 == 0 { s.posts.push(p.clone()) }
+            if s.bad && s.next % 3 == 0 { let _ = try s.posts.insert(0, p) } else { s.posts.push(p) }
+            id
+        }
+    }
+    fn fate(id: str) -> Fate fails { foundry.Error } { state.with { mut s => if s.lost.contains(id) { .Lost } else { .There } } }
+    fn next(topic: str) -> Option<Came> fails { foundry.Error } {
+        for _ in 0..50 {
+            let found = state.with { mut s =>
+                let out: Option<Came> = .None
+                for i in 0..s.posts.len() { if s.posts[i].to == me && s.posts[i].topic == topic { let p = s.posts.remove(i) catch { _ => break }; out = .Some(Came { from: p.from.clone(), person: "", data: p.data.clone() }); break } }
+                out
+            }
+            if found is .Some(_) { return found }
+            if (try std.tasks.sleep(std.time.millis(1))) is .Err(_) { return .None }
+        }
+        .None
+    }
+    fn leave(topic: str) {}
+    fn lets_in(hero: str, topic: str) -> bool { state.with { mut s => !s.shut } }
+}
+
+priv fn key(c: str) -> str { c.repeat(64) }
+
+/// What one task of a foundry does.
+priv enum Part { Ear, Work, Stay, Go(Other), Call }
+
+/// The foundry NAME has the key NAME NAME .., its Hero the key of twice `0` more, and its repository is `r`.
+priv fn part(name: str, hub: std.sync.Mutex<HubState>, shelf: std.sync.Mutex<foundry_server.Shelf>, jobs: std.sync.Channel<Job>, ends: std.sync.Channel<Wire>, bus: std.sync.Mutex<BusState>, p: Part) -> Result<Outcome, foundry.Error>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let router = rpcbin.Peer { service: "hero_router", path: "/none", session: rpcbin.no_session() }
+    let to = if name == "a" { "b" } else { "a" }
+    provide { foundry_server.House.At("/$name", "/$name/blocks", router, 0, shelf), Hub.Here(key(name), hub, jobs, jobs, ends), Bus.Fake(hero(name), bus) } {
+        match p {
+            .Ear => hear_all(),
+            .Work => work(jobs),
+            .Stay => stay(ends),
+            .Go(o) => return try go("r", hero(to), key(to), o),
+            .Call => return match (try with_peer("r", hero(to), key(to))) { .Ok(o) => .Ok(o), .Err(f) => .Err(.Sync(f.text.clone())) },
+        }
+        .Ok(Outcome {})
+    }
+}
+
+priv fn hero(name: str) -> str { "${name}0".repeat(32) }
+
+priv fn let_go(move hub: std.sync.Mutex<HubState>) { let _ = std.sync.Mutex.into_inner(move hub) }
+
+priv fn let_bus_go(move bus: std.sync.Mutex<BusState>) { let _ = std.sync.Mutex.into_inner(move bus) }
+
+/// `a` asks `b` for as many rounds as there are in `asks`.
+priv fn rounds(bad: Option<u64>, quiet: bool, asks: Vec<Part>) -> Vec<Result<Outcome, foundry.Error>>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+{
+    let bus = std.sync.Mutex.new(BusState { bad: bad is .Some(_), next: bad ?? 0, quiet })
+    defer let_bus_go(move bus)
+    let a_hub = std.sync.Mutex.new(HubState.new())
+    defer let_go(move a_hub)
+    let a_shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer foundry_server.Shelf.close(std.sync.Mutex.into_inner(move a_shelf))
+    let a_jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move a_jobs)
+    let a_ends = std.sync.Channel.unbounded<Wire>()
+    defer std.sync.Channel.release(move a_ends)
+    let b_hub = std.sync.Mutex.new(HubState.new())
+    defer let_go(move b_hub)
+    let b_shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
+    defer foundry_server.Shelf.close(std.sync.Mutex.into_inner(move b_shelf))
+    let b_jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move b_jobs)
+    let b_ends = std.sync.Channel.unbounded<Wire>()
+    defer std.sync.Channel.release(move b_ends)
+    scope {
+        let ears = fork { let _ = part("a", a_hub, a_shelf, a_jobs, a_ends, bus, .Ear) }
+        let stays = fork { let _ = part("a", a_hub, a_shelf, a_jobs, a_ends, bus, .Stay) }
+        let hears = fork { let _ = part("b", b_hub, b_shelf, b_jobs, b_ends, bus, .Ear) }
+        let works = fork { let _ = part("b", b_hub, b_shelf, b_jobs, b_ends, bus, .Work) }
+        let more = fork { let _ = part("b", b_hub, b_shelf, b_jobs, b_ends, bus, .Work) }
+        let most = fork { let _ = part("b", b_hub, b_shelf, b_jobs, b_ends, bus, .Work) }
+        let lasts = fork { let _ = part("b", b_hub, b_shelf, b_jobs, b_ends, bus, .Stay) }
+        let out: Vec<Result<Outcome, foundry.Error>> = []
+        for p in asks { out.push(part("a", a_hub, a_shelf, a_jobs, a_ends, bus, p)) }
+        std.tasks.Task.cancel(move ears)
+        std.tasks.Task.cancel(move stays)
+        std.tasks.Task.cancel(move hears)
+        std.tasks.Task.cancel(move works)
+        std.tasks.Task.cancel(move more)
+        std.tasks.Task.cancel(move most)
+        std.tasks.Task.cancel(move lasts)
+        out
+    }
+}
+
+priv fn repo_at(name: str, code: Option<str>, put: Vec<foundry.File>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let r = if there_is("/$name/r/db.foundry") { foundry.Repo.open_rw("/$name/r/db.foundry")? } else {
+        try { std.sys.Fs.make_dir_all("/$name/r")?; std.sys.Fs.make_dir_all("/$name/blocks")? } catch { e => fail .Damaged("$e") }
+        foundry.Repo.create("/$name/r/db.foundry", code)?
+    }
+    defer foundry.Repo.close(move r)
+    r.attach(foundry.Store.open("/$name/blocks")?)?
+    if put.len() > 0 { let _ = r.change(foundry.Change { author: "ada", message: "m", put: put.clone() })? }
+    r.project_code()?
+}
+
+priv fn there_is(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn tip_at(name: str) -> str needs { std.sys.Fs } fails { foundry.Error } {
+    let r = foundry.Repo.open("/$name/r/db.foundry")?
+    defer foundry.Repo.close(move r)
+    r.tip("")?
+}
+
+priv fn policy_for(name: str, other: str, write: bool) needs { std.sys.Fs } fails { foundry.Error } {
+    foundry_server.set_policy_at("/$name/r/db.foundry", foundry_server.Policy {
+        sync_keys: .Some(foundry_server.SyncKeys { allow: [key(other)], write: .Some(if write { [key(other)] } else { [] }) }),
+        sync_peers: [foundry_server.SyncRoute { fingerprint: key(other), mycelium_pubkey: hero(other) }],
+    })?
+}
+
+priv fn two_foundries() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
+    let code = repo_at("a", .None, [list(["ada"], ["bob"]), foundry.File.text("one", "1\n"), foundry.File { path: "big", data: noise(700_000) }])?
+    let _ = repo_at("b", .Some(code), [])?
+    policy_for("a", "b", true)?
+    policy_for("b", "a", true)?
+}
+
+test "two foundries sync over the bus" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        two_foundries()?
+        let all = rounds(.None, false, [.Call, .Call])
+        let (.Ok(first), .Ok(second)) = (all[0].clone(), all[1].clone()) else { assert false; return }
+        assert first.outcome is .Validated && first.sent > 0 && second.sent == 0 && second.outcome is .Validated && tip_at("a")? == tip_at("b")?
+        // Nothing stays of what was sent.
+        for f in std.sys.Fs.list("/a")? { assert !f.name.starts_with(".sync-") }
+    }
+}
+
+/// What is lost depends on where the bus begins to count. What is lost in silence can end a round
+/// without an answer; the next one has to do then, as the sweep of the server does it.
+priv fn over_a_bad_bus(first: u64, quiet: bool) needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Net, zstd.Zstd, foundry.Signer, std.sys.Random } fails { foundry.Error } {
+    provide { std.sys.MemFs, Clock.Fast } {
+        two_foundries()?
+        let good: u64 = 0
+        let told = ""
+        for r in rounds(.Some(first), quiet, if quiet { [.Call, .Call, .Call, .Call] } else { [.Call] }) {
+            match r {
+                .Ok(o) => { if o.outcome is .Validated { good += 1 } else { told.push(" ${o.outcome}") } },
+                .Err(e) => { let text = foundry_server.fault_of(e).text; if !quiet || !(text.contains("unreachable") || text.contains("peer silent")) { told.push(" $text") } },
+            }
+        }
+        if good == 0 || told.len() > 0 { std.sys.Stdio.eprintln("from $first: $good good,$told") }
+        assert good > 0 && told == "" && tip_at("a")? == tip_at("b")?
+    }
+}
+
+test "a bus that loses messages changes nothing, from 0" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(0, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 0" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(0, true)? }
+}
+
+test "a bus that loses messages changes nothing, from 1" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(1, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 1" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(1, true)? }
+}
+
+test "a bus that loses messages changes nothing, from 2" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(2, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 2" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(2, true)? }
+}
+
+test "a bus that loses messages changes nothing, from 3" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(3, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 3" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(3, true)? }
+}
+
+test "a bus that loses messages changes nothing, from 4" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(4, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 4" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(4, true)? }
+}
+
+test "a bus that loses messages changes nothing, from 5" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(5, false)? }
+}
+
+test "a bus that loses messages in silence changes nothing, from 5" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } { over_a_bad_bus(5, true)? }
+}
+
+test "a foundry that is not let in hears why" {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        two_foundries()?
+        policy_for("b", "a", false)?
+        let .Err(e) = rounds(.None, false, [.Go(Other { answers: true })])[0].clone() else { assert false; return }
+        assert foundry_server.fault_of(e).text.ends_with("Sync refused: write-not-allowed")
+        policy_for("b", "c", true)?
+        let .Err(.SyncDenied(why)) = rounds(.None, false, [.Go(Other { answers: true })])[0].clone() else { assert false; return }
+        assert why == "this Hero is not a sync peer of that repository on the other Hero"
+        foundry_server.set_policy_at("/b/r/db.foundry", foundry_server.Policy { sync_peers: [foundry_server.SyncRoute { fingerprint: key("a"), mycelium_pubkey: hero("a") }] })?
+        let .Err(.SyncDenied(why)) = rounds(.None, false, [.Go(Other { answers: true })])[0].clone() else { assert false; return }
+        assert why == "the other Hero has not allowed anyone to sync that repository"
+    }
+}
+
+test "a share says who may sync" {
+    let ada = "A".repeat(40)
+    let p = foundry_server.Policy { grants: [
+        foundry_server.Grant { person: ada.clone(), invited: hero("a"), granted_at: "", revoked_at: .Some("t"), heroes: [foundry_server.GrantHero { router_key: hero("a"), fingerprint: key("a"), joined_at: "", added: true }] },
+        foundry_server.Grant { person: ada.clone(), invited: hero("b"), granted_at: "", heroes: [foundry_server.GrantHero { router_key: hero("b"), fingerprint: key("b"), joined_at: "", added: true }] },
+    ] }
+    assert verdict(p, hero("c"), ada) is .NotShared && verdict(p, hero("b"), ada) == .Live(key("b"))
+    assert verdict(p, hero("a"), ada) == .Ended { mark: key("a"), why: SHARE_REVOKED } && verdict(p, hero("b"), "") == .Ended { mark: key("b"), why: PERSON_UNBOUND }
+    assert verdict(p, hero("b"), "B".repeat(40)) == .Ended { mark: key("b"), why: "share-person-mismatch" }
+    assert shared_with(p).len() == 1 && shared_with(p)[0].name == "share:$ada"
+}
+
+test "a Hero that does not answer is left alone for longer each time" {
+    let s = HubState.new()
+    assert s.may("p", "h", false, 0)
+    for until in [60_000i64, 300_000, 900_000, 3_600_000, 3_600_000] {
+        s.went("p", "h", .Badly, 0)
+        assert !s.may("p", "h", false, until - 1) && s.may("p", "h", false, until) && s.may("p", "other", false, 0)
+        // One time something new may be told sooner.
+        assert s.may("p", "h", true, 1) && !s.may("p", "h", true, 1)
+    }
+    s.went("p", "h", .Refused, 0)
+    assert !s.may("p", "h", true, 1) && s.may("p", "h", false, 60_000)
+    s.went("p", "h", .Well, 0)
+    assert s.may("p", "h", false, 0)
+}
+
+priv fn id_of(all: Vec<rpcbin.Method>, name: str) -> str { for m in all { if m.full.ends_with("/$name") { return std.enc.hex_str(m.id) } }; "" }
+
+test "a repository that is gone leaves nothing to the next of its name" {
+    let s = HubState.new()
+    s.went(pair_of("r", "h"), "h", .Badly, 0)
+    s.last.insert(pair_of("r", "h"), Session { at: 1, heads: [] })
+    s.last.insert(pair_of("r2", "h"), Session { at: 1, heads: [] })
+    s.gone("r")
+    assert s.may(pair_of("r", "h"), "h", false, 0) && s.last.keys() == [pair_of("r2", "h")]
+}
+
+test "the router is asked for messages as its schema says" {
+    let m = foundry_server.others.MessagesApi.Rpc.methods("hero_router")
+    assert id_of(m, "message_publish") == "a24e2d1e25c18c92" && id_of(m, "message_receive") == "12b47e1e393eb3f0" && id_of(m, "message_status") == "862a3aca420c9f88"
+    assert id_of(m, "topic_subscribe") == "ec1a754387b9018e" && id_of(m, "topic_unsubscribe") == "3c86f58ff11bd9f7"
+}

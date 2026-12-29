@@ -1,6 +1,6 @@
 # The Server
 
-**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. 108 of the 121 methods work. The others answer that they are not written yet.**
+**`blood_foundry` serves the repositories of a folder, with the methods of the Rust `hero_foundry`. All 121 methods are written.**
 
 ```bash
 make run      # build, install, start under hero_proc
@@ -30,16 +30,14 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 | Trash | trash, restore, list, empty |
 | Access | users, admins and `public_read`, asked for on each method |
 | Other Heroes | who may sync a repository, where it goes, the foundries that are known by name |
+| Sync | with foundries on other Heroes, through hero_router: at once after a change, and once a minute |
 | Sharing | share a repository with a person, let their Heroes join, give edit rights, end it |
 | Signing | hero_router signs each commit when the policy of the repository asks for it, and checks signatures |
 | Projects | projects, issues, comments, milestones, boards, labels |
 
 ## What does not work yet
 
-| Part | Methods |
-|---|---|
-| Sync with another Hero, joining what another Hero shares | 4 |
-| Web sync | 9 |
+**Web sync has its settings, but nobody can fetch or send files with it yet.** The nine methods say what is shown, to whom, and list it. The part that answers other Heroes is not written, so the lists of sessions and the counts stay empty.
 
 **Groups are asked for.** `local:GROUP` is a group of contacts in hero_communicator, `HERO:CIRCLE` a circle in hero_aggregator on that Hero. An answer holds for a minute. A group that cannot be asked about lets nobody in. This was tested with made-up answers only: neither service runs on this Hero.
 
@@ -47,11 +45,24 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 
 | Not tried yet | Why |
 |---|---|
-| A real join | it has to come from another Hero |
+| A real join, and a sync between two Heroes | it needs a second Hero with `blood_foundry` |
 | Edit rights of a share | hero_router knows no admin user of this Hero, so it is refused |
-| What a Hero that joined does next | sync is not written yet |
+
+**A sync goes through hero_router, as messages.** Each foundry hears only its own topic, `foundry.sync.` and the start of its fingerprint. Messages that are lost, come twice or come in another order are put right. What comes is checked as a whole, and taken whole or not at all. A round that fails changes nothing.
+
+| How it was tested | With what |
+|---|---|
+| The round itself | Blood and Rust with each other, both ways, in 9 situations: the same results |
+| Lost, repeated and mixed messages | two foundries in one program, over a made-up bus |
+| hero_router | only subscribing and receiving: no message went to another Hero |
+
+A Hero that does not answer is left alone for 1, 5, 15 and then 60 minutes. A change here is still told to it once in between.
 
 Other than in Rust:
+
+- **Patterns of web sync** cannot look ahead or back (`(?!…)`, `(?<=…)`), nor refer to what matched before (`\1`). Such a pattern is refused when it is set.
+- **Sync needs to know the foundry of the other Hero.** Rust can also call one by its router key alone, on a topic that all foundries there hear. Here `peer_fingerprint` is given, or it is among the sync peers.
+- **What comes in a round is kept in memory** until it is taken. Rust writes it to a file.
 
 - **A share is for the `blood_foundry` of the other Hero.** A Rust foundry asks `hero_foundry` to let it in, and does not find this one.
 - **No notice** is given to the owner when a Hero joins.

@@ -1,0 +1,235 @@
+/// What this Hero shows of a repository to others over web sync, and to whom.
+namespace foundry_server.websync
+
+@derive(std.Json)
+pub struct Web {
+    pub enabled: bool = false
+    /// Others may also write.
+    pub writes: bool = false
+    /// Without any it is only the default branch; `*` is all.
+    pub allowed_branches: Vec<str> = []
+    pub includes: Vec<str> = []
+    pub excludes: Vec<str> = []
+    pub require_commit: bool = true
+    pub allow_delete: bool = false
+    pub public_read: bool = false
+    /// Keys of Heroes in small letters, people in capitals.
+    pub read_pubkeys: Vec<str> = []
+    pub read_persons: Vec<str> = []
+    pub write_pubkeys: Vec<str> = []
+    pub write_persons: Vec<str> = []
+    /// 0: as the server has it.
+    pub max_file_bytes: u64 = 0
+    pub max_session_bytes: u64 = 0
+}
+
+fn Web.may_read(w: Web, u: foundry_server.Users, hero: str, person: str) -> bool {
+    if !w.enabled { return false }
+    if w.public_read || u.public_read { return true }
+    let (h, p) = (hero.lower(), person.upper())
+    (h.len() > 0 && (w.read_pubkeys.contains(h) || w.write_pubkeys.contains(h))) || (p.len() > 0 && (w.read_persons.contains(p) || w.write_persons.contains(p)))
+}
+
+/// A repository can be in the list for all, and only be read by some.
+fn Web.may_list(w: Web, u: foundry_server.Users, hero: str, person: str) -> bool { w.enabled && (u.listable || w.may_read(u, hero, person)) }
+
+priv fn branch_named(name: str) -> str { if name.trim().len() == 0 { foundry.TRUNK } else { name.clone() } }
+
+fn Web.shows(w: Web, branch: str, main: str) -> bool {
+    let b = branch_named(branch)
+    if w.allowed_branches.len() == 0 { return b == branch_named(main) }
+    w.allowed_branches.any({ a => a == "*" || branch_named(a) == b })
+}
+
+fn Web.told(w: Web, name: str) -> WebSyncConfig {
+    WebSyncConfig {
+        repo_name: name.clone(), enabled: w.enabled, mode: if w.writes { .ReadWrite } else { .ReadOnly }, allowed_branches: w.allowed_branches.clone(),
+        includes: w.includes.clone(), excludes: w.excludes.clone(), require_commit: w.require_commit, allow_delete: w.allow_delete, public_read: w.public_read,
+        read_pubkeys: w.read_pubkeys.clone(), read_persons: w.read_persons.clone(), write_pubkeys: w.write_pubkeys.clone(), write_persons: w.write_persons.clone(),
+        max_file_bytes: w.max_file_bytes, max_session_bytes: w.max_session_bytes,
+    }
+}
+
+priv fn keys_of(all: Vec<str>) -> Vec<str> { [k.trim().lower() for k in all if k.trim().len() > 0] }
+priv fn persons_of(all: Vec<str>) -> Vec<str> { [k.trim().upper() for k in all if k.trim().len() > 0] }
+
+fn web_of(c: WebSyncConfig) -> Web {
+    Web {
+        enabled: c.enabled, writes: c.mode is .ReadWrite, allowed_branches: c.allowed_branches.clone(), includes: c.includes.clone(), excludes: c.excludes.clone(),
+        require_commit: c.require_commit, allow_delete: c.allow_delete, public_read: c.public_read, read_pubkeys: keys_of(c.read_pubkeys), read_persons: persons_of(c.read_persons),
+        write_pubkeys: keys_of(c.write_pubkeys), write_persons: persons_of(c.write_persons), max_file_bytes: c.max_file_bytes, max_session_bytes: c.max_session_bytes,
+    }
+}
+
+priv fn known(name: str) -> str needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, rpcbin.Fault } {
+    let file = foundry_server.file_of(name) catch { _ => fail foundry_server.not_found("Repository '$name' not found") }
+    if !foundry_server.there(file)? { fail foundry_server.not_found("Repository '$name' not found") }
+    file
+}
+
+/// Changes what is shown, and leaves the rest of what was decided about it.
+priv fn keep_web(file: str, w: Option<Web>) -> Option<Web> needs { std.sys.Fs } fails { foundry.Error } {
+    let held = foundry.hold(file)?
+    defer foundry.let_off(move held)
+    let p = foundry_server.policy_at(file)?
+    let before = p.web.clone()
+    p.web = w.clone()
+    foundry_server.set_policy_at(file, p)?
+    before
+}
+
+priv fn web_at(file: str) -> Web needs { std.sys.Fs } fails { foundry.Error } { foundry_server.policy_at(file)?.web ?? Web {} }
+
+fn config_set(c: WebSyncConfig) -> WebSyncConfig needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, rpcbin.Fault } {
+    let file = known(c.repo_name)?
+    let _ = filter_of(c.includes, c.excludes)?
+    let w = web_of(c)
+    let _ = keep_web(file, .Some(w.clone()))?
+    w.told(c.repo_name)
+}
+
+fn config_get(name: str) -> WebSyncConfig needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, rpcbin.Fault } { web_at(known(name)?)?.told(name) }
+
+fn config_delete(name: str) -> bool needs { foundry_server.House, std.sys.Fs } fails { foundry.Error, rpcbin.Fault } { keep_web(known(name)?, .None)? is .Some(_) }
+
+/// The description and the default branch.
+priv fn said_of(name: str) -> (str, str) needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    match (try foundry_server.repo.get_settings(name)) { .Ok(s) => (s.description.clone(), branch_named(s.default_branch)), .Err(_) => ("", foundry.TRUNK) }
+}
+
+priv fn branch_asked(name: str, asked: Option<str>) -> str needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    if asked is .Some(b) && b.len() > 0 { return branch_named(b) }
+    said_of(name).1
+}
+
+/// One that nobody wrote to yet has no files.
+priv fn files_of(mut r: foundry.Repo, branch: str) -> (str, Vec<foundry.FileInfo>) needs { std.sys.Fs } fails { foundry.Error } {
+    let tip = foundry_server.repo.tip_or_empty(mut r, branch)?
+    (tip.clone(), if tip.len() == 0 { [] } else { r.files(tip)? })
+}
+
+fn filter_preview(req: WebSyncFilterPreviewInput) -> WebSyncFilterPreviewResult needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
+    let f = filter_of(req.includes, req.excludes)?
+    let scope = tidy_path(req.rel_path)?
+    let _ = known(req.repo_name)?
+    let branch = branch_asked(req.repo_name, req.branch)
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    let limit = if req.limit == 0 { 200 } else { req.limit.to_u64() }
+    let out = WebSyncFilterPreviewResult {}
+    for x in files_of(mut r, branch)?.1 {
+        if !f.allows(x.path, scope) { out.excluded_count += 1; continue }
+        out.matched_count += 1
+        out.total_bytes += x.size ?? 0
+        if out.sample_paths.len() < limit { out.sample_paths.push(x.path.clone()) } else { out.truncated = true }
+    }
+    out
+}
+
+/// Shows one folder, and leaves what was shown before.
+fn expose_path(req: WebSyncExposePathInput) -> WebSyncExposePathResult needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
+    let scope = tidy_path(req.rel_path)?
+    let file = known(req.repo_name)?
+    let branch = branch_asked(req.repo_name, req.branch)
+    let w = web_at(file)?
+    let before = w.clone()
+    w.enabled = true
+    if w.allowed_branches.len() > 0 && !w.allowed_branches.any({ b => b == "*" || b == branch }) { w.allowed_branches.push(branch.clone()) }
+    let pattern = pattern_for(scope)
+    if !w.includes.contains(pattern) { w.includes.push(pattern.clone()) }
+    if req.public_read { w.public_read = true } else {
+        for p in persons_of(req.read_persons) { if !w.read_persons.contains(p) { w.read_persons.push(p.clone()) } }
+        for k in keys_of(req.read_pubkeys) { if !w.read_pubkeys.contains(k) { w.read_pubkeys.push(k.clone()) } }
+    }
+    let f = filter_of(w.includes, w.excludes)?
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    // The branch first: what cannot be read is not opened to others.
+    let (tip, files) = files_of(mut r, branch)?
+    let _ = keep_web(file, .Some(w.clone()))?
+    let shown = w.shows(branch, said_of(req.repo_name).1)
+    WebSyncExposePathResult {
+        repo_name: req.repo_name.clone(), branch, rel_path: scope.clone(), commit_hash: if shown { tip } else { "" }, include_pattern: pattern,
+        matched_count: [x.path.clone() for x in files if f.allows(x.path, scope)].len(), config: w.told(req.repo_name),
+    }
+}
+
+priv fn hero_and_person() -> (str, str) needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.anonymous { return ("", "") }
+    ((who.router_key.clone() ?? "").trim().lower(), (who.user_key.clone() ?? "").trim().upper())
+}
+
+/// A list that cannot be read opens nothing.
+priv fn users_at(name: str) -> foundry_server.Users needs { foundry_server.House, std.sys.Fs, std.sys.Random } {
+    match (try foundry_server.users_of(name)) { .Ok(l) => if l.configured { l.users.clone() } else { foundry_server.Users { version: 1 } }, .Err(_) => foundry_server.Users { version: 1 } }
+}
+
+fn list_repos() -> Vec<WebSyncRepoSummary> needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (hero, person) = hero_and_person()
+    let out: Vec<WebSyncRepoSummary> = []
+    for name in foundry_server.names()? {
+        let w = web_at(foundry_server.file_of(name)?) ?? Web {}
+        if !w.enabled || (!foundry_server.is_admin() && !w.may_list(users_at(name), hero, person)) { continue }
+        // One that cannot be read does not hide the others.
+        if (try summary(name, w)) is .Ok(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+fn summary(name: str, w: Web) -> WebSyncRepoSummary needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let (description, main) = said_of(name)
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let out = WebSyncRepoSummary {
+        repo_name: name.clone(), description, mode: if w.writes { .ReadWrite } else { .ReadOnly }, default_branch: main.clone(),
+        includes: w.includes.clone(), excludes: w.excludes.clone(), allow_delete: w.allow_delete, require_commit: w.require_commit,
+    }
+    let last: i64 = 0
+    for b in r.branches()? {
+        if !w.shows(b.name, main) { continue }
+        let c = r.commit(b.tip)?
+        let at = match foundry.time_ms(c.time) { .Some(ms) => ms / 1000, .None => 0 }
+        if at > last { last = at }
+        out.branches.push(WebSyncBranchInfo { name: b.name.clone(), head_commit: b.tip.clone(), last_commit_at: if at > 0 { .Some(rpcbin.Time { secs: at }) } else { .None }, last_commit_author: c.author.clone(), last_commit_summary: c.message.clone() })
+    }
+    if last > 0 { out.last_commit_at = .Some(rpcbin.Time { secs: last }) }
+    out
+}
+
+fn list_tree(req: WebSyncTreeInput) -> Vec<WebSyncTreeEntry> needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { foundry.Error, rpcbin.Fault } {
+    let name = req.repo_name
+    let w = web_at(known(name)?)?
+    let (hero, person) = hero_and_person()
+    if !w.enabled || (!foundry_server.is_admin() && !w.may_read(users_at(name), hero, person)) { fail foundry_server.not_found("Repository '$name' not found") }
+    let branch = branch_asked(name, req.branch)
+    if !w.shows(branch, said_of(name).1) { fail foundry_server.refused("Branch '$branch' is not exposed via websync") }
+    let scope = tidy_path(req.rel_path)?
+    let f = filter_of(w.includes, w.excludes)?
+    let r = foundry_server.reading(name)?
+    defer foundry_server.done(move r)
+    let (tip, files) = files_of(mut r, branch)?
+    let folders: Vec<str> = []
+    let out: Vec<WebSyncTreeEntry> = []
+    for x in files {
+        if !f.allows(x.path, scope) { continue }
+        let .Some(rest) = within(x.path, scope) else { continue }
+        if !req.recursive && rest.contains("/") {
+            let folder = joined_path(scope, rest.split("/")[0])
+            if !folders.contains(folder) { folders.push(folder) }
+            continue
+        }
+        let data = r.read(tip, x.path)?
+        out.push(WebSyncTreeEntry { rel_path: x.path.clone(), size: data.len(), blake3: std.enc.hex_str(std.hash.blake3(data)), mode: if x.mode is .Some(m) && m.contains("x") { 0o755 } else { 0o644 } })
+    }
+    folders.sort()
+    let all = [WebSyncTreeEntry { rel_path: f.clone(), is_dir: true, mode: 0o755 } for f in folders]
+    for x in out { all.push(x.clone()) }
+    all
+}
+
+fn enabled_here() -> u32 needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
+    let n: u32 = 0
+    for name in foundry_server.names()? { if (web_at(foundry_server.file_of(name)?) ?? Web {}).enabled { n += 1 } }
+    n
+}

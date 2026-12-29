@@ -10,3 +10,4 @@ publish = false
 
 [dependencies]
 hero_foundry_core = { git = "https://forge.ourworld.tf/lhumina_code/hero_foundry.git", branch = "development", default-features = false, features = ["dedupestor", "sync-core"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }

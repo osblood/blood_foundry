@@ -117,6 +117,13 @@ priv fn caller_keys(who: rpcbin.SessionInfo) -> Vec<str> {
     out
 }
 
+/// A copy that was joined, and has no list yet, can be read by the person it was shared with.
+priv fn joined_as(name: str) -> bool needs { House, rpcbin.Caller, std.sys.Fs } {
+    let .Some(key) = rpcbin.Caller.who().user_key else { return false }
+    let p = policy_at(file_of(name) ?? "") ?? Policy {}
+    match p.joined_person { .Some(j) => !rpcbin.Caller.who().anonymous && j.lower() == key.trim().lower(), .None => false }
+}
+
 /// Lets the call go on, or fails. Who may not even read is told that there is no such repository.
 pub fn allow(name: str, right: Right) needs { House, rpcbin.Caller, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
     if is_admin() { return }
@@ -128,7 +135,7 @@ pub fn allow(name: str, right: Right) needs { House, rpcbin.Caller, std.sys.Fs, 
             // Others are only asked when the list itself does not give enough.
             let enough = match own { .Some(g) => rank(g) >= rank(right), .None => false }
             if enough { own } else { match right_of_groups(l.users, keys) { .Some(g) => .Some(g), .None => own } }
-        } else { .None },
+        } else if joined_as(name) { .Some(Right.Read) } else { .None },
         .Err(.NotFound(_)) => fail not_found(hidden),
         .Err(e) => fail fault_of(e),
     }
