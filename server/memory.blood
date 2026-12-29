@@ -2,7 +2,7 @@
 namespace foundry_server
 
 /// glibc allows any thread to call these.
-shareable extern service Allocator {
+pub shareable extern service Allocator {
     @target(os: "linux") priv fn mallopt(what: i32, value: i32) -> i32 = "mallopt";
     @target(os: "linux") priv fn malloc_trim(keep: u64) -> i32 = "malloc_trim";
 }

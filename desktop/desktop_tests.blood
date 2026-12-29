@@ -43,14 +43,14 @@ test "the caret keeps to its line, and a new line starts as far in" {
 
 test "what one types goes in, and Undo takes it out" {
     let s = CodeState.new("ab")
-    s.apply(ui.FieldChange { operation: .Commit, selection: ui.FieldSelection { anchor: 1, caret: 1 }, text: "é", basis: .None, time_ns: 0 })
+    s.apply(ui.FieldChange { operation: .Commit, selection: ui.doc.Selection { anchor: 1, caret: 1 }, text: "é", basis: .None, time_ns: 0 })
     assert s.value() == "aéb"
-    s.apply(ui.FieldChange { operation: .Backspace, selection: ui.FieldSelection { anchor: 3, caret: 3 }, basis: .None, time_ns: 0 })
+    s.apply(ui.FieldChange { operation: .Backspace, selection: ui.doc.Selection { anchor: 3, caret: 3 }, basis: .None, time_ns: 0 })
     assert s.value() == "ab"
-    s.apply(ui.FieldChange { operation: .Undo, selection: ui.FieldSelection { anchor: 1, caret: 1 }, basis: .None, time_ns: 0 })
+    s.apply(ui.FieldChange { operation: .Undo, selection: ui.doc.Selection { anchor: 1, caret: 1 }, basis: .None, time_ns: 0 })
     assert s.value() == "aéb"
     // Words for another version of the text are not taken.
-    s.apply(ui.FieldChange { operation: .Commit, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "no", basis: .Some(999), time_ns: 0 })
+    s.apply(ui.FieldChange { operation: .Commit, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "no", basis: .Some(999), time_ns: 0 })
     assert s.value() == "aéb"
 }
 

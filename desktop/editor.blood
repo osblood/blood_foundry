@@ -1,9 +1,9 @@
 /// The field in which one writes a file. It is the text area of BloodHeroUI with letters of one width, and it knows lines: a new one starts as far in as the one before.
 namespace foundry_app
 
-pub struct CodeState { priv doc: ui.doc.Document, priv selection: ui.FieldSelection }
+pub struct CodeState { priv doc: ui.doc.Document, priv selection: ui.doc.Selection }
 
-pub fn CodeState.new(move text: str) -> CodeState { CodeState { doc: ui.doc.Document.new(move text, ui.doc.HistoryLimit {}), selection: ui.FieldSelection { anchor: 0, caret: 0 } } }
+pub fn CodeState.new(move text: str) -> CodeState { CodeState { doc: ui.doc.Document.new(move text, ui.doc.HistoryLimit {}), selection: ui.doc.Selection { anchor: 0, caret: 0 } } }
 
 pub fn CodeState.value(s: CodeState) -> str { s.doc.to_str() }
 
@@ -13,7 +13,7 @@ pub fn CodeState.apply(mut s: CodeState, change: ui.FieldChange) {
     let raw = s.doc.to_str()
     let a = ui.doc.boundary(raw, change.selection.anchor, .Before)
     let b = ui.doc.boundary(raw, change.selection.caret, .Before)
-    if change.operation is .Select { s.selection = ui.FieldSelection { anchor: a, caret: b }; return }
+    if change.operation is .Select { s.selection = ui.doc.Selection { anchor: a, caret: b }; return }
     let (start, end) = (std.num.min(a, b), std.num.max(a, b))
     if start == end {
         if change.operation is .Backspace && start > 0 { start = std.text.prev_grapheme(raw, start) }
@@ -28,7 +28,7 @@ pub fn CodeState.apply(mut s: CodeState, change: ui.FieldChange) {
     let base = s.doc.rev()
     let .Some(delta) = s.doc.apply(base, edit) else { return }
     let caret = ui.doc.boundary(s.doc.text(), delta.at + delta.inserted_len, .After)
-    s.selection = ui.FieldSelection { anchor: caret, caret }
+    s.selection = ui.doc.Selection { anchor: caret, caret }
 }
 
 pub fn line_start(text: str, at: u64) -> u64 {
@@ -80,7 +80,7 @@ pub fn code_change(s: CodeState, event: ui.InputEvent) -> Option<ui.FieldChange>
         .Key { key, .. } => {
             if event.mods.cmd || event.mods.ctrl {
                 match key {
-                    .Char(97) => change.selection = ui.FieldSelection { anchor: 0, caret: whole.len() }
+                    .Char(97) => change.selection = ui.doc.Selection { anchor: 0, caret: whole.len() }
                     .Char(122) | .Char(90) => change.operation = if event.mods.shift { .Redo } else { .Undo }
                     .Char(121) => change.operation = .Redo
                     _ => return .None
@@ -92,7 +92,7 @@ pub fn code_change(s: CodeState, event: ui.InputEvent) -> Option<ui.FieldChange>
                     .Space => { change.operation = .Type; change.text = " " }
                     .Backspace => change.operation = .Backspace
                     .Delete => change.operation = .ForwardDelete
-                    .Home | .End | .Left | .Right | .Up | .Down => { let to = step_to(whole, s.selection.caret, key); change.selection = ui.FieldSelection { anchor: if event.mods.shift { s.selection.anchor } else { to }, caret: to } }
+                    .Home | .End | .Left | .Right | .Up | .Down => { let to = step_to(whole, s.selection.caret, key); change.selection = ui.doc.Selection { anchor: if event.mods.shift { s.selection.anchor } else { to }, caret: to } }
                     _ => return .None
                 }
             }

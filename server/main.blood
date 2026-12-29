@@ -31,43 +31,41 @@ priv layer App: rpcbin.Handler needs { foundry_server.sync.Bus, foundry_server.s
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
 }
 
-pub fn main() -> u8 {
-    provide { Allocator } { few_pools() }
-    provide { std.sys.Host, std.tasks.PoolTasks, zstd.Zstd, Inside } {
-        let args = std.os.args()
-        let inside = carried()
-        let about = command_line.About { name: NAME, version: VERSION, line: "Repositories with their whole history in one file", own: OWN, carried: inside.clone() }
-        if command_line.standard(about, args) is .Some(code) { return code }
-        if args[0] == "ids" && args.len() == 1 {
-            for m in rpc_methods("hero_foundry") { std.sys.Stdio.write_out("${std.enc.hex_str(m.id)} ${m.full}\n") ?? () }
-            return 0
-        }
-        // All three or none: another name on the data of the real one would be a second server there.
-        if args[0] != "--server" || (args.len() != 1 && args.len() != 4) || args[1..].any({ a => a.starts_with("-") }) { return command_line.wrong_command(NAME) }
-        let name = if args.len() > 1 { args[1].clone() } else { NAME }
-        let home = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
-        let root = if args.len() > 1 { args[2].clone() } else { "$home/$NAME/repositories" }
-        let blocks = if args.len() > 1 { args[3].clone() } else { "$home/$NAME/dedupestor" }
-        try { std.sys.Fs.make_dir_all(root)? } catch { e => { std.sys.Stdio.eprintln("$root: ${e.kind}"); return 1 } }
-        let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name), carried: inside }
-        // Before the first task starts: a thread that does not hold these signals back is
-        // ended by them, and the whole server with it.
-        let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
-        defer { std.sys.Signals.close(move watch) ?? () }
-        let bus = rpcbin.Bus.new()
-        defer rpcbin.Bus.close(move bus)
-        let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
-        let shelf = std.sync.Mutex.new(Shelf.new())
-        defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
-        let own = foundry.sync_fingerprint(root) catch { e => { std.sys.Stdio.eprintln("the key of this foundry: ${fault_of(e).text}"); return 1 } }
-        let w = Works {
-            hub: std.sync.Mutex.new(foundry_server.sync.HubState.new()), open: std.sync.Mutex.new<Option<rpcbin.Peer>>(.None),
-            answers: std.sync.Channel.unbounded<foundry_server.sync.Job>(), goes: std.sync.Channel.unbounded<foundry_server.sync.Job>(), ends: std.sync.Channel.unbounded<foundry_server.sync.Wire>(),
-        }
-        let code = provide { Allocator } { in_house(root, blocks, rpcbin.router(), idle, shelf, w.hub, w.open, w.answers, w.goes, w.ends, own, bus, server, watch) }
-        Works.close(move w)
-        code
+pub fn run_main() -> u8 needs { std.sys.Host, std.tasks.Tasks, zstd.Zstd, Inside, Allocator } {
+    few_pools()
+    let args = std.os.args()
+    let inside = carried()
+    let about = command_line.About { name: NAME, version: VERSION, line: "Repositories with their whole history in one file", own: OWN, carried: inside.clone() }
+    if command_line.standard(about, args) is .Some(code) { return code }
+    if args[0] == "ids" && args.len() == 1 {
+        for m in rpc_methods("hero_foundry") { std.sys.Stdio.write_out("${std.enc.hex_str(m.id)} ${m.full}\n") ?? () }
+        return 0
     }
+    // All three or none: another name on the data of the real one would be a second server there.
+    if args[0] != "--server" || (args.len() != 1 && args.len() != 4) || args[1..].any({ a => a.starts_with("-") }) { return command_line.wrong_command(NAME) }
+    let name = if args.len() > 1 { args[1].clone() } else { NAME }
+    let home = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
+    let root = if args.len() > 1 { args[2].clone() } else { "$home/$NAME/repositories" }
+    let blocks = if args.len() > 1 { args[3].clone() } else { "$home/$NAME/dedupestor" }
+    try { std.sys.Fs.make_dir_all(root)? } catch { e => { std.sys.Stdio.eprintln("$root: ${e.kind}"); return 1 } }
+    let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name, version: VERSION, methods: rpc_methods(name), carried: inside }
+    // Before the first task starts: a thread that does not hold these signals back is
+    // ended by them, and the whole server with it.
+    let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+    defer { std.sys.Signals.close(move watch) ?? () }
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    let idle = std.num.parse_i64(std.sys.Env.var("FOUNDRY_STAGE_IDLE_MS") ?? "") ?? 10_000
+    let shelf = std.sync.Mutex.new(Shelf.new())
+    defer { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+    let own = foundry.sync_fingerprint(root) catch { e => { std.sys.Stdio.eprintln("the key of this foundry: ${fault_of(e).text}"); return 1 } }
+    let w = Works {
+        hub: std.sync.Mutex.new(foundry_server.sync.HubState.new()), open: std.sync.Mutex.new<Option<rpcbin.Peer>>(.None),
+        answers: std.sync.Channel.unbounded<foundry_server.sync.Job>(), goes: std.sync.Channel.unbounded<foundry_server.sync.Job>(), ends: std.sync.Channel.unbounded<foundry_server.sync.Wire>(),
+    }
+    let code = in_house(root, blocks, rpcbin.router(), idle, shelf, w.hub, w.open, w.answers, w.goes, w.ends, own, bus, server, watch)
+    Works.close(move w)
+    code
 }
 
 /// What the tasks for sync have together.

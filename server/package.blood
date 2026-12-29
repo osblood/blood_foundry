@@ -2,7 +2,6 @@
 /// `RepoApi.Remote` and `ServerApi.Remote`.
 Package {
     name: "foundry_server"
-    entry: "foundry_server.main"
     caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler]
     // Its layers lead to libzstd, which is C. Itself it names two C functions, see memory.blood, and has
     // services/blood_foundry inside it: `make gen` packs that.
