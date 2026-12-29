@@ -8,11 +8,11 @@ make status
 make logs
 ```
 
-`blood_foundry --server` runs it here, as `blood_foundry` with its data in `~/hero/var/blood_foundry`. `blood_foundry --server NAME ROOT STORE` runs another one by hand: its socket name, the folder of its repositories, and that of its store for large files. A command or option it does not know is an error, and starts nothing. `blood_foundry --help` has them all: `--start`, `--stop`, `--status`, `--list`, `--logs` and the others of every Blood service.
+`hfoundry --server` runs it here, as `blood_foundry` with its data in `~/hero/var/blood_foundry`. `hfoundry --server NAME ROOT STORE` runs another one by hand: its socket name, the folder of its repositories, and that of its store for large files. A command or option it does not know is an error, and starts nothing. `hfoundry --help` has them all: `--start`, `--stop`, `--status`, `--list`, `--logs` and the others of every Blood service.
 
 ## What the program says about itself
 
-The program carries `services/blood_foundry/`: who it is, and the schemas of all methods, in the form of a Rust service. `blood_foundry --meta` lists the files. hero_router reads them from the running service, so it can call it after a restart, without this repo. It makes the documentation (`/local/blood_foundry/docs`), the tools for AI (`/local/blood_foundry/mcp`) and its catalog from them.
+The program carries `services/blood_foundry/`: who it is, and the schemas of all methods, in the form of a Rust service. `hfoundry --meta` lists the files. hero_router reads them from the running service, so it can call it after a restart, without this repo. It makes the documentation (`/local/blood_foundry/docs`), the tools for AI (`/local/blood_foundry/mcp`) and its catalog from them.
 
 - The schemas are those of `services/hero_foundry`, by a link. `make gen` packs a copy, under the name of this service.
 - The screens (happs) of `hero_foundry` are not in it: they call that service, not this one.
