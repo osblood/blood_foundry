@@ -1,0 +1,314 @@
+# Issues: the issues of a repository's projects, as GitHub's Issues tab. Foundry keeps issues
+# in projects, and a project keeps its data inside one repository; this tab shows the projects
+# whose data is in this repository. The list shows Open or Closed issues, newest first; an
+# issue opens on its own page with its description, its comments, a box to add one, and
+# Close (or Reopen). New issue writes one; a repository with no project offers to make one.
+view issues "Issues"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use blood_foundry.issues
+
+state repo: string = "" route
+# The project picked ("<repository>/<slug>", "" = the first of this repository), and the issue open (its sid).
+state project: string = "" route
+state issue: string = "" route
+# Which issues the list shows: "open", "closed" or "all", plus optional label/priority/kind filters.
+state show: string = "open"
+state f_label: string = ""
+state f_prio: string = ""
+state f_type: string = ""
+# New project: the dialog, its name and description.
+state p_open: bool = false
+state p_name: string = ""
+state p_desc: string = ""
+# New issue: the dialog, title, description, priority and kind ("" = not said).
+state n_open: bool = false
+state n_title: string = ""
+state n_body: string = ""
+state n_prio: string = ""
+state n_type: string = ""
+# The comment being written on the open issue.
+state c_body: string = ""
+
+query projects = blood_foundry.issues.project_list()
+    when repo != ""
+let mine = projects.?value.orValue([]).filter(p, p.foundry == repo)
+let proj = project != "" ? project : mine.map(p, p.id).first().orValue("")
+let proj_name = mine.filter(p, p.id == proj).map(p, p.name).first().orValue(proj)
+query list = blood_foundry.issues.issue_list(req={project=proj})
+    when proj != ""
+    refresh every 30s
+query labels = blood_foundry.issues.label_list(req={project=proj})
+    when proj != ""
+query one = blood_foundry.issues.issue_get(req={project=proj, sid=issue})
+    when proj != "" && issue != ""
+query comments = blood_foundry.issues.comment_list(req={project=proj, sid=issue})
+    when proj != "" && issue != ""
+
+let all = list.?value.orValue([])
+let label_names = labels.?value.orValue([]).map(l, l.name)
+let open_n = size(all.filter(i, string(i.status) != "closed"))
+let closed_n = size(all.filter(i, string(i.status) == "closed"))
+let rows = all.filter(i, (show == "all" || (show == "closed") == (string(i.status) == "closed")) && (f_label == "" || f_label in i.labels) && (f_prio == "" || (has(i.priority) ? string(i.priority) : "") == f_prio) && (f_type == "" || (has(i.issue_type) ? string(i.issue_type) : "") == f_type))
+# Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
+fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
+fn status_word(s: string) -> string = s == "closed" ? "Closed" : s == "in_progress" ? "In progress" : "Open"
+fn kind_word(s: string) -> string = s == "changerequest" ? "Change request" : s == "" ? "" : s.substring(0, 1).upperAscii() + s.substring(1)
+
+action make_project = call blood_foundry.issues.project_create(req={name=p_name.trim(), description=p_desc.trim(), foundry=repo})
+    on ok
+        set p_open = false
+        set p_name = ""
+        set p_desc = ""
+        set project = result.id
+        toast success ("Made the project " + result.name)
+        reload projects
+    on err: toast danger ("Could not make the project: " + err.message)
+
+action set_prio(sid: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=sid, priority=(n_prio == "critical" ? "critical" : n_prio == "major" ? "major" : n_prio == "low" ? "low" : "minor")})
+    on ok
+        set n_prio = ""
+        reload list
+    on err: toast warning ("The issue was made, but its priority was not saved: " + err.message)
+
+action set_type(sid: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=sid, issue_type=(n_type == "bug" ? "bug" : n_type == "feature" ? "feature" : n_type == "question" ? "question" : n_type == "story" ? "story" : n_type == "docs" ? "docs" : n_type == "epic" ? "epic" : n_type == "changerequest" ? "changerequest" : n_type == "requirement" ? "requirement" : "task")})
+    on ok
+        set n_type = ""
+        reload list
+    on err: toast warning ("The issue was made, but its kind was not saved: " + err.message)
+
+action make_issue = call blood_foundry.issues.issue_create(req={project=proj, title=n_title.trim(), body=n_body, labels=[], assignees=[]})
+    on ok
+        set n_open = false
+        set n_title = ""
+        set n_body = ""
+        toast success ("Opened issue #" + string(result.number))
+        if n_prio != "": set_prio(sid=result.sid)
+        if n_type != "": set_type(sid=result.sid)
+        reload list
+        set issue = result.sid
+    on err: toast danger ("Could not open the issue: " + err.message)
+
+action comment = call blood_foundry.issues.comment_create(req={project=proj, issue_sid=issue, body=c_body})
+    on ok
+        set c_body = ""
+        reload comments
+    on err: toast danger ("Could not add the comment: " + err.message)
+
+action remove_comment(csid: string, by: string) = call blood_foundry.issues.comment_delete(req={project=proj, sid=csid})
+    confirm {title="Delete the comment by " + by + "?", effect="Deletes this comment from the issue. This cannot be undone.", verb="Delete comment"}
+    on ok
+        toast success "Deleted the comment"
+        reload comments
+    on err: toast danger ("Could not delete the comment: " + err.message)
+
+action change_status(st: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=issue, status=(st == "closed" ? "closed" : st == "in_progress" ? "in_progress" : "open")})
+    on ok
+        toast success ("Status set to " + status_word(st))
+        reload one
+        reload list
+    on err: toast danger ("Could not update status: " + err.message)
+
+action change_prio(pr: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=issue, priority=(pr == "critical" ? "critical" : pr == "major" ? "major" : pr == "low" ? "low" : "minor")})
+    on ok
+        toast success ("Priority set to " + pr)
+        reload one
+        reload list
+    on err: toast danger ("Could not update priority: " + err.message)
+
+action close_it = call blood_foundry.issues.issue_update(req={project=proj, sid=issue, status="closed"})
+    on ok
+        toast success "Closed the issue"
+        reload one
+        reload list
+    on err: toast danger ("Could not close the issue: " + err.message)
+
+action reopen = call blood_foundry.issues.issue_update(req={project=proj, sid=issue, status="open"})
+    on ok
+        toast success "Reopened the issue"
+        reload one
+        reload list
+    on err: toast danger ("Could not reopen the issue: " + err.message)
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
+    RepoHead repo=repo tab="issues"
+    LoadError of=projects title="Could not load the projects" method="blood_foundry.issues.project_list" hint="Issues need the issues part of Foundry; an older Foundry does not have it." retry=true
+        on retry: reload projects
+    if projects.loading && !projects.?value.hasValue()
+        Skeleton rows=6
+    elif repo == "" || (has(projects.error) && !projects.?value.hasValue())
+        # The error above, or the head, says it: a list that failed is not empty.
+        Row
+    elif size(mine) == 0
+        EmptyState ("No projects in " + repo + " yet") icon="tasks" sub=("A project keeps issues, milestones, boards and labels. Its data is stored inside " + repo + ", so it travels with the repository.") action="New project"
+            on action
+                set p_name = ""
+                set p_desc = ""
+                set p_open = true
+    elif issue == ""
+        Row gap=2 align=center wrap=true
+            if size(mine) > 1
+                Select options=mine.map(p, p.id) labels=mine.map(p, p.name) value=proj width="220px"
+                    on change: set project = value
+            else
+                Text proj_name weight=bold
+            Segmented options=["open", "closed", "all"] labels=(list.?value.hasValue() ? [string(open_n) + " Open", string(closed_n) + " Closed", "All"] : ["Open", "Closed", "All"]) value<=>show
+            El style="flex:1"
+            Button "New project" icon="plus" size=sm
+                on click
+                    set p_name = ""
+                    set p_desc = ""
+                    set p_open = true
+            Button "New issue" icon="plus" tone=primary
+                on click
+                    set n_title = ""
+                    set n_body = ""
+                    set n_prio = ""
+                    set n_type = ""
+                    set n_open = true
+        Row gap=2 align=center wrap=true
+            if size(label_names) > 0
+                Select options=([""] + label_names) labels=(["All labels"] + label_names) value<=>f_label width="160px"
+            Select options=["", "critical", "major", "minor", "low"] labels=["All priorities", "Critical", "Major", "Minor", "Low"] value<=>f_prio width="150px"
+            Select options=["", "bug", "feature", "task", "question", "story", "docs", "epic", "changerequest", "requirement"] labels=["All kinds", "Bug", "Feature", "Task", "Question", "Story", "Docs", "Epic", "Change request", "Requirement"] value<=>f_type width="160px"
+            if f_label != "" || f_prio != "" || f_type != ""
+                Button "Clear filters" size=sm
+                    on click
+                        set f_label = ""
+                        set f_prio = ""
+                        set f_type = ""
+        LoadError of=list title="Could not load the issues" method="blood_foundry.issues.issue_list" retry=true
+            on retry: reload list
+        if list.?value.hasValue() || !has(list.error)
+            Table rows as i key=i.sid placeholder="Find an issue…" page_size=50
+                on select: set issue = key
+                Col "#" width="60px" by=i.number align=right
+                    Text ("#" + string(i.number)) tone=mut mono=true
+                Col "Title" by=i.title
+                    Row gap=2 align=center wrap=true
+                        Icon (string(i.status) == "closed" ? "check" : "circle") size=14
+                        Text i.title weight=medium
+                        for l in i.labels key l max 8
+                            Pill l
+                Col "Status" width="110px" filter=true by=status_word(string(i.status))
+                    Pill status_word(string(i.status)) tone=(string(i.status) == "closed" ? "neutral" : string(i.status) == "in_progress" ? "info" : "success")
+                Col "Priority" width="100px" filter=true by=(has(i.priority) ? string(i.priority) : "")
+                    Text (has(i.priority) ? string(i.priority) : "") tone=((has(i.priority) ? string(i.priority) : "") in ["critical", "major"] ? "danger" : "mut")
+                Col "Kind" width="120px" filter=true by=kind_word((has(i.issue_type) ? string(i.issue_type) : ""))
+                    Text kind_word((has(i.issue_type) ? string(i.issue_type) : "")) tone=mut
+                Col "Opened by" width="120px" by=i.author
+                    Text who(i.author, ui.person.lowerAscii()) size=12 tone=mut
+                Col "Updated" width="120px" by=i.updated_at align=right
+                    Time at=i.updated_at
+                empty
+                    EmptyState (show == "closed" ? "No closed issues" : show == "open" ? "No open issues" : "No issues yet") icon="tasks" loading=list.loading sub="New issue writes one in this project."
+    else
+        Row gap=2 align=center
+            Button "All issues" icon="chevron-left" size=sm
+                on click
+                    set issue = ""
+                    set c_body = ""
+            Text proj_name tone=mut
+        match one
+            loading
+                Skeleton rows=6
+            err e
+                LoadError error=e method="blood_foundry.issues.issue_get" title="Could not open this issue" retry=true
+                    on retry: reload one
+            ok it
+                Column gap=1
+                    Row gap=2 align=center wrap=true
+                        Heading it.title size=22
+                        Text ("#" + string(it.number)) tone=mut size=20
+                    Row gap=2 align=center wrap=true
+                        Pill status_word(string(it.status)) tone=(string(it.status) == "closed" ? "neutral" : string(it.status) == "in_progress" ? "info" : "success")
+                        Text (who(it.author, ui.person.lowerAscii()) + " opened it") tone=mut size=13
+                        Time at=it.created_at
+                        if string(it.status) == "closed"
+                            Text "· closed" tone=mut size=13
+                            Time at=it.?closed_at.orValue(0)
+                Grid columns=4 gap=4 min=200
+                    Column gap=3
+                        Card
+                            Row gap=2 align=center
+                                Avatar who(it.author, ui.person.lowerAscii()) size=24
+                                Text who(it.author, ui.person.lowerAscii()) weight=medium size=12
+                                Time at=it.created_at
+                            Divider
+                            if it.body.trim() == ""
+                                Note "No description provided."
+                            else
+                                Markdown it.body
+                        match comments
+                            loading
+                                Skeleton rows=3
+                            err ce
+                                LoadError error=ce title="Could not load the comments" method="blood_foundry.issues.comment_list" retry=true
+                                    on retry: reload comments
+                            ok cs
+                                for c in cs key c.sid max 500
+                                    Card
+                                        Row gap=2 align=center
+                                            Avatar who(c.author, ui.person.lowerAscii()) size=24
+                                            Text who(c.author, ui.person.lowerAscii()) weight=medium size=12
+                                            Time at=c.created_at
+                                            El style="flex:1"
+                                            IconButton "trash" label="Delete comment"
+                                                on click: remove_comment(csid=c.sid, by=(who(c.author, ui.person.lowerAscii()) == "You" ? "you" : who(c.author, ui.person.lowerAscii())))
+                                        Divider
+                                        Markdown c.body
+                        Card "Add a comment"
+                            TextArea value<=>c_body placeholder="Write a comment (Markdown works)…" rows=5
+                            Row gap=2 justify=end
+                                if string(it.status) == "closed"
+                                    Button "Reopen issue" icon="undo"
+                                        on click: reopen()
+                                else
+                                    Button "Close issue" icon="check"
+                                        on click: close_it()
+                                Button "Comment" tone=primary disabled=(c_body.trim() == "" || comment.running)
+                                    on click: comment()
+                    Card "About"
+                        Field "Status"
+                            Select options=["open", "in_progress", "closed"] labels=["Open", "In progress", "Closed"] value=string(it.status)
+                                on change: change_status(st=value)
+                        Field "Priority"
+                            Select options=(has(it.priority) ? ["critical", "major", "minor", "low"] : ["", "critical", "major", "minor", "low"]) labels=(has(it.priority) ? ["Critical", "Major", "Minor", "Low"] : ["Not said", "Critical", "Major", "Minor", "Low"]) value=(has(it.priority) ? string(it.priority) : "")
+                                on change: if value != "": change_prio(pr=value)
+                        KeyValue [["Kind", kind_word((has(it.issue_type) ? string(it.issue_type) : "")) == "" ? "None" : kind_word((has(it.issue_type) ? string(it.issue_type) : ""))], ["When", (has(it.scheduling) ? string(it.scheduling) : "") == "" ? "Not planned" : (has(it.scheduling) ? string(it.scheduling) : "")], ["Labels", size(it.labels) == 0 ? "None" : it.labels.join(", ")], ["Assigned to", size(it.assignees) == 0 ? "No one" : it.assignees.map(a, who(a, ui.person.lowerAscii())).join(", ")]] stack=true
+                        if it.?due_date.orValue(0) > 0
+                            Row gap=2 align=center
+                                Text "Deadline" tone=mut size=12
+                                Time at=it.?due_date.orValue(0)
+    Modal "New project" open=p_open
+        on close: set p_open = false
+        Field "Project name"
+            TextInput value<=>p_name placeholder="Website" focus=true
+        Field "Description (optional)"
+            TextInput value<=>p_desc placeholder="What this project tracks"
+        Note ("Its issues, milestones, boards and labels are stored inside " + repo + ".")
+        slot actions
+            Button "Cancel"
+                on click: set p_open = false
+            Button "Make the project" tone=primary disabled=(p_name.trim() == "" || make_project.running)
+                on click: make_project()
+    Modal "New issue" open=n_open width=640
+        on close: set n_open = false
+        Field "Title" hint=(n_title.trim() == "" ? "An issue needs a title before it can be opened." : "")
+            TextInput value<=>n_title placeholder="A short summary of the issue" focus=true
+                on enter
+                    if value.trim() != "" && !make_issue.running: make_issue()
+        Field "Description" hint="Details, steps to see it happen, or what done looks like. Markdown works."
+            TextArea value<=>n_body rows=8
+        Row gap=3 wrap=true
+            Field "Priority"
+                Select options=["", "critical", "major", "minor", "low"] labels=["Not said", "Critical", "Major", "Minor", "Low"] value<=>n_prio width="160px"
+            Field "Kind"
+                Select options=["", "bug", "feature", "task", "question", "story", "docs", "epic", "changerequest", "requirement"] labels=["Not said", "Bug", "Feature", "Task", "Question", "Story", "Docs", "Epic", "Change request", "Requirement"] value<=>n_type width="180px"
+        slot actions
+            Button "Cancel"
+                on click: set n_open = false
+            Button "Open the issue" tone=primary disabled=(n_title.trim() == "" || make_issue.running)
+                on click: make_issue()

@@ -1,0 +1,212 @@
+# Branches and tags: every branch of one repository (the default one marked) and every tag,
+# each with New and Delete, as the web Foundry's Branches tab; and Merge, which brings one
+# branch's changes into another. Merge always shows what it would do first (Preview); only
+# then does Merge write the merge commit, after you confirm.
+view branches "Branches and tags"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use blood_foundry.repo
+
+state repo: string = "" route
+# New branch: the dialog, its name and the branch it starts from.
+state b_open: bool = false
+state b_name: string = ""
+state b_from: string = "trunk"
+# New tag: the dialog, its name and the branch whose last commit it marks.
+state t_open: bool = false
+state t_name: string = ""
+state t_at: string = "trunk"
+# What Delete asks about: a branch or a tag ("" = nothing).
+state del_branch: string = ""
+state del_tag: string = ""
+# Merge: from, into, what to do with a file changed on both sides, the message, and the
+# last preview (its files) for the pair it was made for.
+state m_from: string = ""
+state m_into: string = "trunk"
+state m_policy: string = "fail"
+state m_message: string = ""
+state m_seen: string = ""
+state m_conflicts: bool = false
+state m_files: [{path: string, status: string, conflict: bool}] = []
+state m_done: string = ""
+
+query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
+    when repo != ""
+query branches = blood_foundry.repo.repo_list_branches(repo_name=repo)
+    when repo != ""
+query tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
+    when repo != ""
+
+let names = branches.?value.orValue([])
+let default_branch = settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : "trunk"
+fn good(n: string) -> bool = n.trim().matches("^[A-Za-z0-9._/-]{1,100}$") && !n.contains("..")
+let pair = m_from + ">" + m_into
+let previewed = m_seen == pair && m_seen != ""
+
+action make_branch = call blood_foundry.repo.repo_create_branch(req={repo_name=repo, name=b_name.trim(), from_branch=b_from})
+    on ok
+        set b_open = false
+        set b_name = ""
+        toast success ("Made the branch " + result.name)
+        reload branches
+    on err: toast danger ("Could not make the branch: " + err.message)
+
+action drop_branch(n: string) = call blood_foundry.repo.repo_delete_branch(req={repo_name=repo, name=n})
+    on ok
+        set del_branch = ""
+        toast success ("Deleted the branch " + n)
+        reload branches
+    on err
+        set del_branch = ""
+        toast danger ("Could not delete " + n + ": " + err.message)
+
+action make_tag = call blood_foundry.repo.repo_create_tag(req={repo_name=repo, name=t_name.trim(), at_branch=t_at, at_commit=""})
+    on ok
+        set t_open = false
+        set t_name = ""
+        toast success ("Made the tag " + result.name)
+        reload tags
+    on err: toast danger ("Could not make the tag: " + err.message)
+
+action drop_tag(n: string) = call blood_foundry.repo.repo_delete_tag(req={repo_name=repo, name=n})
+    on ok
+        set del_tag = ""
+        toast success ("Deleted the tag " + n)
+        reload tags
+    on err
+        set del_tag = ""
+        toast danger ("Could not delete " + n + ": " + err.message)
+
+# Preview: what a merge would do, nothing written.
+action preview = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=m_from, into=m_into, dry_run=true, policy="fail", message=""})
+    on ok
+        set m_seen = pair
+        set m_done = ""
+        set m_conflicts = result.has_conflicts
+        set m_files = result.files.map(f, {path=f.path, status=string(f.status), conflict=f.conflict})
+    on err: toast danger ("Could not preview the merge: " + err.message)
+
+action merge = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=m_from, into=m_into, dry_run=false, policy=(m_policy == "ours" ? "ours" : m_policy == "theirs" ? "theirs" : m_policy == "markers" ? "markers" : "fail"), message=m_message.trim()})
+    confirm {title="Merge " + m_from + " into " + m_into + "?", effect="The changes of " + m_from + " are written into " + m_into + " as one new commit." + (m_conflicts ? " Files changed on both sides are settled as you chose." : ""), object=[["From", m_from], ["Into", m_into]], verb="Merge", tone="primary"}
+    on ok
+        set m_seen = ""
+        set m_files = []
+        set m_done = result.commit
+        toast success ("Merged " + m_from + " into " + m_into)
+        reload branches
+    on err: toast danger ("The merge did not happen: " + err.message)
+
+fn status_word(s: string) -> string = s == "clean" ? "No change needed" : s == "took_ours" ? "Kept the target's" : s == "took_theirs" ? "Took the source's" : s == "auto_merged" ? "Combined" : s == "add_add_conflict" ? "Added on both sides" : s == "delete_modify_conflict" ? "Deleted on one side, changed on the other" : s == "text_conflict" ? "Changed on both sides" : s == "binary_conflict" ? "Not text, changed on both sides" : s
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
+    RepoHead repo=repo tab="branches"
+    Grid columns=2 gap=4 min=320
+        Card "Branches"
+            slot actions
+                Button "New branch" icon="plus" tone=primary size=sm
+                    on click
+                        set b_name = ""
+                        set b_from = default_branch
+                        set b_open = true
+            LoadError of=branches title="Could not load the branches" method="blood_foundry.repo.repo_list_branches" retry=true
+                on retry: reload branches
+            if repo != "" && (branches.?value.hasValue() || !has(branches.error))
+                Table names as b key=b search=false page_size=100
+                    Col "Branch" by=b
+                        Row gap=2 align=center
+                            Icon "layers" size=14
+                            Link b
+                                on click: go repo(repo=repo, branch=b)
+                            if b == default_branch
+                                Pill "default"
+                    Col "" width="160px" sort=false align=right
+                        Row gap=1 justify=end
+                            Button "History" size=sm
+                                on click: go commits(repo=repo, branch=b)
+                            Button "Delete" size=sm tone=danger disabled=(b == default_branch)
+                                on click: set del_branch = b
+                    empty
+                        EmptyState "No branches" icon="layers" loading=branches.loading
+        Card "Tags"
+            slot actions
+                Button "New tag" icon="plus" tone=primary size=sm
+                    on click
+                        set t_name = ""
+                        set t_at = default_branch
+                        set t_open = true
+            LoadError of=tags title="Could not load the tags" method="blood_foundry.repo.repo_list_tags" retry=true
+                on retry: reload tags
+            if repo != "" && (tags.?value.hasValue() || !has(tags.error))
+                Table tags.?value.orValue([]) as t key=t search=false page_size=100
+                    Col "Tag" by=t
+                        Row gap=2 align=center
+                            Icon "tag" size=14
+                            Text t
+                    Col "" width="90px" sort=false align=right
+                        Button "Delete" size=sm tone=danger
+                            on click: set del_tag = t
+                    empty
+                        EmptyState "No tags" icon="tag" loading=tags.loading sub="A tag names one moment of a branch, such as a version you sent out."
+    if branches.?value.hasValue()
+        Card "Merge"
+            Note "Bring the changes of one branch into another. Preview shows what would happen to each file; nothing is written until you merge."
+            Row gap=3 align=end wrap=true
+                Field "From (source)"
+                    Select options=names value<=>m_from width="180px"
+                Field "Into (target)"
+                    Select options=names value<=>m_into width="180px"
+                Field "A file changed on both sides"
+                    Select options=["fail", "ours", "theirs", "markers"] labels=["Stop the merge", "Keep the target's", "Take the source's", "Keep both, marked"] value<=>m_policy width="200px"
+                Field "Message (optional)"
+                    TextInput value<=>m_message placeholder=("Merge " + (m_from != "" ? m_from : "…") + " into " + m_into)
+            Row gap=2 align=center wrap=true
+                Button "Preview" disabled=(m_from == "" || m_from == m_into || preview.running)
+                    on click: preview()
+                Button "Merge" tone=primary disabled=(!previewed || merge.running || (m_conflicts && m_policy == "fail"))
+                    on click: merge()
+                if m_from != "" && m_from == m_into
+                    Text "Pick two different branches." tone=warn size=12
+                elif m_from != "" && !previewed
+                    Text "Preview first, then merge." tone=mut size=12
+                elif previewed && m_conflicts && m_policy == "fail"
+                    Text "Some files changed on both sides: choose what to do with them, or merge by hand." tone=warn size=12
+            if m_done != ""
+                Alert ("Merged. The merge commit is " + m_done.substring(0, m_done.size() > 10 ? 10 : m_done.size()) + ".") tone=success
+            if previewed
+                Alert (m_conflicts ? "Some files changed on both sides." : size(m_files) == 0 ? "Nothing to merge: the target already has every change." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
+                if size(m_files) > 0
+                    Table m_files as f key=f.path search=false page_size=50
+                        Col "File" by=f.path
+                            Text f.path mono=true
+                        Col "What happens" width="260px" filter=true by=status_word(f.status)
+                            Text status_word(f.status) tone=(f.conflict ? "warn" : "mut")
+    Modal "New branch" open=b_open
+        on close: set b_open = false
+        Field "Branch name" error=(b_name.trim() != "" && !good(b_name) ? "Use letters, digits and . _ / - only." : "")
+            TextInput value<=>b_name placeholder="feature/my-change" focus=true
+        Field "Starts from"
+            Select options=names value<=>b_from
+        slot actions
+            Button "Cancel"
+                on click: set b_open = false
+            Button "Make the branch" tone=primary disabled=(!good(b_name) || b_name.trim() in names || make_branch.running)
+                on click: make_branch()
+    Modal "New tag" open=t_open
+        on close: set t_open = false
+        Field "Tag name" error=(t_name.trim() != "" && !good(t_name) ? "Use letters, digits and . _ / - only." : "")
+            TextInput value<=>t_name placeholder="v1.0" focus=true
+        Field "At the last commit of"
+            Select options=names value<=>t_at
+        slot actions
+            Button "Cancel"
+                on click: set t_open = false
+            Button "Make the tag" tone=primary disabled=(!good(t_name) || t_name.trim() in tags.?value.orValue([]) || make_tag.running)
+                on click: make_tag()
+    Confirm open=(del_branch != "") title=("Delete the branch " + del_branch + "?") effect="The branch's name is removed. Commits that no other branch holds can then no longer be reached from here." object=[["Repository", repo], ["Branch", del_branch]] verb="Delete branch"
+        on confirm: drop_branch(n=del_branch)
+        on cancel: set del_branch = ""
+    Confirm open=(del_tag != "") title=("Delete the tag " + del_tag + "?") effect="The tag is removed; the commit it marked stays." object=[["Repository", repo], ["Tag", del_tag]] verb="Delete tag"
+        on confirm: drop_tag(n=del_tag)
+        on cancel: set del_tag = ""

@@ -1,0 +1,15 @@
+O:
+format = "hero.happ/1"
+name   = "files"
+id     = "hero.files"
+title  = "Files"
+line   = "Your folders and files: open, upload, share and sync them."
+stage  = "production"
+entry  = "views/main.hview"
+icon   = "files"
+group  = "Everyday"
+
+[needs]
+services = ["blood_foundry", "hero_communicator", "hero_navigator", "blood_code"]
+rpc      = ["blood_foundry.repo.repo_copy_file", "blood_foundry.repo.repo_create_directory", "blood_foundry.repo.repo_delete_directory", "blood_foundry.repo.repo_delete_file", "blood_foundry.repo.repo_get_branch", "blood_foundry.repo.repo_get_replication_targets", "blood_foundry.repo.repo_get_sync_health", "blood_foundry.repo.repo_get_sync_peers", "blood_foundry.repo.repo_get_users", "blood_foundry.repo.repo_list_commits", "blood_foundry.repo.repo_list_files", "blood_foundry.repo.repo_move_file", "blood_foundry.repo.repo_read_file", "blood_foundry.repo.repo_read_file_b64", "blood_foundry.repo.repo_recent_files", "blood_foundry.repo.repo_share_grant", "blood_foundry.repo.repo_share_list", "blood_foundry.repo.repo_share_revoke", "blood_foundry.repo.repo_share_set_edit", "blood_foundry.repo.repo_stop_sync_with_hero", "blood_foundry.repo.repo_sync_pull", "blood_foundry.repo.repo_sync_push", "blood_foundry.repo.repo_sync_with_hero", "blood_foundry.repo.repo_trash_empty", "blood_foundry.repo.repo_trash_file", "blood_foundry.repo.repo_trash_list", "blood_foundry.repo.repo_trash_restore", "blood_foundry.repo.repo_write_file", "blood_foundry.server.server_create_repository", "blood_foundry.server.server_delete_repository", "blood_foundry.server.server_get_storage_stats", "blood_foundry.server.server_list_repositories", "hero_communicator.contacts.contact_list_full", "hero_communicator.contacts.contact_save", "hero_communicator.groups.group_list_full", "hero_communicator.messages.conversation_direct", "hero_communicator.messages.mail_attachment_put", "hero_communicator.messages.message_send", "hero_communicator.messages.share_invite_box", "hero_communicator.messages.share_invite_send", "hero_navigator.apps.app_install", "hero_navigator.apps.app_list", "blood_code.publish.publish_inspect", "blood_code.publish.publish_expose_and_announce"]
+streams  = []

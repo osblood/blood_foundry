@@ -1,0 +1,155 @@
+# Fleet and storage: Foundry on this Hero as a whole, as the web Foundry's Admin pages show
+# it: how much it stores and on how big a disk, its version and sync identity, the other
+# Foundries it knows (Remotes; Check asks one whether it answers), and web sync activity.
+# Registering or removing a remote is left to the web Foundry: this page only shows.
+view fleet "Fleet and storage"
+
+import "widgets/frame"
+
+use blood_foundry.server
+use blood_foundry.websync
+
+# The remote last checked, and what it answered (its name, and the words).
+state probed: string = ""
+state probe_said: string = ""
+state probe_ok: bool = false
+# Add remote dialog.
+state r_open: bool = false
+state r_name: string = ""
+state r_pubkey: string = ""
+state r_fp: string = ""
+state r_desc: string = ""
+
+query stats = blood_foundry.server.server_get_storage_stats()
+    refresh every 60s
+query repos = blood_foundry.server.server_list_repositories()
+query ping = blood_foundry.server.server_ping()
+query ident = blood_foundry.server.server_get_sync_identity()
+query remotes = blood_foundry.server.server_list_remotes()
+query wstats = blood_foundry.websync.websync_stats()
+query sessions = blood_foundry.websync.websync_sessions_list()
+    refresh every 30s
+
+fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + " KB" : b < 1073741824 ? string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB" : string(b / 1073741824) + "." + string(b * 10 / 1073741824 % 10) + " GB"
+fn short(k: string) -> string = k.size() > 12 ? k.substring(0, 12) + "…" : k
+let used = stats.?value.?storage_bytes.orValue(0)
+let cap = stats.?value.?capacity_bytes.orValue(0)
+let rows = repos.?value.orValue([])
+
+action probe(n: string) = call blood_foundry.server.server_probe_remote(name=n)
+    on ok
+        set probed = n
+        set probe_ok = result.reachable
+        set probe_said = result.reachable ? "Answers: " + result.service + " " + result.version : "Does not answer" + (result.error != "" ? ": " + result.error : ".")
+    on err
+        set probed = n
+        set probe_ok = false
+        set probe_said = "Could not check it: " + err.message
+
+action save_remote = call blood_foundry.server.server_set_remote(req={name=r_name.trim(), mycelium_pubkey=r_pubkey.trim(), foundry_fingerprint=r_fp.trim(), description=r_desc.trim()})
+    on ok
+        set r_open = false
+        set r_name = ""
+        set r_pubkey = ""
+        set r_fp = ""
+        set r_desc = ""
+        toast success ("Saved remote " + result.name)
+        reload remotes
+    on err: toast danger ("Could not save remote: " + err.message)
+
+action remove_remote(n: string) = call blood_foundry.server.server_remove_remote(name=n)
+    confirm {title="Remove the remote “" + n + "”?", effect="Removes this remote from the list on this Hero; its repositories there stay. You can add it again.", verb="Remove"}
+    on ok
+        toast success ("Removed remote " + n)
+        reload remotes
+    on err: toast danger ("Could not remove remote: " + err.message)
+
+FoundryFrame "fleet" crumb="Fleet and storage"
+    PageHead "Fleet and storage" sub="Foundry on this Hero as a whole."
+        IconButton "refresh" label="Read it all again"
+            on click
+                reload stats
+                reload repos
+                reload ping
+                reload remotes
+                reload sessions
+    LoadError of=stats title="Could not read the storage" method="blood_foundry.server.server_get_storage_stats" retry=true
+        on retry: reload stats
+    Grid columns=4 gap=4 min=180
+        StatCard "Repositories" value=(repos.?value.hasValue() ? string(size(rows)) : "–")
+        StatCard "Yours" value=(repos.?value.hasValue() ? string(size(rows.filter(r, r.shared_from == "" && !r.?is_system.orValue(false) && !r.?is_default.orValue(false)))) : "–")
+        StatCard "Shared with you" value=(repos.?value.hasValue() ? string(size(rows.filter(r, r.shared_from != ""))) : "–")
+        StatCard "Stored" value=(stats.?value.hasValue() ? size_of(used) : "–")
+    if stats.?value.hasValue() || !has(stats.error)
+        Card "Storage"
+            KeyValue [["Used", size_of(used)], ["Disk", cap > 0 ? size_of(cap) : "Not known"], ["Repositories on disk", string(stats.?value.?fossils_on_disk.orValue(0))], ["Folder", stats.?value.?foundry_dir.orValue("") == "" ? "Not set up" : stats.?value.?foundry_dir.orValue("")]]
+            if cap > 0
+                StorageMeter percent=(used * 100 / cap) text=(size_of(used) + " of " + size_of(cap)) capacity=cap
+    Card "This Foundry"
+        KeyValue [["Service", ping.?value.?service.orValue("")], ["Version", ping.?value.?version.orValue("") + (ping.?value.?build_sha.orValue("") != "" ? " (" + ping.?value.?build_sha.orValue("").substring(0, 8) + ")" : "")], ["Sync identity", ident.?value.?fingerprint.orValue("") == "" ? "None set up" : short(ident.?value.?fingerprint.orValue(""))], ["Network key", ident.?value.?mycelium_pubkey.orValue("") == "" ? "Not reachable yet" : short(ident.?value.?mycelium_pubkey.orValue(""))]]
+        if ident.?value.?fingerprint.orValue("") != ""
+            CopyButton ident.?value.?fingerprint.orValue("") label="Copy sync identity" what="this Foundry's sync identity" size=sm
+    Card "Remotes"
+        slot actions
+            Button "Add remote" icon="plus" size=sm tone=primary
+                on click
+                    set r_name = ""
+                    set r_pubkey = ""
+                    set r_fp = ""
+                    set r_desc = ""
+                    set r_open = true
+        Note "Other Heroes' Foundries this one knows, by their network key. A remote can be picked when a repository is synced."
+        LoadError of=remotes title="Could not read the remotes" method="blood_foundry.server.server_list_remotes" retry=true
+            on retry: reload remotes
+        if probed != ""
+            Alert (probed + ": " + probe_said) tone=(probe_ok ? "success" : "warning")
+        if remotes.?value.hasValue() || !has(remotes.error)
+            Table remotes.?value.orValue([]) as r key=r.name search=false page_size=50
+                Col "Name" by=r.name
+                    Column gap=0
+                        Text r.name weight=medium
+                        if r.?description.orValue("") != ""
+                            Text r.?description.orValue("") tone=mut size=12
+                Col "Network key" width="170px" by=r.mycelium_pubkey
+                    Text short(r.mycelium_pubkey) mono=true size=12
+                Col "Sync identity" width="170px" by=r.?foundry_fingerprint.orValue("")
+                    Text (r.?foundry_fingerprint.orValue("") == "" ? "Found when it answers" : short(r.?foundry_fingerprint.orValue(""))) mono=true size=12 tone=mut
+                Col "" width="170px" sort=false align=right
+                    Row gap=2 justify=end
+                        Button "Check" size=sm disabled=probe.running
+                            on click: probe(n=r.name)
+                        Button "Remove" size=sm tone=danger disabled=remove_remote.running
+                            on click: remove_remote(n=r.name)
+                empty
+                    EmptyState "No remote Foundries yet" icon="globe" loading=remotes.loading sub="Add a remote Foundry by its network key to sync repositories with it."
+    Card "Web sync"
+        KeyValue [["Repositories offered", string(wstats.?value.?enabled_repos.orValue(0))], ["Running now", string(wstats.?value.?active_sessions.orValue(0))], ["Sessions so far", string(wstats.?value.?total_sessions.orValue(0))], ["Carried", size_of(wstats.?value.?total_raw_bytes.orValue(0)) + " (" + size_of(wstats.?value.?total_wire_bytes.orValue(0)) + " sent)"]]
+        if size(sessions.?value.orValue([])) > 0
+            Table sessions.?value.orValue([]) as s key=s.session_id search=false page_size=20
+                Col "Repository" by=s.repo_name
+                    Text (s.repo_name + (s.rel_path != "" ? "/" + s.rel_path : "")) mono=true size=12
+                Col "Branch" width="120px" by=s.branch
+                    Text s.branch
+                Col "Way" width="100px" filter=true by=s.direction
+                    Text (s.direction == "pull" ? "In" : s.direction == "push" ? "Out" : "Both ways")
+                Col "With" width="140px" by=s.peer_pubkey
+                    Text short(s.peer_pubkey) mono=true size=12
+                Col "Carried" width="100px" by=s.bytes_raw align=right
+                    Text size_of(s.bytes_raw) tone=mut
+                Col "Started" width="120px" by=s.started_at align=right
+                    Time at=s.started_at
+    Modal "Add remote Foundry" open=r_open width=520
+        on close: set r_open = false
+        Field "Name" hint="A short local name for this remote Foundry."
+            TextInput value<=>r_name placeholder="office-hero" focus=true
+        Field "Network key" hint="64-hex router/Mycelium public key of the remote Hero."
+            TextInput value<=>r_pubkey placeholder="64-hex pubkey" mono=true
+        Field "Sync identity (optional)" hint="64-hex Foundry fingerprint; leave blank to discover on first check."
+            TextInput value<=>r_fp placeholder="Optional 64-hex fingerprint" mono=true
+        Field "Description (optional)"
+            TextInput value<=>r_desc placeholder="What this Foundry hosts"
+        slot actions
+            Button "Cancel"
+                on click: set r_open = false
+            Button "Save remote" tone=primary disabled=(r_name.trim() == "" || r_pubkey.trim() == "" || save_remote.running)
+                on click: save_remote()

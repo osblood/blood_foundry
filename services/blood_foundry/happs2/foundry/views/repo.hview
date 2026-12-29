@@ -1,0 +1,253 @@
+# Code: one repository's files, as GitHub shows a repository's front page. The branch picker,
+# where you are (each earlier folder can be clicked), the last change on the branch, then the
+# folder: folders first, then files, each with its size and when it changed. The README of the
+# folder is shown laid out under the list. A file opens on its own page: Markdown laid out
+# (its source one click away), any other text as code with line numbers.
+# Find looks for files by name in the whole branch.
+view repo "Repository"
+
+import "widgets/frame"
+import "widgets/repo_head"
+import "widgets/publish"
+
+use blood_foundry.repo
+use blood_code.publish
+
+state repo: string = "" route
+state branch: string = "" route
+state dir: string = "" route
+state file: string = "" route
+# A Markdown file shows its source instead of the laid-out text.
+state md_source: bool = false
+# Find a file by name: the words typed.
+state q: string = ""
+# Upload dialog and drag-and-drop upload queue.
+state uploading: bool = false
+state pub_open: bool = false
+state held: [{name: string, mime: string, size: int, data: string}] = []
+
+query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
+    when repo != ""
+# The branch on the screen: the one asked for, else the one the repository opens with.
+let at = branch != "" ? branch : settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : settings.loading ? "" : "trunk"
+query branches = blood_foundry.repo.repo_list_branches(repo_name=repo)
+    when repo != ""
+query tip = blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=at, limit=1})
+    when repo != "" && at != ""
+query entries = blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=dir})
+    when repo != "" && file == "" && at != ""
+    refresh every 30s
+query content = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=file})
+    when repo != "" && file != "" && at != ""
+let found_q = q.trim()
+query found = blood_foundry.repo.repo_find_files(req={repo_name=repo, branch=at, pattern=("*" + found_q + "*"), max_depth=0, directory=""})
+    when repo != "" && size(found_q) >= 2 && at != ""
+    debounce 300ms
+
+let items = entries.?value.orValue([]).filter(e, e.name != ".gitkeep" && !e.name.startsWith(".foundry"))
+let rows = items.filter(e, e.is_dir) + items.filter(e, !e.is_dir)
+let readme_name = items.filter(e, !e.is_dir && e.name.lowerAscii().matches("^readme([.](md|markdown|txt))?$")).map(e, e.path).first().orValue("")
+query readme = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=readme_name})
+    when repo != "" && file == "" && readme_name != "" && at != ""
+let dir_parts = dir.split("/").filter(x, x != "")
+let file_parts = file.split("/").filter(x, x != "")
+let crumbs = [repo] + (file != "" ? file_parts : dir_parts)
+fn base(p: string) -> string = p.contains("/") ? p.substring(p.lastIndexOf("/") + 1) : p
+fn parent(p: string) -> string = p.contains("/") ? p.substring(0, p.lastIndexOf("/")) : ""
+fn ext_of(n: string) -> string = base(n).contains(".") ? base(n).substring(base(n).lastIndexOf(".") + 1).lowerAscii() : ""
+fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + "." + string(b * 10 / 1024 % 10) + " KB" : string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB"
+fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
+# Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
+fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
+# A commit the syncer brought from the Forge says so in its last lines: who made it there, when,
+# and its id there. Foundry did not check that name, so it is always shown as from the Forge.
+fn trailer(m: string, n: string) -> string = m.split("\n").filter(l, l.startsWith(n + ": ")).map(l, l.substring(size(n) + 2)).last().orValue("")
+fn forge_author(m: string) -> string = trailer(m, "Forge-Commit") == "" ? "" : trailer(m, "Forge-Author").split(" <").first().orValue("")
+fn made_by(m: string, a: string, me: string) -> string = forge_author(m) != "" ? forge_author(m) + ", from the Forge" : who(a, me)
+fn forge_time(m: string) -> int = trailer(m, "Forge-Commit") != "" && trailer(m, "Forge-Date").matches("^[0-9]{1,12} ") ? int(trailer(m, "Forge-Date").split(" ").first().orValue("0")) : 0
+fn plain(m: string) -> string = m.split("\n").filter(l, trailer(m, "Forge-Commit") == "" || !l.matches("^Forge-(Commit|Author|Date): ")).join("\n").trim()
+# The ISO-ish time Foundry gives ("2026-12-16T09:20:00.987") as a Time widget reads it.
+fn iso(t: string) -> string = t.size() >= 19 ? t.substring(0, 19) + "Z" : ""
+let is_md = ext_of(file) in ["md", "markdown"]
+let lang = ext_of(file) == "rs" ? "rust" : ext_of(file) == "py" ? "python" : ext_of(file) in ["js", "mjs"] ? "javascript" : ext_of(file) == "ts" ? "typescript" : ext_of(file) in ["sh", "bash", "zsh"] ? "bash" : ext_of(file)
+let text = content.?value.?content.orValue("")
+let binary = content.?value.hasValue() && string(content.?value.?encoding.orValue("utf-8")) == "binary"
+
+action put_file(name: string, data: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=(dir == "" ? name : dir + "/" + name), content=data, encoding="base64"})
+    on ok
+        toast success ("Uploaded " + name)
+        reload entries
+        reload tip
+    on err: toast danger ("Could not upload " + name + ": " + err.message)
+
+action put_drop(name: string, data: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=(dir == "" ? name : dir + "/" + name), content=data, encoding="base64"})
+    on ok
+        if size(held) > 1
+            put_drop(name=held.slice(1, size(held)).map(f, f.name).first().orValue(""), data=held.slice(1, size(held)).map(f, f.data).first().orValue(""))
+            set held = held.slice(1, size(held))
+        else
+            set held = []
+            toast success ("Uploaded " + name)
+            reload entries
+            reload tip
+    on err
+        set held = []
+        toast danger ("Could not upload " + name + ": " + err.message)
+
+action trash_current = call blood_foundry.repo.repo_trash_file(req={repo_name=repo, branch="trunk", path=file})
+    confirm {title="Move “" + base(file) + "” to Trash?", effect="Moves the file to this repository's Trash, where it can be restored.", verb="Move to Trash"}
+    on ok
+        toast success ("Moved " + base(file) + " to Trash")
+        set dir = parent(file)
+        set file = ""
+        reload entries
+        reload tip
+    on err: toast danger ("Could not move to Trash: " + err.message)
+
+FoundryFrame "repo" repo=repo crumb=repo
+    RepoHead repo=repo tab="code" branch=at
+    Row gap=2 align=center wrap=true
+        Select options=branches.?value.orValue([at]) value=at width="180px"
+            on change
+                set branch = value
+                set dir = ""
+                set file = ""
+        Breadcrumbs crumbs
+            on navigate
+                if index == 0
+                    set dir = ""
+                    set file = ""
+                elif file != ""
+                    set dir = file_parts.slice(0, index).join("/")
+                    set file = ""
+                else
+                    set dir = dir_parts.slice(0, index).join("/")
+        El style="flex:1"
+        if file == ""
+            Button "Publish…" icon="compass" size=sm
+                on click: set pub_open = true
+            Button "Upload" icon="upload" size=sm
+                on click: set uploading = true
+        TextInput value<=>q placeholder="Find a file by name…" clear=true width="240px"
+    # The last change on this branch, as GitHub's bar above the files.
+    for c in tip.?value.orValue([]) key c.hash max 1
+        Box surface=sunken padding=3
+            Row gap=3 align=center wrap=true
+                Icon "history" size=15
+                Text made_by(c.message, c.author, ui.person.lowerAscii()) tone=mut size=12
+                Link c.message.split("\n").first().orValue("")
+                    on click: go commits(repo=repo, branch=at, commit=c.hash)
+                El style="flex:1"
+                Text short(c.hash) mono=true size=12 tone=mut
+                Time iso=iso(c.timestamp)
+    if size(found_q) >= 2
+        Card ("Files matching “" + found_q + "”")
+            slot actions
+                Button "Close" size=sm
+                    on click: set q = ""
+            match found
+                loading
+                    Skeleton rows=3
+                err e
+                    LoadError error=e method="blood_foundry.repo.repo_find_files" title="Could not search the files"
+                ok res
+                    Table res.files as f key=f.path search=false page_size=20
+                        Col "File"
+                            Link f.path
+                                on click
+                                    set file = f.path
+                                    set q = ""
+                        Col "Size" width="110px" by=f.size align=right
+                            Text size_of(f.size) tone=mut
+                        empty
+                            EmptyState ("No file name contains “" + found_q + "”") icon="search"
+    if file != ""
+        # One file, on its own page.
+        Card
+            Row gap=2 align=center wrap=true
+                IconButton "chevron-left" label="Back to the folder"
+                    on click
+                        set dir = parent(file)
+                        set file = ""
+                Icon (is_md ? "notes" : "doc") size=16
+                Text base(file) weight=bold
+                Text size_of(content.?value.?size.orValue(0)) tone=mut size=12
+                El style="flex:1"
+                if is_md && !binary
+                    Segmented options=["preview", "source"] labels=["Preview", "Source"] value=(md_source ? "source" : "preview")
+                        on change: set md_source = (value == "source")
+                CopyButton file label="Copy path" what="the file's path" size=sm
+                if at == "trunk"
+                    Button "Move to Trash" icon="trash" size=sm tone=danger disabled=trash_current.running
+                        on click: trash_current()
+            Divider
+            match content
+                loading
+                    Skeleton rows=8
+                err e
+                    LoadError error=e method="blood_foundry.repo.repo_read_file" title="Could not open this file" retry=true
+                        on retry: reload content
+                ok _
+                    if binary
+                        EmptyState "This file cannot be shown here" icon="doc" sub="It is not text: a picture, a document or another kind of file. Files opens it with the app made for it."
+                    elif text == ""
+                        Note "This file is empty."
+                    elif is_md && !md_source
+                        Markdown text
+                    else
+                        CodeEditor value=text readonly=true lang=lang height="70vh"
+    else
+        Card
+            LoadError of=entries title="Could not load this folder" method="blood_foundry.repo.repo_list_files" retry=true
+                on retry: reload entries
+            if repo != "" && (entries.?value.hasValue() || !has(entries.error))
+                Table rows as e key=e.path search=false page_size=200 placeholder="Find in this folder…"
+                    on select
+                        if rows.exists(x, x.path == key && x.is_dir)
+                            set dir = key
+                        else
+                            set file = key
+                            set md_source = false
+                    Col "Name" by=e.name
+                        Row gap=2 align=center
+                            Icon (e.is_dir ? "files" : ext_of(e.name) in ["md", "markdown", "txt"] ? "notes" : "doc") size=15
+                            Text e.name weight=(e.is_dir ? "medium" : "regular")
+                    Col "Size" width="110px" by=e.size align=right
+                        if !e.is_dir
+                            Text size_of(e.size) tone=mut
+                    Col "Last change" width="140px" by=e.?modified.orValue(0) align=right
+                        if !e.is_dir && e.?modified.orValue(0) > 0
+                            Time at=e.?modified.orValue(0)
+                    empty
+                        EmptyState (dir == "" ? "This repository is empty" : "This folder is empty") icon="files" loading=entries.loading sub=(dir == "" ? "Files written to it show up here, with their history under Commits." : "")
+        DropZone (dir == "" ? "Drop files here to upload to " + repo + " (" + at + ")" : "Drop files here to upload to " + dir)
+            on files
+                if size(files) > 0
+                    set held = files
+                    put_drop(name=files.map(f, f.name).first().orValue(""), data=files.map(f, f.data).first().orValue(""))
+        # The README of the folder, laid out under the list, as GitHub shows it.
+        if readme_name != ""
+            Card base(readme_name)
+                slot actions
+                    Button "Open" size=sm
+                        on click: set file = readme_name
+                match readme
+                    loading
+                        Skeleton rows=6
+                    err e
+                        LoadError error=e title="Could not load the README" method="blood_foundry.repo.repo_read_file" retry=true
+                            on retry: reload readme
+                    ok r
+                        if ext_of(readme_name) in ["md", "markdown"]
+                            Markdown r.?content.orValue("")
+                        else
+                            Code r.?content.orValue("") wrap=true
+    Modal ("Upload to " + (dir == "" ? repo : dir)) open=uploading width=520
+        on close: set uploading = false
+        Upload text="Choose files" hint=("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ".")
+            on file: put_file(name=file.name, data=file.data)
+        slot actions
+            Button "Done" tone=primary
+                on click: set uploading = false
+    PublishModal open=pub_open repo=repo rel_path=dir branch=at
+        on close: set pub_open = false

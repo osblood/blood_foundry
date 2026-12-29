@@ -39,6 +39,8 @@ gen: libs pack ## Write server/gen from services/: the code, and the files that 
 pack:
 	@mkdir -p $(PACKED)/services/$(NAME)/oschemas $(PACKED)/gen
 	@cp services/$(NAME)/service.otoml $(PACKED)/services/$(NAME)/
+	@# The screens for the Blood Navigator.
+	@rm -rf $(PACKED)/services/$(NAME)/happs2 && cp -R services/$(NAME)/happs2 $(PACKED)/services/$(NAME)/
 	@cp -RL services/$(NAME)/oschemas/. $(PACKED)/services/$(NAME)/oschemas/
 	@# The sentences for AI name the service they are of, and here that is this one.
 	@cd services/$(NAME)/oschemas/ && for f in $$(find . -name '*.otoml'); do sed 's/^\(module *= *\)"hero_foundry"/\1"$(NAME)"/' $$f > $(CURDIR)/$(PACKED)/services/$(NAME)/oschemas/$$f; done

@@ -1,0 +1,36 @@
+# The frame every Foundry screen sits in, as the web Foundry lays it out: a side bar with
+# New repository, Repositories, the list of your repositories and the Admin pages, the
+# storage used at its foot, and the screen on the right. `active` is the screen
+# ("repos", "repo", "fleet"); `repo` the repository open, if any.
+
+use blood_foundry.server
+
+component FoundryFrame(active: string, repo: string = "", crumb: string = "")
+    query frame_repos = blood_foundry.server.server_list_repositories()
+    query frame_stats = blood_foundry.server.server_get_storage_stats()
+    let names = frame_repos.?value.orValue([]).map(r, r.name).sort()
+    let used = frame_stats.?value.?storage_bytes.orValue(0)
+    let cap = frame_stats.?value.?capacity_bytes.orValue(0)
+    fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + " KB" : b < 1073741824 ? string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB" : string(b / 1073741824) + "." + string(b * 10 / 1073741824 % 10) + " GB"
+    AppShell clock=ui.clock app="foundry"
+        AppWindow "Foundry" crumb=crumb
+            Side "Foundry" icon="code" new="New repository" wide=true
+                on add: go main(creating=true)
+                NavItem "Repositories" icon="files" count=size(names) hide_zero=(!frame_repos.?value.hasValue()) on=(active == "repos")
+                    on click: go main
+                if size(names) > 0
+                    Section "Your repositories"
+                    for n in names key n max 500
+                        NavItem n icon="code" on=(active == "repo" && repo == n)
+                            on click: go repo(repo=n)
+                Section "Admin"
+                NavItem "Fleet and storage" icon="chart" on=(active == "fleet")
+                    on click: go fleet
+                NavItem "From another Foundry" icon="download" on=(active == "fetch")
+                    on click: go fetch
+                slot bottom
+                    if frame_stats.?value.hasValue()
+                        StorageMeter percent=(cap > 0 ? used * 100 / cap : 0) text=(size_of(used) + " used" + (frame_repos.?value.hasValue() ? ", " + string(size(names)) + (size(names) == 1 ? " repository" : " repositories") : "")) capacity=(cap > 0 ? cap : 1)
+            Pane
+                Column gap=4 padding=6
+                    slot

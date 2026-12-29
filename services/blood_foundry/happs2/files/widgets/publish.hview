@@ -1,0 +1,87 @@
+# PublishModal: inspect a directory, book or HTML folder with Hero AI, expose it read-only via
+# hero_foundry WebSync, and announce it on hero_aggregator through `blood_code.publish`.
+# Files, Foundry and Code each keep a copy in their own widgets/, so each app packs on its own.
+
+use blood_code.publish
+
+component PublishModal(open: bool = false, repo: string = "", rel_path: string = "", branch: string = "trunk")
+    event close()
+
+    state title: string = ""
+    state summary: string = ""
+    state kind: string = "foundry_dir"
+    state domains_csv: string = "knowledge"
+    state keywords_csv: string = ""
+    state aggregator_node: string = "local"
+    state ai_status: string = ""
+
+    action draft_with_ai() = call blood_code.publish.publish_inspect(req={
+        repo_name=repo,
+        rel_path=rel_path,
+        branch=branch,
+        use_ai=true
+    })
+        on ok
+            set title = result.title
+            set summary = result.summary
+            set kind = result.kind
+            set domains_csv = result.domains.join(", ")
+            set keywords_csv = result.keywords.join(", ")
+            set ai_status = result.ai_used ? "Drafted by Hero AI" : "Detected from folder metadata"
+            toast success ai_status
+        on err: toast danger ("Inspect failed: " + err.message)
+
+    action publish_now() = call blood_code.publish.publish_expose_and_announce(req={
+        repo_name=repo,
+        branch=branch,
+        rel_path=rel_path,
+        kind=kind,
+        visibility="public",
+        title=title,
+        summary=summary,
+        domains=domains_csv.split(",").map(s, s.trim()).filter(s, s != ""),
+        audiences=["general"],
+        intents=["learn"],
+        keywords=keywords_csv.split(",").map(s, s.trim()).filter(s, s != ""),
+        circle_sids=[],
+        allowed_user_keys=[],
+        aggregator_node=aggregator_node
+    })
+        # Publishing goes to everyone, at once: never on one press (ux_1222 W11).
+        confirm {title="Publish “" + title + "” to everyone?", effect="Everyone on the Hero network can find it and read " + (rel_path == "" ? "every file in " + repo : "every file in " + rel_path + " of " + repo) + ".", verb="Publish"}
+        on ok
+            toast success ("Published “" + title + "”: " + (result.matched_files == 1 ? "1 file" : string(result.matched_files) + " files") + " everyone can read")
+            emit close()
+        on err: toast danger ("Publish failed: " + err.message)
+
+    Modal title="Publish to Hero Aggregator" open=open width=560
+        on close: emit close()
+        Column gap=3
+            Row gap=2 align=center
+                Text ("Source: " + repo + (rel_path == "" ? "" : "/" + rel_path) + " (" + branch + ")") tone=mut mono=true size=12
+                Button (draft_with_ai.running ? "Inspecting…" : "Draft with Hero AI") size=sm disabled=(repo == "" or draft_with_ai.running)
+                    on click: draft_with_ai()
+            if ai_status != ""
+                Pill ai_status tone=info
+            TextInput value<=>title placeholder="Title (e.g. Hero Router Manual or My HTML Site)"
+            TextInput value<=>summary placeholder="Short description of what people will find"
+            Row gap=2 align=center
+                Text "Type:" tone=mut size=12
+                Button "E-Book" size=sm tone=(kind == "hero_ebook" ? "primary" : "neutral")
+                    on click: set kind = "hero_ebook"
+                Button "Docs" size=sm tone=(kind == "hero_docs" ? "primary" : "neutral")
+                    on click: set kind = "hero_docs"
+                Button "HTML Site" size=sm tone=(kind == "html_page" ? "primary" : "neutral")
+                    on click: set kind = "html_page"
+                Button "Folder" size=sm tone=(kind == "foundry_dir" ? "primary" : "neutral")
+                    on click: set kind = "foundry_dir"
+            # Only "everyone" is offered: a circle or some people sent an empty list, as nothing here picks them (ux_1222 W11).
+            Text "Everyone on the Hero network can read what you publish. To give it to some people only, share the folder with them in Files instead." tone=mut size=12
+            TextInput value<=>domains_csv placeholder="Domains (comma-separated, e.g. knowledge, infrastructure/networking)"
+            TextInput value<=>keywords_csv placeholder="Keywords (comma-separated, up to 8)"
+            TextInput value<=>aggregator_node placeholder="Aggregator node ('local' or 64-hex cooperative router_key)"
+        slot actions
+            Button "Cancel"
+                on click: emit close()
+            Button (publish_now.running ? "Publishing…" : "Expose & Publish") tone=primary disabled=(repo == "" or title == "" or summary == "" or publish_now.running)
+                on click: publish_now()
