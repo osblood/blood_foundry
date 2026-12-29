@@ -7,6 +7,11 @@ NAME    := blood_foundry
 PROGRAM := hfoundry
 BLOOD   ?= $(or $(shell command -v blood),$(HOME)/.local/blood/blood)
 export PATH := $(dir $(BLOOD)):$(PATH)
+ifeq ($(shell command -v clang >/dev/null 2>&1 || echo no),no)
+  ifneq ($(wildcard $(HOME)/.local/blood-ui/bin/ui-clang),)
+    export BLOOD_CC ?= $(HOME)/.local/blood-ui/bin/ui-clang
+  endif
+endif
 BIN     := $(or $(PATH_BIN),$(HOME)/hero/bin)
 OSCHEMA_REPO ?= ../blood_oschema
 OSCHEMA := $(OSCHEMA_REPO)/target/bin/oschema
@@ -54,7 +59,7 @@ install: build install-ui ## Build and put the two programs in ~/hero/bin
 
 ui: libs ## The window, in target/foundry_ui
 	@mkdir -p target
-	$(BLOOD) build foundry_ui.main -o target/foundry_ui
+	@$(BLOOD_LIB)/scripts/build_window.py foundry_ui.main target/foundry_ui.new && mv -f target/foundry_ui.new target/foundry_ui
 
 install-ui: ui ## Build the window and put it in ~/hero/bin, as hfoundry_ui
 	@mkdir -p $(BIN)

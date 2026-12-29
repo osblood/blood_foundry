@@ -25,6 +25,10 @@ dependencies = []
 # Its one socket, rpc_bin.sock, is not declared: hero_router would make another service of it.
 sockets = []
 
+[[services.binaries]]
+name        = "hfoundry"
+server_args = ["--server"]
+
 [[content]]
 name         = "blood_foundry_docs"
 path         = "docs"
