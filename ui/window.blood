@@ -85,7 +85,8 @@ priv fn offline(s: State, mut v: ui.View<Msg>) {
 
 priv fn top(s: State, w: f32, mut v: ui.View<Msg>) {
     let t = s.theme
-    v.row("top", ui.Box { h: .Fixed(58.0), gap: 8.0, align: .Center, pad: sides(16.0, 0.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)) }) }) { mut v =>
+    let left_pad: f32 = if std.os.target() is .MacOs { 80.0 } else { 16.0 }
+    v.row("top", ui.Box { h: .Fixed(58.0), gap: 8.0, align: .Center, pad: ui.Insets { left: left_pad, right: 16.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)) }) }) { mut v =>
         icon_button(mut v, "logo", "All repositories", .Package, t, .Go { place: Place {} })
         go(mut v, "home", "Foundry", 14.0, if s.place.repo == "" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, t.foreground, .Go { place: Place {} })
         if s.place.repo != "" {
