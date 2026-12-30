@@ -12,7 +12,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(ROOT), "blood_lib", "testing"
 import foundry as f
 from blood_ui import Ui, pixels
 
-PROGRAM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else f"{ROOT}/target/foundry_ui"
+PROGRAM = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else f"{ROOT}/target/hfoundry_ui"
 GROUP = sys.argv[2] if len(sys.argv) > 2 else ""
 R = f"test_ui_{GROUP}"
 COPY = f"{R}_copy"

@@ -8,7 +8,7 @@ name=test_blood_foundry
 dir=$HOME/hero/var/$name
 socket=${PATH_SOCKETS:-$HOME/hero/var/sockets}/local/$name/rpc_bin.sock
 cd "$root"
-blood build foundry_server.main -o target/foundry_server
+blood build foundry_server.main -o target/hfoundry
 blood build foundry_live_test.main -o target/foundry_live_test
 
 rm -rf "$dir"; mkdir -p "$dir/elsewhere"
@@ -17,9 +17,9 @@ server=
 stop() { [ -z "$server" ] || { kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; server=; }; }
 trap 'stop; rm -rf "$dir" "$(dirname "$socket")"' EXIT
 start() {
-    target/foundry_server --server "$name" "$dir/repositories" "$dir/dedupestor" & server=$!
+    target/hfoundry --server "$name" "$dir/repositories" "$dir/dedupestor" & server=$!
     # A server that was killed leaves its socket, so the file says nothing: ask.
-    for _ in $(seq 100); do target/foundry_server "$name" list > /dev/null 2>&1 && return; sleep 0.05; done
+    for _ in $(seq 100); do target/hfoundry "$name" list > /dev/null 2>&1 && return; sleep 0.05; done
     echo "the server did not start" >&2; exit 1
 }
 start
@@ -30,7 +30,7 @@ start
 target/foundry_live_test "$name" "$dir" remains
 
 # By hand, and through a server that was killed.
-c() { target/foundry_server "$name" "$@"; }
+c() { target/hfoundry "$name" "$@"; }
 c create notes > /dev/null
 c put notes a.md hello > /dev/null
 kill -9 "$server"; wait "$server" 2>/dev/null || true
