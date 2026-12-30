@@ -417,7 +417,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -642,7 +642,7 @@ dependencies = [
 [[package]]
 name = "hero_foundry_core"
 version = "0.2.2"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#62928a9a2dba0326dfca26529ed4e13dd35fcacd"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#24edde89a60eb1ae1a32d5a72bad3295481e5f04"
 dependencies = [
  "aes",
  "blake3",
@@ -678,7 +678,7 @@ dependencies = [
 [[package]]
 name = "hero_foundry_websync"
 version = "0.2.2"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#62928a9a2dba0326dfca26529ed4e13dd35fcacd"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#24edde89a60eb1ae1a32d5a72bad3295481e5f04"
 dependencies = [
  "blake3",
  "fancy-regex",
@@ -692,7 +692,7 @@ dependencies = [
 [[package]]
 name = "herolib_core"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 dependencies = [
  "anyhow",
  "blake2",
@@ -718,7 +718,7 @@ dependencies = [
 [[package]]
 name = "herolib_core_macros"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -728,7 +728,7 @@ dependencies = [
 [[package]]
 name = "herolib_openrpc"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 dependencies = [
  "futures-util",
  "gloo-net",
@@ -746,7 +746,7 @@ dependencies = [
 [[package]]
 name = "herolib_route"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 dependencies = [
  "web-sys",
 ]
@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "herolib_rpc"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 dependencies = [
  "blake3",
  "crc32c",
@@ -770,7 +770,7 @@ dependencies = [
 [[package]]
 name = "herolib_socketpath"
 version = "0.6.0"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#0af635c4205889e5e1aa96d9d55e2bef18c47744"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_lib.git?branch=development#72afef0adabc6e936c0295391b1d707dadfc049e"
 
 [[package]]
 name = "hex"
@@ -1863,7 +1863,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
