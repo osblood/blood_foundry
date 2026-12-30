@@ -10,10 +10,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             let w = v.width()
             v.col("layout", ui.Box { h: .Fill }) { mut v =>
                 top(s, w, mut v)
-                if s.repo is .Some(r) && s.place.repo != "" { repo_tabs(s, r, w, mut v) }
-                v.scroll(scroll_key(s.place), ui.Box { h: .Fill, pad: sides(if w < 900.0 { 14.0 } else { 24.0 }, 24.0) }) { mut v => v.row("middle", ui.Box { justify: .Center }) { mut v =>
-                    v.col("page", ui.Box { w: .Fixed(std.f32.min(WIDE, w - (if w < 900.0 { 44.0 } else { 64.0 }))), gap: 16.0 }) { mut v => page(s, mut v) }
-                } }
+                if s.loading {
+                    v.scroll("loading_scroll", ui.Box { h: .Fill, pad: sides(if w < 900.0 { 14.0 } else { 24.0 }, 24.0) }) { mut v =>
+                        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                            v.col("page", ui.Box { w: .Fixed(std.f32.min(WIDE, w - (if w < 900.0 { 44.0 } else { 64.0 }))), gap: 16.0 }) { mut v =>
+                                loading_view(s, mut v)
+                            }
+                        }
+                    }
+                } else {
+                    if s.repo is .Some(r) && s.place.repo != "" { repo_tabs(s, r, w, mut v) }
+                    v.scroll(scroll_key(s.place), ui.Box { h: .Fill, pad: sides(if w < 900.0 { 14.0 } else { 24.0 }, 24.0) }) { mut v => v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                        v.col("page", ui.Box { w: .Fixed(std.f32.min(WIDE, w - (if w < 900.0 { 44.0 } else { 64.0 }))), gap: 16.0 }) { mut v => page(s, mut v) }
+                    } }
+                }
             }
             if s.held is .Some(h) { carried(s, h, mut v) }
             if s.dialog is .Some(d) { dialog(s, d, mut v) }
@@ -80,6 +90,23 @@ priv fn offline(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     v.col("offline", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("in", ui.Box { w: .Fixed(480.0) }) { mut v => blank(mut v, "empty", .WifiOff, "The foundry does not answer", s.offline, t) { mut v => green(mut v, "again", "Try again", .Some(.RefreshCw), false, t, .Reload) } }
+    }
+}
+
+priv fn loading_view(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("loading", ui.Box { gap: 14.0, pad: all(24.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 6.0 }) }) { mut v =>
+        v.row("hdr", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            hero.spinner(mut v, "spin", "Loading foundry workspace", t, .Accent, 22.0)
+            v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+                strong(mut v, "title", "Loading repositories...", t)
+                quiet(mut v, "note", if s.loading_note != "" { s.loading_note.clone() } else { "Fetching repositories, branches, and issues from blood_foundry." }, t)
+            }
+        }
+        let wide = std.f32.max(180.0, hero.available_width(mut v) - 48.0)
+        hero.skeleton(mut v, "skel_0", t, wide, 18.0)
+        hero.skeleton(mut v, "skel_1", t, std.f32.max(120.0, wide * 0.72), 18.0)
+        hero.skeleton(mut v, "skel_2", t, std.f32.max(120.0, wide * 0.55), 18.0)
     }
 }
 

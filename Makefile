@@ -24,7 +24,7 @@ LINES   ?= 100
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help gen gen-check pack build install check lint test test-integration test-ui ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack build install check lint test test-integration test-ui test-ui-harness ui-qa ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
@@ -79,6 +79,26 @@ test: libs ## Unit tests: they need no running service
 
 test-integration: libs ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
+
+UI_HOME ?= $(HOME)/.local/blood-ui
+
+test-ui-harness: ui ## Run hostless UI harness & effect tests in staged window workspace
+	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard ui
+
+ui-qa: ui ## Capture light and dark Foundry QA PNGs and loading strip and validate each PNG
+	@mkdir -p target/snaps
+	@scenes="$$($(wildcard $(UI_HOME)/bin/ui-run) target/foundry_ui --list-scenes)"; \
+	for s in repos_empty repos_loading repos_populated repos_error repo_code repo_issues repo_board; do \
+	  echo "$$scenes" | grep -qx "$$s" || { echo "Missing scene: $$s" >&2; exit 1; }; \
+	done
+	@for s in repos_empty repos_loading repos_populated repos_error repo_code repo_issues repo_board; do \
+	  for th in light dark; do \
+	    $(wildcard $(UI_HOME)/bin/ui-run) target/foundry_ui --scene $$s --theme $$th --size 1280x860 --motion instant --snap target/snaps/$${s}_$${th}.png || exit 1; \
+	  done; \
+	done
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/foundry_ui --scene repos_loading --theme light --size 1280x820 --frames 24 --strip target/snaps/repos_loading_light_strip.png
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/foundry_ui --scene repos_loading --theme dark --size 1280x820 --frames 24 --strip target/snaps/repos_loading_dark_strip.png
+	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("repos_empty","repos_loading","repos_populated","repos_error","repo_code","repo_issues","repo_board") for t in ("light","dark")] + ["target/snaps/repos_loading_light_strip.png", "target/snaps/repos_loading_dark_strip.png"]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1280]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
 
 test-ui: ui ## The window, used as a person does, on the foundry that runs here (make run)
 	python3 integration_tests/ui/window.py target/foundry_ui

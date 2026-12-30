@@ -418,7 +418,7 @@ priv fn picked(mut s: State, slot: Slot, key: str, was: str, mut cmds: ui.Cmds<M
 
 // ---- search
 
-priv fn palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
+pub fn palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let items: Vec<hero.Item> = []
     if s.repo is .Some(r) {
         for (key, label, icon) in [("Code", "Go to code", hero.theme.IconName.Code), ("Issues", "Go to issues", .CircleDot), ("Commits", "Go to commits", .History), ("Branches", "Go to branches and tags", .GitBranch), ("Merge", "Compare and merge", .GitMerge), ("Board", "Go to the board", .Columns2), ("Settings", "Go to settings", .Settings)] {

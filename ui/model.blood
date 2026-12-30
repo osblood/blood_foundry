@@ -205,6 +205,8 @@ pub struct State {
     pub downloads: str = ""
     /// Why the service cannot be used. Empty: it can.
     pub offline: str = ""
+    pub loading: bool = false
+    pub loading_note: str = ""
     pub now: i64 = 0
     pub place: Place = Place {}
     pub back: Vec<Place> = []

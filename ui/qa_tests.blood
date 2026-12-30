@@ -1,0 +1,128 @@
+/// Stage 1 & Stage 2 effect-driven UI harness matrix for `foundry_ui`.
+namespace foundry_ui
+
+test "FoundryIo typed effect preview and fault layers run deterministically with zero network io" {
+    let s = State.new("blood_foundry", true)
+    s.now = 20815 * DAY + 43200
+
+    provide { FoundryIo.Preview(.Empty) } {
+        assert step_foundry_with_effect(mut s)
+        assert !s.loading
+        assert s.offline == ""
+        assert s.repos.len() == 0
+    }
+
+    provide { FoundryIo.Preview(.Loading) } {
+        assert step_foundry_with_effect(mut s)
+        assert s.loading
+        assert s.loading_note.contains("Fetching repositories")
+    }
+
+    provide { FoundryIo.Preview(.Populated) } {
+        assert step_foundry_with_effect(mut s)
+        assert !s.loading
+        assert s.repos.len() == 2
+        assert s.issues.len() == 3
+        assert s.boards.len() == 1
+        assert s.repo is .Some(_)
+    }
+
+    provide { FoundryIo.Fault(.Error401) } {
+        assert !step_foundry_with_effect(mut s)
+        assert !s.loading
+        assert s.offline.contains("401")
+    }
+
+    provide { FoundryIo.Fault(.ErrorOffline) } {
+        assert !step_foundry_with_effect(mut s)
+        assert !s.loading
+        assert s.offline.contains("does not answer")
+    }
+}
+
+test "foundry_ui 4-state x theme x size harness matrix with keyboard navigation and bounds checks" {
+    let themes = [false, true]
+    let sizes: Vec<(f32, f32)> = [(900.0, 700.0), (1280.0, 860.0)]
+
+    for dark in themes {
+        for (w, hh) in sizes {
+            // 1) Empty state
+            let m_empty = foundry_scene_for("repos_empty", dark)
+            let h = hero.scene.Harness.open<State, Msg>(move m_empty, w, hh, dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.theme.is_dark() == dark
+            let empty_box = h.find("root/layout/at-repos----/middle/page/none")
+            assert empty_box is .Some(eb) && eb.w > 0.0 && eb.x + eb.w <= w + 1.0
+            assert h.speak("root/layout/at-repos----/middle/page/none/in/empty/title").contains("Your repositories live here")
+            assert h.find("root/layout/at-repos----/middle/page/none/in/empty/actions/first").is_some()
+
+            // Keyboard navigation: Ctrl+K opens palette, Escape closes it, Tab moves focus
+            h.input(.Key { key: .Char(107), mods: ui.Mods { ctrl: true } })
+            assert h.settle(480)
+            assert h.model.palette.overlay.open
+            h.key(.Escape)
+            assert h.settle(480)
+            assert !h.model.palette.overlay.open
+            h.key(.Tab)
+            let _ = h.frame(16_666_667)
+
+            // 2) Loading state (spinner runs on frames)
+            provide { FoundryIo.Preview(.Loading) } {
+                assert step_foundry_with_effect(mut h.model)
+            }
+            h.redraw()
+            let _ = h.frame(16_666_667)
+            assert h.model.loading
+            let load_box = h.find("root/layout/loading_scroll/middle/page/loading")
+            assert load_box is .Some(lb) && lb.w > 0.0 && lb.x + lb.w <= w + 1.0
+            assert h.speak("root/layout/loading_scroll/middle/page/loading/hdr/spin").contains("Loading foundry workspace")
+            assert h.speak("root/layout/loading_scroll/middle/page/loading/hdr/words/title").contains("Loading repositories")
+
+            // 3) Populated state + navigation to Code, Issues, and Board
+            provide { FoundryIo.Preview(.Populated) } {
+                assert step_foundry_with_effect(mut h.model)
+            }
+            h.redraw()
+            assert h.settle(480)
+            assert !h.model.loading
+            let list_box = h.find("root/layout/at-repos----/middle/page/list")
+            assert list_box is .Some(rb) && rb.w > 0.0 && rb.x + rb.w <= w + 1.0
+            assert h.speak("root/layout/at-repos----/middle/page/list/repo-hero_core/what/name/open").contains("hero_core")
+
+            // Open repository -> Code view
+            assert h.click("root/layout/at-repos----/middle/page/list/repo-hero_core/what/name/open")
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.place.page == .Code
+            assert h.model.place.repo == "hero_core"
+            assert h.find("root/layout/at-code-hero_core---/middle/page/both/main/files").is_some()
+
+            // Switch to Issues tab
+            assert h.click("root/layout/tabs/tab-Issues/in")
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.place.page == .Issues
+            assert h.find("root/layout/at-issues-hero_core---/middle/page/issues").is_some()
+
+            // Switch to Board tab
+            assert h.click("root/layout/tabs/tab-Board/in")
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.place.page == .Board
+            assert h.find("root/layout/at-board-hero_core---/middle/page/lanes").is_some()
+
+            // 4) Error state via FoundryIo.Fault(.ErrorOffline)
+            provide { FoundryIo.Fault(.ErrorOffline) } {
+                assert !step_foundry_with_effect(mut h.model)
+            }
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.offline.contains("does not answer")
+            let err_box = h.find("root/offline/in")
+            assert err_box is .Some(erb) && erb.w > 0.0 && erb.x + erb.w <= w + 1.0
+            assert h.speak("root/offline/in/empty/in/empty/title").contains("The foundry does not answer")
+            assert h.find("root/offline/in/empty/in/empty/actions/again").is_some()
+        }
+    }
+}
