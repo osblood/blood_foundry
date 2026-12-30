@@ -2,7 +2,7 @@
 namespace foundry_interop
 
 pub fn main() -> u8 {
-    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+    provide { zstd.Zstd, foundry.Signer.Nobody, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let args = std.os.args()
         // What is not given is empty.
         let path = if args.len() > 1 { args[1].clone() } else { "" }

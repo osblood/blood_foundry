@@ -41,7 +41,7 @@ pub fn main() -> u8 {
                 { s => .Some(s.theme.is_dark()) },
             ) { o => foundry_scene(o) }
         }
-        if command_line.standard(command_line.About { name: "hfoundry_ui", version: "0.1.0", line: "The repositories of this Hero: code, history, branches, merges and issues", serves: false, window: true }, args) is .Some(code) { return code }
+        if command_line.standard(command_line.About { name: "hfoundry_ui", version: "0.1.0", line: "The repositories of this Hero: code, history, branches, merges and issues", commit: foundry_server.COMMIT, serves: false, window: true }, args) is .Some(code) { return code }
         let home = std.sys.Env.var("HOME") ?? ""
         let prefs = std.sys.Env.var("FOUNDRY_PREFS") ?? "$home/hero/var/foundry_app/theme"
         // Without a kept choice it is dark, as when it starts the first time.

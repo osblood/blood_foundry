@@ -176,7 +176,7 @@ priv fn at_once(peer: rpcbin.Peer) needs { foundry_server.repo.RepoApi, std.sys.
 }
 
 /// Repositories come and go while others ask for the list of all: no call waits or fails for it, and nothing stays.
-priv fn come_and_go(peer: rpcbin.Peer) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
+priv fn come_and_go(peer: rpcbin.Peer) needs { foundry_server.server.ServerApi, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault, Wrong } {
     let r#from = std.sys.Clock.now()
     let failed: str = scope {
         let all = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
@@ -187,8 +187,14 @@ priv fn come_and_go(peer: rpcbin.Peer) needs { std.sys.Net, std.sys.Clock, std.t
     }
     holds(failed.len() == 0, "repositories that come and go: $failed")?
     let ms = (std.sys.Clock.now() - r#from) / 1_000_000
-    holds(ms < 20_000, "repositories that come and go took $ms ms")?
+    say("  120 repositories made and deleted by 3, while 3 list them: $ms ms")
+    // How long it takes is up to the disk. This only finds a call that hangs.
+    holds(ms < COME_AND_GO_MS, "repositories that come and go took $ms ms")?
+    let left = foundry_server.server.ServerApi.server_list_repositories()?
+    holds(!left.any({ r => r.name.starts_with("test_come_") }), "a repository that was deleted is still there")?
 }
+
+priv const COME_AND_GO_MS: u64 = 180_000
 
 priv fn comer(peer: rpcbin.Peer, i: u64) -> str needs { std.sys.Net } {
     provide { foundry_server.server.ServerApi.Remote(peer) } {
@@ -222,7 +228,7 @@ priv fn racer(peer: rpcbin.Peer, hash: str, i: u64) -> u64 needs { std.sys.Net }
 }
 
 /// What is staged shows in the files at once, and in the history only once it is committed.
-priv fn staging() needs { foundry_server.repo.RepoApi, std.sys.Clock } fails { rpcbin.Fault, Wrong } {
+priv fn staging() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
     let info = foundry_server.repo.StagingInfoInput { repo_name: REPO }
     let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
     let writes: Map<str, str> = Map.new()
@@ -252,10 +258,6 @@ priv fn staging() needs { foundry_server.repo.RepoApi, std.sys.Clock } fails { r
     holds(f.files_changed == 4 && f.commit == foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip, "a flush")?
     holds(foundry_server.repo.RepoApi.repo_get_commit(foundry_server.repo.GetCommitInput { repo_name: REPO, hash: f.commit.clone() })?.message == "a burst", "its message")?
     holds(foundry_server.repo.RepoApi.repo_flush(foundry_server.repo.FlushInput { repo_name: REPO })?.commit == "", "a flush of nothing")?
-    // Left alone, it is committed when nothing more comes. Here after a second: see run.sh.
-    let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, deletes: ["s/raw"] })?
-    for _ in 0..40u64 { if foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files > 0 { std.sys.Clock.sleep(std.time.millis(100)) } }
-    holds(foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files == 0 && foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip != f.commit, "a commit by itself")?
     // A write waits for what was staged before it.
     let more: Map<str, str> = Map.new()
     let _ = more.insert("s/one", "staged first")
@@ -263,6 +265,17 @@ priv fn staging() needs { foundry_server.repo.RepoApi, std.sys.Clock } fails { r
     let _ = foundry_server.repo.RepoApi.repo_write_file(put("s/one", "written after"))?
     holds(read("", "s/one")? == "written after" && foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files == 0, "a write after a staged one")?
     let _ = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n"))?
+}
+
+/// Left alone, what is staged is committed when nothing more comes. After a second here (see run.sh), and after a
+/// minute in any case, so it must be there well before that minute.
+priv fn by_itself() needs { foundry_server.repo.RepoApi, std.sys.Clock } fails { rpcbin.Fault, Wrong } {
+    let info = foundry_server.repo.StagingInfoInput { repo_name: REPO }
+    let tip = foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip
+    let _ = foundry_server.repo.RepoApi.repo_stage(foundry_server.repo.StageInput { repo_name: REPO, deletes: ["s/one"] })?
+    let until = std.sys.Clock.now() + 40_000_000_000
+    while foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files > 0 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(100)) }
+    holds(foundry_server.repo.RepoApi.repo_staging_info(info)?.pending_files == 0 && foundry_server.repo.RepoApi.repo_get_info(REPO)?.trunk_tip != tip, "a commit by itself")?
 }
 
 priv fn trash() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wrong } {
@@ -717,10 +730,11 @@ priv fn syncs() needs { foundry_server.repo.RepoApi, foundry_server.server.Serve
     say("ok: sync, and what it refuses")
 }
 
-priv fn remains() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+priv fn remains() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
     holds(read("", "staged/last")? == "still here", "what was staged when the server stopped")?
     holds(read("", "h/y")? == "theirs" && read("", "docs/a.md")? == "one\n2\n", "the files after a restart")?
     holds(foundry_server.repo.RepoApi.repo_read_file_b64(foundry_server.repo.ReadFileB64Input { repo_name: REPO, path: "big.bin" })?.size == 300_000, "the large file after a restart")?
+    by_itself()?
     holds(foundry_server.server.ServerApi.server_delete_repository(REPO)? && foundry_server.server.ServerApi.server_list_repositories()?.len() == 0, "a repository that was deleted")?
     say("ok: after a restart")
 }

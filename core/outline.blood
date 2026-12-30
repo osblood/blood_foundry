@@ -136,7 +136,7 @@ priv fn add_history(mut r: Repo, mut p: Planner, end: str) needs { std.sys.Fs } 
             if started(mut r, mut p, before)? is .Some(v) { stack.push(v.clone()) }
             continue
         }
-        let v = stack.pop() catch { _ => break }
+        let v = stack.pop() catch { std.NotFound { .. } => break }
         let needs: Set<str> = Set.new()
         for h in v.first { let _ = needs.insert(h.clone()) }
         for f in v.m.files {

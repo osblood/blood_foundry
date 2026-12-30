@@ -6,7 +6,9 @@ priv layer foundry_server.sync.Line.Stdio: foundry_server.sync.Line needs { std.
         let out: Vec<u8> = []
         out.push_u32_be(m.data.len().to_u32())
         out.push(m.kind.number())
-        try { std.sys.Stdio.write_out(out)?; std.sys.Stdio.write_out(m.data)? } catch { e => fail .SyncSilent("$e") }
+        // The other side can have left while this one writes. Why it left is what it sent last, so that is read next:
+        // the round ends with the reason, or with "the other side is gone".
+        try { std.sys.Stdio.write_out(out)?; std.sys.Stdio.write_out(m.data)? } catch { e => if !(e.kind is .BrokenPipe) { fail .SyncSilent("$e") } }
     }
     fn receive() -> foundry.Message fails { foundry.Error } {
         let head = come(5)?
@@ -27,8 +29,10 @@ priv fn come(n: u64) -> Vec<u8> needs { std.sys.Stdio } fails { foundry.Error } 
 
 /// `how`: the role, whether the other may write, its keys, whether it is the owner.
 priv fn sync(path: str, store: str, how: Vec<str>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, foundry.Signer }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, foundry.Signer }
 {
+    // Else a write to a side that left ends this program before it says anything.
+    std.sys.Process.ignore_sigpipe()
     let shelf = std.sync.Mutex.new(foundry_server.Shelf.new())
     defer { foundry_server.Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
     let authors = how[2].clone()

@@ -36,13 +36,13 @@ fn crew(jobs: std.sync.Channel<Job>, n: u64)
 }
 
 /// Stays with rounds that are over until the other can miss nothing any more.
-fn stay(ends: std.sync.Channel<Wire>) needs { Bus, Hub, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+fn stay(ends: std.sync.Channel<Wire>) needs { Bus, Hub, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     let all: Vec<Wire> = []
     loop {
         if all.len() == 0 { match (try std.sync.Channel.recv(ends)) { .Ok(w) => all.push(w), .Err(_) => return } }
         while std.sync.Channel.try_recv(ends) is .Ok(w) { all.push(w) }
         let i: u64 = 0
-        while i < all.len() { if all[i].is_over() { finish(all[i]); let _ = all.swap_remove(i) catch { _ => break } } else { i += 1 } }
+        while i < all.len() { if all[i].is_over() { finish(all[i]); let _ = all.swap_remove(i) catch { std.NotFound { .. } => break } } else { i += 1 } }
         if (try std.tasks.sleep(std.time.millis(50))) is .Err(_) {
             while std.sync.Channel.try_recv(ends) is .Ok(w) { all.push(w) }
             for w in all { finish(w) }
@@ -52,11 +52,17 @@ fn stay(ends: std.sync.Channel<Wire>) needs { Bus, Hub, std.sys.Fs, std.sys.Cloc
 }
 
 /// Asks for the rounds that are due, until the task is ended.
-fn plan_rounds() needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+fn plan_rounds() needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Stdio } {
     sweep_files()
     let swept = clock_ms()
     while (try std.tasks.sleep(std.time.millis(250))) is .Ok(_) {
-        for file in foundry_server.House.written() { announce(file) catch { _ => () } }
+        for file in foundry_server.House.written() {
+            announce(file) catch {
+                // It was deleted since: there is nothing to tell.
+                foundry.Error.NotFound(_) => continue,
+                e => note("announce $file", "what was written in $file is not announced, the next sweep brings it: ${foundry_server.fault_of(e).text}"),
+            }
+        }
         if clock_ms() - swept < SWEEP_MS { continue }
         swept = clock_ms()
         for name in foundry_server.names() ?? [] {
@@ -116,7 +122,7 @@ priv fn other_with(name: str, hero: str, mark: str) -> Other needs { foundry_ser
 
 /// A round with one of the others, for a call or a join. Not two at the same time.
 fn with_peer(name: str, hero: str, mark: str) -> Outcome
-    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { rpcbin.Fault }
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio } fails { rpcbin.Fault }
 {
     let pair = pair_of(name, mark)
     while !Hub.begin(pair, false) { std.tasks.sleep(std.time.millis(50)) catch { _ => fail foundry_server.refused("this foundry stops") } }
@@ -130,8 +136,8 @@ fn with_peer(name: str, hero: str, mark: str) -> Outcome
 }
 
 /// The owner ended the share: this copy acts for nobody any more.
-priv fn after_no(name: str, mark: str, e: foundry.Error) needs { foundry_server.House, std.sys.Fs } {
-    if e is .SyncDenied(why) && why.contains(SHARE_REVOKED) { left(name, mark) catch { _ => () } }
+priv fn after_no(name: str, mark: str, e: foundry.Error) needs { foundry_server.House, std.sys.Fs, std.sys.Stdio, foundry_server.sync.Hub } {
+    if e is .SyncDenied(why) && why.contains(SHARE_REVOKED) { left(name, mark) catch { f => note("left $name", "the share of '$name' ended, and that could not be written down: ${foundry_server.fault_of(f).text}") } }
 }
 
 priv fn left(name: str, mark: str) needs { foundry_server.House, std.sys.Fs } fails { foundry.Error } {
@@ -173,7 +179,7 @@ priv fn by_itself(name: str, r: foundry_server.SyncRoute, event: bool)
 }
 
 priv fn tried_now(name: str, r: foundry_server.SyncRoute) -> (Attempt, Went)
-    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio }
 {
     let hero = r.mycelium_pubkey
     let a = Attempt { state: .Failed, address: "mycelium://$hero", at: foundry_server.now_ms() }
@@ -210,7 +216,7 @@ priv fn tried_now(name: str, r: foundry_server.SyncRoute) -> (Attempt, Went)
                     a.detail = why.clone()
                     how = .Refused
                     // The other does not know whose Hero this is. Next time it does.
-                    if why.contains(PERSON_UNBOUND) { foundry_server.repo.show_whose(hero) catch { _ => () } }
+                    if why.contains(PERSON_UNBOUND) { foundry_server.repo.show_whose(hero) catch { f => note("whose $hero", "$hero could not be told whose Hero this is: ${f.text}") } }
                 },
                 .SyncRefused(why) => { a.state = .Refused; a.detail = why.clone() },
                 .SyncOld(why) => { a.state = .Incompatible; a.detail = why.clone() },

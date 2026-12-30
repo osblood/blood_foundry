@@ -17,7 +17,7 @@ priv layer foundry_server.sync.Bus.Pipes(came: std.sync.Mutex<Vec<Vec<u8>>>, one
         for _ in 0..200 {
             let m: Option<Vec<u8>> = came.with({ mut c => c.try_remove(0) })
             if m is .Some(data) { return .Some(foundry_server.sync.Came { from: WEB_CLIENT, person: "", data }) }
-            std.tasks.sleep(std.time.millis(1)) catch { _ => return .None }
+            std.tasks.sleep(std.time.millis(1)) catch { std.tasks.Cancelled { .. } => return .None }
         }
         .None
     }

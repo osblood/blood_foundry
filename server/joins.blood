@@ -134,7 +134,7 @@ pub fn join_repository(invite: foundry_server.server.JoinInvite) -> foundry_serv
             if d is .Err(why) { fail failed("joined '${made.name}', but the first pull failed: $why. The sync sweep keeps trying; calling server_join_repository again retries now") }
             return made
         }
-        std.tasks.sleep(std.time.millis(50)) catch { _ => break }
+        std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => break }
     }
     foundry_server.server.RepoCreateResult { pulling: .Some(true), ..made }
 }
@@ -239,7 +239,7 @@ priv fn put_back(file: str, before: foundry_server.Policy) needs { std.sys.Fs } 
 
 /// `repo_sync_push` and `repo_sync_pull`: both bring each side what it misses.
 fn sync_now(req: RepoSyncInput, operation: SyncOperation) -> SyncResult
-    needs { foundry_server.sync.Bus, foundry_server.sync.Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error, rpcbin.Fault }
+    needs { foundry_server.sync.Bus, foundry_server.sync.Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio } fails { foundry.Error, rpcbin.Fault }
 {
     let name = req.repo_name
     let file = foundry_server.file_of(name)?

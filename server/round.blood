@@ -94,11 +94,14 @@ fn round(mut r: foundry.Repo, other: Other) -> Outcome
 {
     try { driven(mut r, other)? } catch {
         e => {
-            Line.send(foundry.Message { kind: .Abort, data: foundry.abort_bytes(told_as(e)) }) catch { _ => () }
+            tell_why(e)
             fail e
         }
     }
 }
+
+/// What went wrong is what the caller hears, also when the other can not be told: so there is nothing to add when it fails.
+priv fn tell_why(e: foundry.Error) needs { Line } { if (try Line.send(foundry.Message { kind: .Abort, data: foundry.abort_bytes(told_as(e)) })) is .Err(_) { return } }
 
 /// The error without what stands before it for a caller.
 priv fn told_as(e: foundry.Error) -> str {

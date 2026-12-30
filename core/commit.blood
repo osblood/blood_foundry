@@ -67,11 +67,13 @@ pub fn Repo.change(mut r: Repo, c: Change) -> str needs { std.sys.Fs, std.sys.Cl
     let branch = or_trunk(c.branch)
     let old: Vec<Entry> = if r.store is .Some(_) && tip_of(mut r, branch)? is .Some(t) { r.tree(t)? } else { [] }
     let ready = store_large(mut r, c.put, old)?
-    for f in c.lists {
-        let .Some(store) = r.store.clone() else { fail .NotFound("a store for ${f.path}") }
-        for b in store.blocks_of(LargeFile.parse(f.data)?)? { ready.blocks.push(std.enc.hex_str(b.address)) }
-        ready.files.push(f.clone())
-        let _ = ready.large.insert(f.path.clone())
+    if c.lists.len() > 0 {
+        let .Some(store) = r.store.clone() else { fail .NotFound("a store for ${c.lists[0].path}") }
+        for f in c.lists {
+            for b in store.blocks_of(LargeFile.parse(f.data)?)? { ready.blocks.push(std.enc.hex_str(b.address)) }
+            ready.files.push(f.clone())
+            let _ = ready.large.insert(f.path.clone())
+        }
     }
     let commit = atomic(mut r) { mut r =>
         // Inside the transaction no other writer can move the tip under us.

@@ -43,7 +43,7 @@ pub layer Bus.Router(router: rpcbin.Peer, open: std.sync.Mutex<Option<rpcbin.Pee
     fn leave(topic: str) {
         let .Ok(peer) = (try at_bus(router, open)) else { return }
         // When it does not go, the router forgets the topic after a while.
-        provide { foundry_server.others.MessagesApi.Remote(peer) } { let _ = foundry_server.others.MessagesApi.topic_unsubscribe(topic) catch { _ => return } }
+        provide { foundry_server.others.MessagesApi.Remote(peer) } { if (try foundry_server.others.MessagesApi.topic_unsubscribe(topic)) is .Err(_) { return } }
         foundry_server.others.leave(router, peer)
         open.with { mut o => o = .None }
     }

@@ -165,7 +165,7 @@ fn answer(c: Came, first: foundry.Envelope)
 }
 
 priv fn answered(id: str, c: Came, first: foundry.Envelope)
-    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio } fails { foundry.Error }
 {
     let o = foundry.Opening.parse(first.data)?
     let sender = std.enc.hex_str(first.sender)
@@ -219,7 +219,7 @@ priv fn round_of(name: str, other: Other) -> Outcome
 
 /// A round with another foundry, which this one begins.
 fn go(name: str, hero: str, mark: str, other: Other) -> Outcome
-    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+    needs { Bus, Hub, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio } fails { foundry.Error }
 {
     let code = foundry_server.repo.code_of(name)?
     if !Bus.lets_in(hero, foundry_server.repo.topic_of(Hub.own())) { fail .SyncRefused("this Hero does not let replies from that Hero in: add a grant for it on this Hero's router") }
@@ -231,7 +231,7 @@ fn go(name: str, hero: str, mark: str, other: Other) -> Outcome
     match move std.sync.Mutex.into_inner(move held) {
         .Some(w) => if told is .Ok(_) { Hub.after(w) } else {
             // It may have heard the question, and would wait long for the rest.
-            if told is .Err(.SyncSilent(why)) { send_aside(w, .Abort, foundry.abort_bytes(why)) catch { _ => () } }
+            if told is .Err(.SyncSilent(why)) { tell_end(w, why) }
             finish(w)
         },
         .None => Hub.close(id),

@@ -33,7 +33,7 @@ priv layer Bus.Fake(me: str, state: std.sync.Mutex<BusState>): Bus needs { std.t
         for _ in 0..50 {
             let found = state.with { mut s =>
                 let out: Option<Came> = .None
-                for i in 0..s.posts.len() { if s.posts[i].to == me && s.posts[i].topic == topic { let p = s.posts.remove(i) catch { _ => break }; out = .Some(Came { from: p.from.clone(), person: "", data: p.data.clone() }); break } }
+                for i in 0..s.posts.len() { if s.posts[i].to == me && s.posts[i].topic == topic { let p = s.posts.remove(i) catch { std.NotFound { .. } => break }; out = .Some(Came { from: p.from.clone(), person: "", data: p.data.clone() }); break } }
                 out
             }
             if found is .Some(_) { return found }

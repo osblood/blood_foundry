@@ -76,7 +76,18 @@ priv fn said(desk: std.sync.Mutex<DeskState>, to: To, word: Word, data: Vec<u8>,
     (data.len(), wire)
 }
 
-priv fn send_quiet(to: To, bytes: Vec<u8>) needs { foundry_server.sync.Bus } { let _ = foundry_server.sync.Bus.publish(to.hero, to.topic, bytes) catch { _ => return } }
+/// For what is sent again when it is missed, or what the other can do without.
+priv fn send_quiet(to: To, bytes: Vec<u8>) needs { foundry_server.sync.Bus } { if (try foundry_server.sync.Bus.publish(to.hero, to.topic, bytes)) is .Err(_) { return } }
+
+/// Says the answer that ends a request. Nobody waits for how that went, so when it does not go it is in the log.
+priv fn answer(desk: std.sync.Mutex<DeskState>, to: To, word: Word, data: Vec<u8>) -> (u64, u64)
+    needs { foundry_server.sync.Hub, foundry_server.sync.Bus, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, zstd.Zstd }
+{
+    say(desk, to, word, data) catch { e => {
+        if foundry_server.sync.Hub.is_news("web answer ${to.hero}") { std.sys.Stdio.eprintln("web sync: ${to.hero} did not get an answer: ${foundry_server.fault_of(e).text}") }
+        (0, 0)
+    } }
+}
 
 /// An answer that is no part of a session.
 priv fn answer_once(to: To, word: Word, data: Vec<u8>) needs { foundry_server.sync.Bus, zstd.Zstd } {
@@ -198,14 +209,14 @@ priv fn read_one(desk: std.sync.Mutex<DeskState>, c: foundry_server.sync.Came, f
 // The errands.
 
 priv fn errands(desk: std.sync.Mutex<DeskState>, jobs: std.sync.Channel<Errand>)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio, foundry_server.sync.Hub }
 {
     while (try std.sync.Channel.recv(jobs)) is .Ok(e) { do_errand(desk, e) }
 }
 
 /// So many tasks that do them, until the task is ended.
 pub fn labor(desk: std.sync.Mutex<DeskState>, jobs: std.sync.Channel<Errand>, n: u64)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio, foundry_server.sync.Hub }
 {
     if n <= 1 { errands(desk, jobs); return }
     scope {
@@ -216,7 +227,7 @@ pub fn labor(desk: std.sync.Mutex<DeskState>, jobs: std.sync.Channel<Errand>, n:
 }
 
 pub fn do_errand(desk: std.sync.Mutex<DeskState>, e: Errand)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio, foundry_server.sync.Hub }
 {
     match e {
         .Repos { to, person } => answer_once(to, .Repos, json_bytes(ReposTold { repos: repos_for(to.hero, person) })),
@@ -317,7 +328,7 @@ priv fn tip_and_time(name: str, branch: str) -> (str, Option<i64>) needs { found
 }
 
 priv fn open_for(desk: std.sync.Mutex<DeskState>, to: To, person: str, a: OpenAsk)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, std.sys.Stdio, foundry_server.sync.Hub }
 {
     match (try looked_at(to, person, a, desk.with({ mut d => d.timing.window }))) {
         .Err(n) => answer_once(to, .Refuse, json_bytes(Because { code: n.code.clone(), reason: n.why.clone() })),
@@ -325,7 +336,7 @@ priv fn open_for(desk: std.sync.Mutex<DeskState>, to: To, person: str, a: OpenAs
             let now = clock()
             let window: Option<u64> = match told.stream { .Some(o) => .Some(o.window), .None => .None }
             if !desk.with({ mut d => d.begin(Session.new(to, about, window, now), a.resume_session, now) }) { return }
-            let _ = say(desk, To { row: window is .Some(_), ..to.clone() }, .Accept, json_bytes(told)) catch { _ => return }
+            let _ = answer(desk, To { row: window is .Some(_), ..to.clone() }, .Accept, json_bytes(told))
         },
     }
 }
@@ -419,14 +430,14 @@ priv fn read_at(name: str, tip: str, path: str) -> Vec<u8> needs { foundry_serve
 /// Looks at what is going to be pushed, and says what need not be sent: files that a push of before
 /// brought already, and blocks of large files that are the same.
 priv fn take_plan(desk: std.sync.Mutex<DeskState>, to: To, about: About, p: PushPlan)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, std.sys.Stdio, foundry_server.sync.Hub }
 {
     let allowed = may_write(about.web, about.repo, to.hero, about.person)
     let faults: (Vec<str>, Vec<str>) = match (try filter_of(about.web.includes, about.web.excludes)) { .Ok(f) => plan_faults(p, about, f), .Err(f) => ([""], [f.text.clone()]) }
     let now = clock()
     let .Some(told) = desk.with({ mut d => d.plan(to, p, allowed, faults, now) }) else { rested(desk, to, 0, 0); return }
     if told.ok && to.row { offer(desk, to, about, p, mut told) }
-    let (raw, wire) = say(desk, to, .PushTold, json_bytes(told)) catch { _ => (0u64, 0u64) }
+    let (raw, wire) = answer(desk, to, .PushTold, json_bytes(told))
     rested(desk, to, raw, wire)
     if !told.ok { desk.with({ mut d => d.after_answer(to.id) }) }
 }
@@ -448,10 +459,10 @@ priv fn offer(desk: std.sync.Mutex<DeskState>, to: To, about: About, p: PushPlan
 }
 
 priv fn commit_push(desk: std.sync.Mutex<DeskState>, r: Ready)
-    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer }
+    needs { foundry_server.sync.Bus, foundry_server.House, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, zstd.Zstd, foundry.Signer, std.sys.Stdio, foundry_server.sync.Hub }
 {
     let told = if r.wrong is .Some(why) { CommitTold { ok: false, error: .Some("push refused, nothing written: $why") } } else { put_push(r) }
-    let (raw, wire) = say(desk, r.to, .Committed, json_bytes(told)) catch { _ => (0u64, 0u64) }
+    let (raw, wire) = answer(desk, r.to, .Committed, json_bytes(told))
     rested(desk, r.to, raw, wire)
     if !told.ok { desk.with({ mut d => d.after_answer(r.to.id) }) }
 }

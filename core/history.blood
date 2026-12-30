@@ -152,16 +152,14 @@ pub fn Repo.commits_outside(mut r: Repo, known: Vec<str>) -> u64 needs { std.sys
     for start in known {
         if number(mut r, "SELECT rid FROM blob WHERE uuid = ?1 AND size >= 0", [txt(start)])? is .None { continue }
         let next: Vec<str> = [start.clone()]
-        while next.len() > 0 {
-            let h = next.pop() catch { _ => break }
+        while (try next.pop()) is .Ok(h) {
             if !seen.insert(h.clone()) { continue }
             for p in r.commit(h)?.parents { if !seen.contains(p) { next.push(p.clone()) } }
         }
     }
     let n: u64 = 0
     let next = [b.tip.clone() for b in r.branches()?]
-    while next.len() > 0 {
-        let h = next.pop() catch { _ => break }
+    while (try next.pop()) is .Ok(h) {
         if !seen.insert(h.clone()) { continue }
         n += 1
         for p in r.commit(h)?.parents { if !seen.contains(p) { next.push(p.clone()) } }

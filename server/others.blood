@@ -111,10 +111,18 @@ pub struct UsageCounters {
     pub bytes_in: u64 = 0, pub bytes_out: u64 = 0, pub latency_avg_ms: u64 = 0, pub latency_max_ms: u64 = 0,
 }
 
+/// What a Hero says of itself.
+@derive(rpcbin.Wire)
+pub struct RemoteAbout {
+    pub pubkey: str = "", pub name: Option<str> = .None, pub description: Option<str> = .None, pub location: Option<str> = .None,
+    pub person: Option<str> = .None, pub contact: Option<str> = .None, pub heard_at: rpcbin.Time,
+}
+
 @derive(rpcbin.Wire)
 pub struct RemoteView {
     pub remote: RemoteRouter, pub grant: Option<AccessGrant> = .None, pub state: Option<RemoteState> = .None, pub admin: bool = false, pub from_env: bool = false,
     pub last_seen: Option<rpcbin.Time> = .None, pub usage_in: Option<UsageCounters> = .None, pub usage_out: Option<UsageCounters> = .None,
+    pub about: Option<RemoteAbout> = .None,
 }
 
 @derive(rpcbin.Wire)

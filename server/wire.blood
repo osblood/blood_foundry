@@ -68,16 +68,24 @@ fn Wire.new(id: str, sender: str, to: Ear) -> Wire needs { foundry_server.House,
 pub fn unhex(text: str) -> Vec<u8> fails { foundry.Error } { try { std.enc.hex_decode_vec(text)? } catch { _ => fail .Sync("not hexadecimal: $text") } }
 
 /// Files that a server left which did not end by itself.
-fn sweep_files() needs { foundry_server.House, std.sys.Fs } {
+fn sweep_files() needs { Hub, foundry_server.House, std.sys.Fs, std.sys.Stdio } {
     let root = foundry_server.House.root()
     let .Ok(all) = (try std.sys.Fs.list(root)) else { return }
-    for e in all { if e.name.starts_with(".sync-") { std.sys.Fs.remove("$root/${e.name}") catch { _ => () } } }
+    for e in all { if e.name.starts_with(".sync-") { drop_file("$root/${e.name}") } }
 }
 
-fn finish(w: Wire) needs { Hub, std.sys.Fs } {
+fn finish(w: Wire) needs { Hub, std.sys.Fs, std.sys.Stdio } {
     Hub.close(w.id)
-    std.sys.Fs.remove(w.file) catch { _ => () }
+    drop_file(w.file)
 }
+
+/// Removes the file of a round. Most rounds have none; one that stays takes room, so that is said.
+priv fn drop_file(path: str) needs { Hub, std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => if !(kind is .NotFound) { note("remove", "$path stays: $kind") } }
+}
+
+/// Says what went wrong where nobody waits for an answer: the same `what` once a minute.
+fn note(what: str, text: str) needs { Hub, std.sys.Stdio } { if Hub.is_news(what) { std.sys.Stdio.eprintln("sync: $text") } }
 
 priv fn rest(ms: i64) needs { std.tasks.Tasks } fails { foundry.Error } { std.tasks.sleep(std.time.millis(ms)) catch { _ => fail .Sync("this foundry stops") } }
 
@@ -168,6 +176,10 @@ priv fn send_aside(w: Wire, k: foundry.Kind, data: Vec<u8>) needs { Bus } fails 
     let _ = Bus.publish(w.hero, w.topic, foundry.aside(w.session, w.sender, foundry.Message { kind: k, data: data.clone() }).bytes())?
 }
 
+/// Tells the other that the round is over. The caller reports why, and when this does not come through the other
+/// ends by itself after a while: so there is nothing to add when it fails.
+fn tell_end(w: Wire, why: str) needs { Bus } { if (try send_aside(w, .Abort, foundry.abort_bytes(why))) is .Err(_) { return } }
+
 /// Sends again what the other says it misses, but not what is still on its way or just came there.
 priv fn answer_nack(mut w: Wire, data: Vec<u8>) needs { Bus, std.sys.Fs, std.sys.Clock } fails { foundry.Error } {
     let now = clock_ms()
@@ -209,7 +221,7 @@ priv fn on_stall(mut w: Wire, now: i64) needs { Bus } fails { foundry.Error } {
         if still >= GAP_MS * GAP_ROUNDS { "gap recovery exhausted its nack rounds" } else { "" }
     } else if still >= SILENCE_MS { "gap recovery exhausted its nack rounds (peer silent)" } else { "" }
     if why.len() > 0 {
-        send_aside(w, .Abort, foundry.abort_bytes(why)) catch { _ => () }
+        tell_end(w, why)
         fail .Sync("sync bus session: $why")
     }
     send_aside(w, .Nack, foundry.nack_bytes(missing(w)))?

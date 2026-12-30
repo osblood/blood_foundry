@@ -65,9 +65,9 @@ priv fn is_hidden(path: str) -> bool {
 /// `.foundry` says who may do what. It is only changed by the methods for it, never as a file.
 priv fn is_fixed(path: str) -> bool { is_in(path, ".foundry") }
 
-fn name_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { _ => return path.clone() }; path[at + 1..path.len()].clone() }
+fn name_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { std.NotFound { .. } => return path.clone() }; path[at + 1..path.len()].clone() }
 
-priv fn folder_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { _ => return "" }; path[0..at].clone() }
+priv fn folder_of(path: str) -> str { let at = std.text.rfind(path, "/") catch { std.NotFound { .. } => return "" }; path[0..at].clone() }
 
 priv fn below(folder: str, name: str) -> str { if folder == "" { name.clone() } else { "$folder/$name" } }
 

@@ -9,8 +9,18 @@ test "what is asked of other services is what their schemas say" {
     assert id_in(foundry_server.others.ContactsApi.Rpc.methods("hero_communicator"), "contact_list_full") == "994069d2e05d68d2"
     let circles = foundry_server.others.CirclesApi.Rpc.methods("hero_aggregator")
     assert id_in(circles, "circle_list_full") == "12cbdaaf89f48bf5" && id_in(circles, "circle_member_list_full") == "c038881016c5a6df"
-    let router = foundry_server.others.RemotingApi.Rpc.methods("hero_router")
-    assert id_in(router, "info_get") == "3aa70a2ecb9e82ae" && id_in(router, "remote_view_get") == "7ce258f5fdd6f1f9" && id_in(router, "remote_router_set") == "f34dd0a390222800"
+    let remoting = foundry_server.others.RemotingApi.Rpc.methods("hero_router")
+    for (name, id) in [
+        ("info_get", "878229a6a207e17b"), ("remote_view_get", "5b59452d13ebf00b"), ("remote_router_set", "f34dd0a390222800"),
+        ("access_grant_list_full", "5f7a18b7708f055a"), ("access_grant_set", "44f21041dd060564"), ("access_check", "aa19077a73d9a4b3"),
+    ] { assert id_in(remoting, name) == id }
+    let users = foundry_server.others.UsersApi.Rpc.methods("hero_router")
+    for (name, id) in [("user_of", "06ba8978d74b2602"), ("user_view_list", "91692fc3311d3638"), ("user_connect_to", "8ddfcede57e71478")] { assert id_in(users, name) == id }
+    let messages = foundry_server.others.MessagesApi.Rpc.methods("hero_router")
+    for (name, id) in [
+        ("message_publish", "a24e2d1e25c18c92"), ("message_receive", "12b47e1e393eb3f0"), ("message_status", "862a3aca420c9f88"),
+        ("topic_subscribe", "ec1a754387b9018e"), ("topic_unsubscribe", "3c86f58ff11bd9f7"),
+    ] { assert id_in(messages, name) == id }
 }
 
 test "who is in a group" {

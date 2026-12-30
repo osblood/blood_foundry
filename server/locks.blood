@@ -109,10 +109,10 @@ pub fn Upload.add(mut u: Upload, from_: u64, to: u64) {
     let one = Span { from_, to }
     let (before, after): (Vec<Span>, Vec<Span>) = ([], [])
     for p in u.parts {
-        if p.to < one.from_ { before.push(p.clone()) } else if p.from_ > one.to { after.push(p.clone()) } else { one = Span { from_: std.num.min(one.from_, p.from_), to: std.num.max(one.to, p.to) } }
+        if p.to < one.from_ { before.push(p) } else if p.from_ > one.to { after.push(p) } else { one = Span { from_: std.num.min(one.from_, p.from_), to: std.num.max(one.to, p.to) } }
     }
     before.push(one)
-    for p in after { before.push(p.clone()) }
+    for p in after { before.push(p) }
     u.parts = before
 }
 
@@ -157,7 +157,7 @@ pub fn Table.stored(mut d: Table, id: str, size: u64, blocks: Vec<foundry.Block>
     u.stored += size
     d.uploads.insert(id.clone(), u)
     let all = d.blocks.remove(id) ?? []
-    for b in blocks { all.push(b.clone()) }
+    for b in blocks { all.push(b) }
     d.blocks.insert(id.clone(), all)
 }
 
