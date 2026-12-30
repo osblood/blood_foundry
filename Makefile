@@ -79,7 +79,7 @@ install-ui: ui ## Build the window and put it in ~/hero/bin, as hfoundry_ui
 	cp target/hfoundry_ui $(BIN)/$(PROGRAM)_ui.new && mv -f $(BIN)/$(PROGRAM)_ui.new $(BIN)/$(PROGRAM)_ui
 
 ##@ Check and test
-check: libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
+check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
 	$(BLOOD) --all-errors check
 
 lint: carry ## What the linter says of our own code
