@@ -17,6 +17,7 @@ The program carries `services/blood_foundry/`: who it is, and the schemas of all
 - The schemas are those of `services/hero_foundry`, by a link. `make gen` packs a copy, under the name of this service.
 - The screens (happs) of `hero_foundry` are not in it: they call that service, not this one.
 - After a change in `services/`: `make gen`, and commit `server/gen` too. `make gen-check` says when it is old.
+- What is packed (`server/gen/carried*`) and the commit (`server/stamp.blood`) are made at each build, and are not in Git. So build with `make`: `blood` alone does not work in a new checkout. `hfoundry --version` shows the commit; it is empty when something was not committed.
 
 ## What works
 

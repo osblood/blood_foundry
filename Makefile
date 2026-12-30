@@ -21,23 +21,32 @@ GEN     := services/hero_foundry/oschemas hero_foundry server foundry_server
 # The folder is named after what is in it, so an old file never stays between new ones.
 PACKED   = target/pack/$(shell cd services && find -L $(NAME)/service.otoml $(NAME)/oschemas -type f | LC_ALL=C sort | xargs cksum | cat - ../Makefile | cksum | cut -d' ' -f1)
 LINES   ?= 100
+# The commit goes in only when all is committed: another name would be a lie.
+COMMIT  := $(shell [ -z "$$(git status --porcelain 2>/dev/null)" ] && git rev-parse HEAD 2>/dev/null)
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help gen gen-check pack build install check lint test test-integration test-ui test-ui-harness ui-qa ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack generator carry build install check lint test test-integration test-ui test-ui-harness ui-qa ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
 
 ##@ Build
-gen: libs pack ## Write server/gen from services/: the code, and the files that go in the program
+gen: carry ## Write server/gen from services/: the code. Commit it. What is packed in the program comes with each build
+	@$(OSCHEMA) gen $(GEN)
+
+generator: libs
 	@[ -e $(OSCHEMA_REPO)/lib.mk ] || lab repo pull blood_code/blood_oschema
 	@$(MAKE) --no-print-directory -C $(OSCHEMA_REPO) generator > /dev/null
-	@$(OSCHEMA) gen $(GEN)
-	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) server foundry_server ""
+
+# What names the commit is made at each build and is not in Git: a file in Git cannot hold its own commit.
+carry: generator pack
+	@printf '/// Written by make: empty when something was not committed.\nnamespace foundry_server\n\npub const COMMIT: str = "$(COMMIT)"\n' > target/stamp.new
+	@cmp -s target/stamp.new server/stamp.blood || cp target/stamp.new server/stamp.blood
+	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) server foundry_server "$(COMMIT)"
 
 pack:
-	@mkdir -p $(PACKED)/services/$(NAME)/oschemas $(PACKED)/gen
+	@mkdir -p $(PACKED)/services/$(NAME)/oschemas
 	@cp services/$(NAME)/service.otoml $(PACKED)/services/$(NAME)/
 	@# The screens for the Blood Navigator.
 	@rm -rf $(PACKED)/services/$(NAME)/happs2 && cp -R services/$(NAME)/happs2 $(PACKED)/services/$(NAME)/
@@ -45,12 +54,10 @@ pack:
 	@# The sentences for AI name the service they are of, and here that is this one.
 	@cd services/$(NAME)/oschemas/ && for f in $$(find . -name '*.otoml'); do sed 's/^\(module *= *\)"hero_foundry"/\1"$(NAME)"/' $$f > $(CURDIR)/$(PACKED)/services/$(NAME)/oschemas/$$f; done
 
-gen-check: pack ## Fail when server/gen is not what services/ says (after `make gen`)
+gen-check: carry ## Fail when server/gen is not what services/ says (after `make gen`)
 	@$(OSCHEMA) check $(GEN)
-	@$(OSCHEMA) meta $(PACKED)/services/$(NAME) $(NAME) $(PACKED) foundry_server "" > /dev/null
-	@for f in $(PACKED)/gen/carried*; do cmp -s $$f server/gen/$${f##*/} || { echo "server/gen/$${f##*/} is old: make gen"; exit 1; }; done
 
-build: libs ## The server and the command line, in target/
+build: carry ## The server and the command line, in target/
 	@mkdir -p target
 	$(BLOOD) build foundry_server.main -o target/foundry_server
 
@@ -59,7 +66,7 @@ install: build install-ui ## Build and put the two programs in ~/hero/bin
 	@mkdir -p $(BIN)
 	cp target/foundry_server $(BIN)/$(PROGRAM).new && mv -f $(BIN)/$(PROGRAM).new $(BIN)/$(PROGRAM)
 
-ui: libs ## The window, in target/foundry_ui
+ui: carry ## The window, in target/foundry_ui
 	@mkdir -p target
 	@$(BLOOD_LIB)/scripts/build_window.py foundry_ui.main target/foundry_ui.new && mv -f target/foundry_ui.new target/foundry_ui
 
@@ -68,16 +75,16 @@ install-ui: ui ## Build the window and put it in ~/hero/bin, as hfoundry_ui
 	cp target/foundry_ui $(BIN)/$(PROGRAM)_ui.new && mv -f $(BIN)/$(PROGRAM)_ui.new $(BIN)/$(PROGRAM)_ui
 
 ##@ Check and test
-check: libs libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
+check: libs-check gen-check ## Types, and whether lib/ is what blood_lib has committed
 	$(BLOOD) --all-errors check
 
-lint: libs ## What the linter says of our own code
+lint: carry ## What the linter says of our own code
 	@out=$$(blood lint 2>&1 | grep -E "lint\[" | grep -vE "^(lib/|.*/gen/)" || true); [ -z "$$out" ] || { echo "$$out"; exit 1; }
 
-test: libs ## Unit tests: they need no running service
+test: carry ## Unit tests: they need no running service
 	$(BLOOD) test
 
-test-integration: libs ## Server and client, both Blood, with the real hero_router
+test-integration: carry ## Server and client, both Blood, with the real hero_router
 	integration_tests/server/run.sh
 
 UI_HOME ?= $(HOME)/.local/blood-ui
@@ -103,10 +110,10 @@ ui-qa: ui ## Capture light and dark Foundry QA PNGs and loading strip and valida
 test-ui: ui ## The window, used as a person does, on the foundry that runs here (make run)
 	python3 integration_tests/ui/window.py target/foundry_ui
 
-test-compat: libs ## Blood and Rust on the same files (builds Rust the first time)
+test-compat: carry ## Blood and Rust on the same files (builds Rust the first time)
 	integration_tests/compatibility/run.sh
 
-test-compat-big: libs ## The same with very large files (slow)
+test-compat-big: carry ## The same with very large files (slow)
 	integration_tests/compatibility/run.sh big
 
 test-all: check lint test test-integration test-compat ## All but the slow one
@@ -134,6 +141,6 @@ logs: ## The last LINES lines
 clean: ## Remove what was built in target/. Repositories and the running server stay
 	rm -rf target
 
-push: libs-pin ## Commit all and push this branch: make push M='why'
+push: libs-pushed ## Commit all and push this branch: make push M='why'
 	@[ -n "$(M)" ] || { echo "say why: make push M='...'"; exit 1; }
 	lab repo push -m "$(M)"

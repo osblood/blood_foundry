@@ -19,7 +19,7 @@ make                                    # everything else
 | `ui/` | `hfoundry_ui`: the window only, with BloodHeroUI. It never starts the server |
 | `services/` | the contracts, copied from `hero_foundry` |
 | `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `ui`: the window, on the service that runs |
-| `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, and `lib.rev` says with which commit it was pushed |
+| `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, always the newest of the branch |
 
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its
 repositories in `~/hero/var/blood_foundry`. It speaks binary RPC, and hero_router turns

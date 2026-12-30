@@ -1,6 +1,6 @@
 # What Blood builds, and its store when it is kept in the checkout
 target/
-# The shared libraries, filled by `make libs` from blood_lib; lib.rev says which commit
+# The shared libraries, filled by `make libs` from blood_lib;
 /lib/
 .blood/
 .blood-db/
@@ -10,8 +10,11 @@ target/
 *.dylib
 *.dSYM/
 
-# The generated `gen/` folders are NOT here: they are committed, so a service builds without the
-# generator, and a change of a schema shows in the diff. `oschema check` says when they are old.
+# The generated code in `gen/` is NOT here: it is committed, so a change of a schema shows in the
+# diff. `oschema check` says when it is old.
+# But what names the commit is made at each build: a file in Git cannot hold its own commit.
+/server/gen/carried*
+/server/stamp.blood
 
 # Rust, only used as an outside judge
 *.rs.bk
