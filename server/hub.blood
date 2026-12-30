@@ -88,6 +88,31 @@ pub shareable service Hub {
     fn after(w: Wire)
 }
 
+/// The time in which nothing can be received. A router that is started again is gone for some seconds, and
+/// that is no news.
+pub struct Gap { priv since: Option<i64> = .None, priv told: bool = false }
+
+priv const QUIET_MS: i64 = 15_000
+
+pub fn Gap.new() -> Gap { Gap {} }
+
+/// It failed again: whether that lasts so long that it has to be said.
+pub fn Gap.lasts(mut g: Gap, now: i64) -> bool {
+    let since = g.since ?? now
+    g.since = .Some(since)
+    if now - since < QUIET_MS { return false }
+    g.told = true
+    true
+}
+
+/// It went well: whether it was said that it did not.
+pub fn Gap.ends(mut g: Gap) -> bool {
+    let told = g.told
+    g.since = .None
+    g.told = false
+    told
+}
+
 @derive(Copy, Eq, Show)
 pub enum Went { Well, Badly, Refused }
 

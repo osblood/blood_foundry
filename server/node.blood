@@ -137,16 +137,19 @@ fn received(c: Came) needs { Hub, std.sys.Stdio } {
 }
 
 /// Hears what comes for this foundry until the task is ended.
-fn hear_all() needs { Bus, Hub, std.sys.Stdio, std.tasks.Tasks } {
+fn hear_all() needs { Bus, Hub, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let topic = foundry_server.repo.topic_of(Hub.own())
+    let gap = Gap {}
     // That nothing came says not that the task goes on.
     while !std.tasks.scope_cancelled() {
-        match (try Bus.next(topic)) {
+        let got = try Bus.next(topic)
+        if got is .Ok(_) && gap.ends() { std.sys.Stdio.eprintln("sync: messages are received again") }
+        match got {
             .Ok(.Some(c)) => received(c),
             .Ok(.None) => {},
             .Err(e) => {
                 if std.tasks.scope_cancelled() { return }
-                if Hub.is_news("receive") { std.sys.Stdio.eprintln("sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
+                if gap.lasts(clock_ms()) && Hub.is_news("receive") { std.sys.Stdio.eprintln("sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
                 if (try std.tasks.sleep(std.time.millis(500))) is .Err(_) { return }
             },
         }

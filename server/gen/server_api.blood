@@ -12,6 +12,7 @@
 // 016488be40717137 server_discover_repositories
 // bd2dca9934386aaf server_get_storage_stats
 // 5fd77e562d3893e4 server_ping
+// 37325b928b9237cc server_get_upload_limit
 // 75ddbe51097a4fae server_get_sync_identity
 // 790f50d579f9c7ae server_get_signing_identity
 // 8a792891f67ed859 server_list_remotes
@@ -296,6 +297,12 @@ pub service ServerApi {
     /// `rpcbin.declared(2, ..)`: NotFound.
     @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
     fn server_ping() -> PingResult fails { rpcbin.Fault }
+    /// bytes of the largest file one may upload; 0=no limit
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn server_get_upload_limit() -> u64 fails { rpcbin.Fault }
     /// ── identity ──
     /// `rpcbin.declared(0, ..)`: Refused.
     /// `rpcbin.declared(1, ..)`: Forbidden.

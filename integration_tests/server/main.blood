@@ -30,6 +30,7 @@ priv fn refused<T>(r: Result<T, rpcbin.Fault>, code: i64, start: str) fails { Wr
 
 priv fn repositories() needs { foundry_server.repo.RepoApi, foundry_server.server.ServerApi } fails { rpcbin.Fault, Wrong } {
     holds(foundry_server.server.ServerApi.server_ping()?.ok, "ping")?
+    holds(foundry_server.server.ServerApi.server_get_upload_limit()? > 1_000_000, "the upload limit")?
     let made = foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: "Test-Live", description: "a \"test\"\nof two lines" })?
     holds(made.name == REPO, "the name is made plain")?
     refused(try foundry_server.server.ServerApi.server_create_repository(foundry_server.server.CreateRepositoryInput { name: REPO }), -32000, "already there")?

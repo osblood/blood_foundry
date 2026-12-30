@@ -44,7 +44,7 @@ All methods of hero_foundry answer. One of them has nothing to tell here: `repo_
 
 | Missing | What it means |
 |---|---|
-| `/api/files`, `/api/repos`, `/api/commit` | programs that use these HTTP addresses of hero_foundry do not work. In place of `/api/commit` there is `repo_commit_upload`: files of any size, uploaded in pieces over `vfs`, in one commit. WebDAV is not on this list: hero_router makes it out of `vfs` |
+| `/api/files`, `/api/repos` | programs that use these HTTP addresses of hero_foundry do not work. Files go over `vfs`; `repo_commit_upload` makes one commit of files of any size that were uploaded in pieces. WebDAV is not on this list: hero_router makes it out of `vfs` |
 | Calls over 2 MB from another Hero | a file of up to about 1.5 MB can be written with `repo_write_file`. Larger ones come in over `vfs`, with `repo_commit_upload`, web sync, sync or `repo_import` |
 | `.hfignore` | a staged file that it names is committed all the same |
 | Blocks of large files in HeroDB | they are always in files |

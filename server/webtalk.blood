@@ -135,13 +135,16 @@ pub fn tend_all(desk: std.sync.Mutex<DeskState>) needs { foundry_server.sync.Bus
 pub fn hear_web(desk: std.sync.Mutex<DeskState>) needs { Desk, foundry_server.sync.Bus, foundry_server.sync.Hub, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, zstd.Zstd } {
     let topic = topic_of(foundry_server.sync.Hub.own())
     let tidied = clock()
+    let gap = foundry_server.sync.Gap.new()
     while !std.tasks.scope_cancelled() {
-        match (try foundry_server.sync.Bus.next(topic)) {
+        let got = try foundry_server.sync.Bus.next(topic)
+        if got is .Ok(_) && gap.ends() { std.sys.Stdio.eprintln("web sync: messages are received again") }
+        match got {
             .Ok(.Some(c)) => heard(desk, c),
             .Ok(.None) => {},
             .Err(e) => {
                 if std.tasks.scope_cancelled() { return }
-                if foundry_server.sync.Hub.is_news("web receive") { std.sys.Stdio.eprintln("web sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
+                if gap.lasts(clock()) && foundry_server.sync.Hub.is_news("web receive") { std.sys.Stdio.eprintln("web sync: nothing can be received: ${foundry_server.fault_of(e).text}") }
                 if (try std.tasks.sleep(std.time.millis(500))) is .Err(_) { return }
             },
         }

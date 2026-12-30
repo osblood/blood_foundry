@@ -285,3 +285,16 @@ test "the router is asked for messages as its schema says" {
     assert id_of(m, "message_publish") == "a24e2d1e25c18c92" && id_of(m, "message_receive") == "12b47e1e393eb3f0" && id_of(m, "message_status") == "862a3aca420c9f88"
     assert id_of(m, "topic_subscribe") == "ec1a754387b9018e" && id_of(m, "topic_unsubscribe") == "3c86f58ff11bd9f7"
 }
+
+test "a router that is started again is no news, and one that stays away is" {
+    let g = Gap {}
+    assert !g.lasts(1_000)
+    assert !g.lasts(9_000)
+    assert !g.ends()
+    // The time counts from the first failure after it went well.
+    assert !g.lasts(20_000)
+    assert !g.lasts(34_999)
+    assert g.lasts(35_000)
+    assert g.ends()
+    assert !g.ends()
+}

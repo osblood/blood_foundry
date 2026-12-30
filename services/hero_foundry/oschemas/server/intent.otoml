@@ -162,6 +162,15 @@ purposes = [
 ]
 
 [[method]]
+name    = "server_get_upload_limit"
+summary = "The size of the largest file one may upload"
+purposes = [
+  "How large may a file be that I upload to the foundry",
+  "What is the upload limit of this foundry",
+  "Is this file too large to upload",
+]
+
+[[method]]
 name    = "server_get_sync_identity"
 summary = "── identity ──"
 purposes = [

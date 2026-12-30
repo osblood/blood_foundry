@@ -17,6 +17,7 @@ pub layer ServerApi.Live: ServerApi needs { foundry_server.sync.Hub, foundry_ser
     fn server_discover_repositories() -> DiscoverResult fails { rpcbin.Fault } { foundry_server.admin_only("server_discover_repositories")?; try { discover()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_get_storage_stats() -> StorageStats fails { rpcbin.Fault } { try { stats()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_ping() -> PingResult fails { rpcbin.Fault } { PingResult { ok: true, r#service: "blood_foundry", version: foundry_server.VERSION } }
+    fn server_get_upload_limit() -> u64 fails { rpcbin.Fault } { foundry_server.vfs.MOST_FILE }
     fn server_get_sync_identity() -> SyncIdentityInfo fails { rpcbin.Fault } { try { sync_identity()? } catch { e => fail foundry_server.fault_of(e) } }
     fn server_get_signing_identity() -> SigningIdentityInfo fails { rpcbin.Fault } { foundry_server.signing_identity() }
     fn server_list_remotes() -> std.Vec<RemoteFoundry> fails { rpcbin.Fault } { try { list_remotes()? } catch { e => fail foundry_server.fault_of(e) } }

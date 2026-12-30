@@ -38,6 +38,9 @@ service ServerService {
     error: Refused | Forbidden | NotFound @readonly
   server_ping()              -> PingResult
     error: Refused | Forbidden | NotFound
+  # bytes of the largest file one may upload; 0=no limit
+  server_get_upload_limit()  -> u64
+    error: Refused | Forbidden | NotFound @readonly
 
   # ── identity ──
   server_get_sync_identity()    -> SyncIdentityInfo
