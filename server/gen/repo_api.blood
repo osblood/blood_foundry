@@ -4,6 +4,7 @@
 // 3e79643bbf98bf17 repo_recent_files
 // 727755ead12ed3ac repo_read_file
 // 96ad30154a339b8e repo_read_file_b64
+// 2133d86373e044e9 repo_read_files_b64
 // 3072929f8f783216 repo_list_commits
 // e83e2b3099ce998f repo_get_commit
 // 033585a64ad332fd repo_get_commit_diff
@@ -27,6 +28,7 @@
 // fa2d696dad70aa37 repo_find_files
 // 4f05eb6ce3744044 repo_stat_file
 // 31aa7d4906d23ac9 repo_create_commit
+// 2b5e90a7911c85ef repo_commit_upload
 // 6923bd1090464761 repo_merge_branches
 // e6fa44e314fe7b81 repo_stage
 // be17784f9f862e27 repo_flush
@@ -342,6 +344,28 @@ pub struct FileContentB64 {
     pub size: u64 = 0,
     /// lower-case hex SHA-256 of the raw bytes
     pub sha256: str = "",
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct ReadFilesB64Input {
+    /// repository name (required)
+    pub repo_name: str = "",
+    /// ?=trunk; a branch name
+    pub revision: std.Option<str> = .None,
+    /// rel: repo root
+    pub paths: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct FilesB64 {
+    /// one per path, in order; fewer than asked = ask again for the rest
+    pub files: std.Vec<FileReadB64> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct FileReadB64 {
+    /// standard base64 of the raw bytes; ?=no such file
+    pub content: std.Option<str> = .None,
 }
 
 /// hero_foundry.repo — commit history
@@ -687,14 +711,44 @@ pub struct CommitResult {
     pub files_changed: u32 = 0,
 }
 
+/// One commit of files of any kind, made whole or not at all. Their content comes
+/// first, as one upload of the domain vfs: vfs is repo_name, its path is any free
+/// name. It is over when the commit is made, not when it is refused.
+@derive(rpcbin.Wire, std.Json)
+pub struct CommitUploadInput {
+    /// repository name (required)
+    pub repo_name: str = "",
+    /// must exist; ""="trunk"
+    pub branch: str = "",
+    /// required
+    pub message: str = "",
+    /// The commit the caller has seen. The branch is at another one: Refused,
+    /// starting write_conflict:, and nothing changes. Absent: no check.
+    pub expected_tip: std.Option<str> = .None,
+    /// VfsUpload.id; ?=no file has content
+    pub upload: std.Option<str> = .None,
+    /// in the order of their content in the upload
+    pub files: std.Vec<UploadedFile> = [],
+    /// done before the files: a file can become a folder of its name
+    pub deletes: std.Vec<str> = [],
+}
+
+@derive(rpcbin.Wire, std.Json)
+pub struct UploadedFile {
+    /// rel: repo root
+    pub path: str,
+    /// bytes of the upload that are this file
+    pub size: u64 = 0,
+}
+
 /// hero_foundry.repo — staged writes: batch now, commit by policy or on flush
 /// repo_stage puts writes and deletes into the repository's durable staging
 /// area without committing. Staged work is committed when any of these holds:
 /// no new staged change for policy.idle_ms, the oldest staged change is
 /// policy.max_ms old, policy.max_files paths are staged, policy.max_bytes
 /// logical bytes are pending, on clean shutdown, or on repo_flush. Reads of the
-/// trunk (repo_read_file, repo_read_file_b64, repo_stat_file, repo_list_files,
-/// repo_find_files) see staged content at once; history (repo_list_commits,
+/// trunk (repo_read_file, repo_read_file_b64, repo_read_files_b64,
+/// repo_stat_file, repo_list_files, repo_find_files) see staged content at once; history (repo_list_commits,
 /// repo_get_info.trunk_tip) moves only when it is committed. Staging is trunk
 /// only. repo_staged_paths lists the staged paths, the total and the trunk tip.
 /// A stage that creates names its new paths in `absent`: checked and staged
@@ -1518,6 +1572,12 @@ pub service RepoApi {
     /// `rpcbin.declared(2, ..)`: NotFound.
     @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
     fn repo_read_file_b64(req: ReadFileB64Input) -> FileContentB64 fails { rpcbin.Fault }
+    /// many files in one call; a file it reaches over 25 MiB refuses it, as the single read does
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n", reads: true)
+    fn repo_read_files_b64(req: ReadFilesB64Input) -> FilesB64 fails { rpcbin.Fault }
     /// ── history ──
     /// `rpcbin.declared(0, ..)`: Refused.
     /// `rpcbin.declared(1, ..)`: Forbidden.
@@ -1640,6 +1700,12 @@ pub service RepoApi {
     /// `rpcbin.declared(2, ..)`: NotFound.
     @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
     fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault }
+    /// files of any kind and size, sent before as an upload of the domain vfs
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_commit_upload(req: CommitUploadInput) -> CommitResult fails { rpcbin.Fault }
     /// dry_run=true previews only
     /// `rpcbin.declared(0, ..)`: Refused.
     /// `rpcbin.declared(1, ..)`: Forbidden.

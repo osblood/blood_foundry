@@ -47,3 +47,17 @@ FileContentB64 = {
   size:    u64 # bytes, before encoding
   sha256:  str # lower-case hex SHA-256 of the raw bytes
 }
+
+ReadFilesB64Input = {
+  repo_name: str   # repository name (required)
+  revision?: str   # ?=trunk; a branch name
+  paths:     [str] # rel: repo root
+}
+
+FilesB64 = {
+  files: [FileReadB64] # one per path, in order; fewer than asked = ask again for the rest
+}
+
+FileReadB64 = {
+  content?: str # standard base64 of the raw bytes; ?=no such file
+}

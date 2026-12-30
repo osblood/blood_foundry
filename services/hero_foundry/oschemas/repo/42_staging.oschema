@@ -5,8 +5,8 @@
 # no new staged change for policy.idle_ms, the oldest staged change is
 # policy.max_ms old, policy.max_files paths are staged, policy.max_bytes
 # logical bytes are pending, on clean shutdown, or on repo_flush. Reads of the
-# trunk (repo_read_file, repo_read_file_b64, repo_stat_file, repo_list_files,
-# repo_find_files) see staged content at once; history (repo_list_commits,
+# trunk (repo_read_file, repo_read_file_b64, repo_read_files_b64,
+# repo_stat_file, repo_list_files, repo_find_files) see staged content at once; history (repo_list_commits,
 # repo_get_info.trunk_tip) moves only when it is committed. Staging is trunk
 # only. repo_staged_paths lists the staged paths, the total and the trunk tip.
 #

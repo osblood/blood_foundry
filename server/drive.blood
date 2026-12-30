@@ -460,7 +460,7 @@ fn write_part(req: UploadWriteReq) -> VfsUpload needs { foundry_server.House, Lo
 }
 
 /// 256 GB: a list of a million blocks is the longest there is, and they can be small.
-priv const MOST_FILE: u64 = 1 << 38
+pub const MOST_FILE: u64 = 1 << 38
 
 fn finish(req: UploadCommitReq) -> VfsEntry needs { foundry_server.House, Locks, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { Trouble } {
     let u = Locks.upload(req.upload, owner())?
@@ -472,6 +472,27 @@ fn finish(req: UploadCommitReq) -> VfsEntry needs { foundry_server.House, Locks,
         put(u.vfs, u.path, map.view_of(), u.check, Locks.blocks(req.upload))?
     }
     let _ = Locks.take(req.upload)
+    std.sys.Fs.remove(u.temp) ?? ()
+    done
+}
+
+/// For `repo_commit_upload`: gives `work` what is in the upload `id` of this caller, which has `size` bytes and is for
+/// `vfs`. The upload is over when that went well, and else it stays. Without content there is no upload.
+/// `fails E` is what `work` adds.
+pub fn with_upload<T>(vfs: str, id: str, size: u64, work: |[u8]| -> T from { work } fails E) -> T needs { Locks, rpcbin.Caller, std.sys.Fs } fails { rpcbin.Fault, E } {
+    if id == "" {
+        if size > 0 { fail foundry_server.bad_input("files with content need an upload") }
+        return work([])?
+    }
+    let u = Locks.upload(id, owner()) catch { t => fail foundry_server.refused(t.text) }
+    if u.vfs != vfs { fail foundry_server.bad_input("the upload is for another repository") }
+    if !u.whole(size) { fail foundry_server.refused("the upload has ${u.received()} bytes and is not the whole file of $size") }
+    let done = if size == 0 { work([])? } else {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(u.temp)) catch { e => fail foundry_server.fault_of(foundry_server.io_error("the upload", e)) }
+        defer { std.ReadMap.close(move map) ?? () }
+        work(map.view_of())?
+    }
+    let _ = Locks.take(id)
     std.sys.Fs.remove(u.temp) ?? ()
     done
 }

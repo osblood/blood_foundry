@@ -184,6 +184,52 @@ fn create_commit(req: CommitInput) -> CommitResult
     CommitResult { hash: changed(mut r, foundry.Change { branch: req.branch.clone(), author: foundry_server.author_on(r.path()), message: req.message.clone(), put: move put })?, files_changed: n }
 }
 
+fn upload_paths(req: CommitUploadInput) -> Vec<str> {
+    let out = [f.path.clone() for f in req.files]
+    for path in req.deletes { out.push(path.clone()) }
+    out
+}
+
+/// How many bytes the files have together.
+fn upload_size(req: CommitUploadInput) -> u64 fails { rpcbin.Fault } {
+    let sum: u64 = 0
+    for f in req.files {
+        if f.size > foundry_server.vfs.MOST_FILE - sum { fail foundry_server.bad_input("the sizes are too large") }
+        sum += f.size
+    }
+    sum
+}
+
+/// One commit of files whose content is `data`, one after the other.
+fn commit_upload(req: CommitUploadInput, data: [u8]) -> CommitResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error }
+{
+    if req.message.trim().len() == 0 { fail .Invalid("message is required") }
+    for path in upload_paths(req) { check_client_path(path)? }
+    let r = foundry_server.writing(req.repo_name)?
+    defer foundry_server.done(move r)
+    let c = foundry.Change { branch: if req.branch.trim().len() == 0 { foundry.TRUNK } else { req.branch.clone() }, author: foundry_server.author_on(r.path()), message: req.message.clone() }
+    if req.expected_tip is .Some(tip) && tip.len() > 0 {
+        // Looked at before the slow part, and again inside the commit.
+        let now = tip_or_empty(mut r, req.branch)?
+        if now != tip { fail .Moved { branch: c.branch.clone(), expected: tip.clone(), found: now } }
+        c.base = .Some(tip.clone())
+    }
+    let at: u64 = 0
+    let written: Set<str> = Set.new()
+    for f in req.files {
+        let part = data[at..at + f.size]
+        at += f.size
+        let _ = written.insert(f.path.clone())
+        // The content of a large file goes to the store as it is mapped, and takes no memory.
+        if f.size > foundry.LARGE { c.lists.push(foundry.File { path: f.path.clone(), data: r.keep_large(f.path, part, [])? }) }
+        else { c.put.push(foundry.File { path: f.path.clone(), data: part.to_vec() }) }
+    }
+    c.remove = [p.clone() for p in req.deletes if !written.contains(p)]
+    // Always a commit, also when no file is different: its message can be what the caller is after.
+    CommitResult { hash: r.change(c)?, files_changed: (req.files.len() + req.deletes.len()).to_u32() }
+}
+
 fn create_branch(req: CreateBranchInput) -> Branch needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error } {
     let r = foundry_server.writing(req.repo_name)?
     defer foundry_server.done(move r)

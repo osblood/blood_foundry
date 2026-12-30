@@ -74,6 +74,17 @@ purposes = [
 ]
 
 [[method]]
+name    = "repo_read_files_b64"
+summary = "Raw bytes of many files as base64, in one call"
+purposes = [
+  "read these ten files from the repo at once",
+  "fetch the content of several files in one call",
+  "get the bytes of every path in this list from the repo",
+  "load many rows from the repo without a call for each",
+  "which of these paths hold a file, and what is in them",
+]
+
+[[method]]
 name    = "repo_list_commits"
 summary = "── history ──"
 purposes = [
@@ -306,6 +317,16 @@ purposes = [
   "the commit creation failed due to a missing message",
   "make a new commit on the dev branch with the config update",
   "the attempt to record a new commit was rejected as forbidden",
+]
+
+[[method]]
+name    = "repo_commit_upload"
+summary = "One commit of files that were uploaded before, of any kind and size"
+purposes = [
+  "commit these binary files and deletes to the branch in one go",
+  "make one commit of the large files I just uploaded",
+  "commit the upload only if the branch is still where I saw it",
+  "push a whole set of files to a branch as a single commit",
 ]
 
 [[method]]

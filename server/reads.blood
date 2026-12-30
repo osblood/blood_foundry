@@ -161,6 +161,34 @@ fn read_b64(repo_name: str, branch: str, path: str) -> FileContentB64 needs { fo
     base64_of(r.read_at_most(tip, path, MAX_FILE)?)
 }
 
+/// Many files in one call: so many at most, and no further once there are so many bytes.
+priv const MANY_FILES: u64 = 1000
+priv const MANY_BYTES: u64 = 8_388_608
+
+fn read_many_b64(req: ReadFilesB64Input) -> FilesB64 needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
+    let r = foundry_server.reading(req.repo_name)?
+    defer foundry_server.done(move r)
+    let branch = req.revision ?? ""
+    let _ = r.tip(branch)?
+    let out: Vec<FileReadB64> = []
+    let bytes: u64 = 0
+    for path in req.paths {
+        if out.len() == MANY_FILES || bytes >= MANY_BYTES { break }
+        let found: Option<Vec<u8>> = try {
+            // What is staged first: the other way round, a commit in between would hide the file from both.
+            match staged_content(mut r, req.repo_name, branch, path, MAX_FILE)? {
+                .Some(data) => .Some(data),
+                .None => { let tip = r.tip(branch)?; .Some(r.read_at_most(tip, path, MAX_FILE)?) }
+            }
+        } catch { foundry.Error.NotFound(_) => .None, e => fail e }
+        match found {
+            .Some(data) => { bytes += data.len(); out.push(FileReadB64 { content: .Some(std.enc.base64_str(data, .Standard)) }) }
+            .None => out.push(FileReadB64 { content: .None }),
+        }
+    }
+    FilesB64 { files: out }
+}
+
 priv fn bytes_at(req: ReadFileAtCommitInput, max: u64) -> (str, Vec<u8>) needs { foundry_server.House, std.sys.Fs, std.sys.Random } fails { foundry.Error } {
     let path = tidy(req.path, "path")?
     if path.len() == 0 { fail .Invalid("path must name a file") }

@@ -6,6 +6,7 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.vfs.Locks, foundry_server
     fn repo_recent_files(req: RecentFilesInput) -> std.Vec<FileEntry> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { recent_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_read_file(req: ReadFileInput) -> FileContent fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_file(req.repo_name, req.branch, req.path)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_read_file_b64(req: ReadFileB64Input) -> FileContentB64 fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_b64(req.repo_name, req.revision ?? "", req.path)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_read_files_b64(req: ReadFilesB64Input) -> FilesB64 fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { read_many_b64(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_list_commits(req: ListCommitsInput) -> std.Vec<CommitSummary> fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { list_commits(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_get_commit(req: GetCommitInput) -> Commit fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_get_commit_diff(req: GetCommitDiffInput) -> CommitDiff fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { get_commit_diff(req)? } catch { e => fail foundry_server.fault_of(e) } }
@@ -29,6 +30,12 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.vfs.Locks, foundry_server
     fn repo_find_files(req: FindFilesInput) -> FindFilesResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { find_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_stat_file(req: StatFileInput) -> StatResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { stat_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [k.clone() for (k, _) in req.files.entries()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [k.clone() for (k, _) in req.files.entries()])?; try { create_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_commit_upload(req: CommitUploadInput) -> CommitResult fails { rpcbin.Fault } {
+        foundry_server.allow_paths(req.repo_name, upload_paths(req))?
+        foundry_server.vfs.uncontested(req.repo_name, req.branch, upload_paths(req))?
+        let size = upload_size(req)?
+        foundry_server.vfs.with_upload(req.repo_name, req.upload ?? "", size) { data => try { commit_upload(req, data)? } catch { e => fail foundry_server.fault_of(e) } }?
+    }
     fn repo_merge_branches(req: MergeBranchesInput) -> MergeReport fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { merge_branches(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_stage(req: StageInput) -> StageResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, stage_paths(req))?; foundry_server.vfs.uncontested(req.repo_name, req.branch, stage_paths(req))?; try { stage(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_flush(req: FlushInput) -> FlushResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Write)?; try { flush(req)? } catch { e => fail foundry_server.fault_of(e) } }

@@ -625,6 +625,7 @@ priv fn everything(service: str, root: str, peer: rpcbin.Peer) needs { foundry_s
     syncs()?
     webs()?
     drives()?
+    uploads()?
 }
 
 /// A repository as a drive, as hero_router calls it for WebDAV.
@@ -679,6 +680,40 @@ priv fn drives() needs { foundry_server.repo.RepoApi, foundry_server.vfs.VfsApi,
     refused(try foundry_server.vfs.VfsApi.upload_blocks(foundry_server.vfs.UploadBlocksReq { upload: "x", offset: 0, blocks: [] }), -32001, "")?
     refused(try foundry_server.vfs.VfsApi.change_list(foundry_server.vfs.ChangeListReq { vfs: REPO }), -32001, "")?
     say("ok: a repository as a drive")
+}
+
+/// Files of any kind that were uploaded, in one commit on a branch, and many files read in one call.
+priv fn uploads() needs { foundry_server.repo.RepoApi, foundry_server.vfs.VfsApi, std.sys.Stdio } fails { rpcbin.Fault, Wrong } {
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("up/old", "old\n"))?
+    let seen = foundry_server.repo.RepoApi.repo_create_branch(foundry_server.repo.CreateBranchInput { repo_name: REPO, name: "upload" })?.tip
+    let up = foundry_server.vfs.VfsApi.upload_open(foundry_server.vfs.VfsChangeReq { vfs: REPO, path: "any name", check: foundry_server.vfs.VfsCheck {} })?
+    let data: Vec<u8> = [10, 255]
+    let x: u64 = 7
+    for _ in 0..1_500_000u64 { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); data.push((x >> 56).to_u8()) }
+    for (from_, to) in [(0u64, 900_000u64), (900_000, data.len())] {
+        let _ = foundry_server.vfs.VfsApi.upload_write(foundry_server.vfs.UploadWriteReq { upload: up.id.clone(), offset: from_, data: rpcbin.Bin { bytes: data[from_..to].to_vec() } })?
+    }
+    let good = foundry_server.repo.CommitUploadInput {
+        repo_name: REPO, branch: "upload", message: "in one go", expected_tip: .Some(seen.clone()), upload: .Some(up.id.clone()),
+        files: [foundry_server.repo.UploadedFile { path: "up/a", size: 2 }, foundry_server.repo.UploadedFile { path: "up/empty", size: 0 }, foundry_server.repo.UploadedFile { path: "up/old/big", size: 1_500_000 }], deletes: ["up/old"],
+    }
+    // What is refused changes nothing, and the upload stays.
+    refused(try foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { files: [foundry_server.repo.UploadedFile { path: "up/a", size: 2 }], ..good.clone() }), -32000, "the upload has 1500002 bytes")?
+    refused(try foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { expected_tip: .Some("00ff"), ..good.clone() }), -32000, "write_conflict: upload")?
+    refused(try foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { upload: .None, ..good.clone() }), -32602, "files with content need an upload")?
+    refused(try foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { deletes: ["../x"], ..good.clone() }), -32602, "")?
+    let made = foundry_server.repo.RepoApi.repo_commit_upload(good)?
+    let tip = foundry_server.repo.RepoApi.repo_get_branch(foundry_server.repo.RepoBranchRefInput { repo_name: REPO, name: "upload" })?.tip
+    holds(made.files_changed == 4 && made.hash == tip, "an upload is one commit")?
+    refused(try foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { expected_tip: .None, ..good.clone() }), -32000, "this upload is over")?
+    let words = foundry_server.repo.RepoApi.repo_commit_upload(foundry_server.repo.CommitUploadInput { repo_name: REPO, branch: "upload", message: "only words", expected_tip: .Some(tip.clone()) })?
+    holds(words.hash.len() == 64 && words.hash != tip && words.files_changed == 0, "a commit without a file")?
+    let asked = foundry_server.repo.ReadFilesB64Input { repo_name: REPO, revision: .Some("upload"), paths: ["up/a", "up/old", "up/empty", "up/old/big"] }
+    let got = foundry_server.repo.RepoApi.repo_read_files_b64(asked)?.files
+    holds(got.len() == 4 && got[0].content == .Some("Cv8=") && got[1].content is .None && got[2].content == .Some(""), "many files in one call, and one that is not there")?
+    holds(got[3].content == .Some(std.enc.base64_str(data[2..data.len()], .Standard)), "a large file out of an upload")?
+    holds(read("", "up/old")? == "old\n", "trunk is as it was")?
+    say("ok: an upload as one commit")
 }
 
 /// What this Hero does by itself is by the person it belongs to, or by its key when that is not one.

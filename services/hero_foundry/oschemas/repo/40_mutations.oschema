@@ -110,3 +110,23 @@ CommitResult = {
   hash:          str
   files_changed: u32
 }
+
+# One commit of files of any kind, made whole or not at all. Their content comes
+# first, as one upload of the domain vfs: vfs is repo_name, its path is any free
+# name. It is over when the commit is made, not when it is refused.
+CommitUploadInput = {
+  repo_name:     str # repository name (required)
+  branch:        str # must exist; ""="trunk"
+  message:       str # required
+  # The commit the caller has seen. The branch is at another one: Refused,
+  # starting write_conflict:, and nothing changes. Absent: no check.
+  expected_tip?: str
+  upload?:       str # VfsUpload.id; ?=no file has content
+  files:   [UploadedFile] # in the order of their content in the upload
+  deletes: [str]          # done before the files: a file can become a folder of its name
+}
+
+UploadedFile = {
+  path: str # rel: repo root
+  size: u64 # bytes of the upload that are this file
+}
