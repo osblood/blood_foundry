@@ -417,7 +417,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -642,7 +642,7 @@ dependencies = [
 [[package]]
 name = "hero_foundry_core"
 version = "0.2.2"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#24edde89a60eb1ae1a32d5a72bad3295481e5f04"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#c26692295cdc68d0a99fdbf71aa03d9836e8cef7"
 dependencies = [
  "aes",
  "blake3",
@@ -678,7 +678,7 @@ dependencies = [
 [[package]]
 name = "hero_foundry_websync"
 version = "0.2.2"
-source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#24edde89a60eb1ae1a32d5a72bad3295481e5f04"
+source = "git+https://forge.ourworld.tf/lhumina_code/hero_foundry.git?branch=development#c26692295cdc68d0a99fdbf71aa03d9836e8cef7"
 dependencies = [
  "blake3",
  "fancy-regex",
@@ -1863,7 +1863,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
