@@ -94,7 +94,7 @@ test-integration: carry ## Server and client, both Blood, with the real hero_rou
 UI_HOME ?= $(HOME)/.local/blood-ui
 
 test-ui-harness: ui ## Run hostless UI harness & effect tests in staged window workspace
-	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard ui
+	@cd target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard ui
 
 ui-qa: ui ## Capture light and dark Foundry QA PNGs and loading strip and validate each PNG
 	@mkdir -p target/snaps

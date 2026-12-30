@@ -119,7 +119,7 @@ pub struct RemoteView {
 
 @derive(rpcbin.Wire)
 pub struct RouterProfile {
-    pub name: Option<str> = .None, pub description: Option<str> = .None, pub location: Option<str> = .None,
+    pub name: Option<str> = .None, pub description: Option<str> = .None, pub location: Option<str> = .None, pub person: Option<str> = .None, pub contact: Option<str> = .None,
     pub sid: Option<str> = .None, pub created_at: Option<str> = .None, pub updated_at: Option<str> = .None,
 }
 
