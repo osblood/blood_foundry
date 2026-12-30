@@ -95,3 +95,7 @@ make test-integration   # the Blood server and client, with the real hero_router
 make test-compat        # Blood and Rust on each other's files; needs hero_foundry beside this repo
 make test-compat-big    # the same, and a file of 421 MB and 2000 commits
 ```
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Incubaid NV, Belgium. What comes from others is in [NOTICE](NOTICE).
