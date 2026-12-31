@@ -8,11 +8,8 @@ pub fn work(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { foundry_serv
         .Go { place } => travel(mut s, copy_of(place), mut cmds)?
         .Back => if (try s.back.pop()) is .Ok(p) { s.forward.push(copy_of(s.place)); s.place = move p; fresh(mut s); load(mut s)? }
         .Forward => if (try s.forward.pop()) is .Ok(p) { s.back.push(copy_of(s.place)); s.place = move p; fresh(mut s); load(mut s)? }
-        .Shade => {
-            s.theme = github(!s.theme.is_dark())
-            // A place to keep it that is not there only means that it is dark again next time.
-            if s.prefs != "" { try { std.sys.Fs.write_atomic(s.prefs, std.bytes.of_str(if s.theme.is_dark() { "dark" } else { "light" }))? } catch { std.sys.IoError { kind, .. } => notify(mut s, "The theme is not kept", "$kind", .Warning, mut cmds) } }
-        }
+        // `ui_debug.run_shaded` keeps it, for all windows.
+        .Shade => s.theme = github(!s.theme.is_dark())
         .Pick { slot, event } => {
             let was = s.picked(slot)
             let chosen = s.picks[at(slot)].apply(event, mut cmds)

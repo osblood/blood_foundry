@@ -60,6 +60,6 @@ hfoundry_ui atlas_notes      # opens directly into atlas_notes
 |---|---|---|
 | `FOUNDRY_SERVICE` | `blood_foundry` | Connect the window to a differently named Foundry service instance. |
 | `FOUNDRY_DOWNLOADS` | `~/Downloads` | Destination folder when downloading files from a repository. |
-| `FOUNDRY_PREFS` | `~/hero/var/foundry_app/theme` | File storing the persisted `light` or `dark` theme preference. |
+| `HERO_THEME_ENV` | `~/.config/hero-blood/theme.env` | Light or dark, one setting for all Blood windows. |
 
 <!-- mdbooklet:page-break -->

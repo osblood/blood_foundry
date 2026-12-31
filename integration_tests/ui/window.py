@@ -329,7 +329,7 @@ GROUPS = {
 
 def away(ui):
     """A foundry that is not there: the window says so, and does not end."""
-    ui("ui_start", window=WINDOW, command=[PROGRAM], env=["FOUNDRY_SERVICE=test_no_foundry", f"FOUNDRY_PREFS={OUT}/theme"])
+    ui("ui_start", window=WINDOW, command=[PROGRAM], env=["FOUNDRY_SERVICE=test_no_foundry", f"HERO_THEME_ENV={OUT}/theme"])
     try: ui("ui_wait", find="The foundry does not answer", seconds=10); ui("ui_click", on="Try again"); ui("ui_wait", find="The foundry does not answer", seconds=5)
     finally: ui("ui_stop", window=WINDOW)
 
@@ -341,7 +341,7 @@ def group():
         w = Window(ui)
         try:
             if GROUP == "rest": away(ui)
-            ui("ui_start", window=WINDOW, command=[PROGRAM], env=[f"FOUNDRY_PREFS={OUT}/theme", f"FOUNDRY_DOWNLOADS={OUT}"])
+            ui("ui_start", window=WINDOW, command=[PROGRAM], env=[f"HERO_THEME_ENV={OUT}/theme", f"FOUNDRY_DOWNLOADS={OUT}"])
             for part in GROUPS[GROUP]:
                 t = time.time()
                 try: part(w)

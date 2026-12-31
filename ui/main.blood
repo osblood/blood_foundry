@@ -43,15 +43,8 @@ pub fn main() -> u8 {
         }
         if command_line.standard(command_line.About { name: "hfoundry_ui", version: "0.1.0", line: "The repositories of this Hero: code, history, branches, merges and issues", commit: foundry_server.COMMIT, serves: false, window: true }, args) is .Some(code) { return code }
         let home = std.sys.Env.var("HOME") ?? ""
-        let prefs = std.sys.Env.var("FOUNDRY_PREFS") ?? "$home/hero/var/foundry_app/theme"
-        // Without a kept choice it is dark, as when it starts the first time.
-        let kept = "dark"
-        try { std.sys.Fs.make_dir_all(folder_of(prefs))?; if std.sys.Fs.exists(prefs)? { kept = std.sys.Fs.read_text(prefs)? } } catch {
-            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$prefs: $kind"),
-            std.Malformed { .. } => std.sys.Stdio.eprintln("$prefs is not text"),
-        }
-        let s = State.new(std.sys.Env.var("FOUNDRY_SERVICE") ?? "blood_foundry", kept != "light")
-        s.prefs = prefs
+        let shade = command_line.Shade.of(std.os.args())
+        let s = State.new(std.sys.Env.var("FOUNDRY_SERVICE") ?? "blood_foundry", shade.dark)
         s.downloads = std.sys.Env.var("FOUNDRY_DOWNLOADS") ?? "$home/Downloads"
         s.socket = rpcbin.socket_of(s.service)
         s.router = rpcbin.router()
@@ -60,6 +53,6 @@ pub fn main() -> u8 {
         if words.len() > 0 && !words[0].starts_with("-") { s.place = Place { page: .Code, repo: words[0].clone() } }
         let first: ui.Cmds<Msg> = ui.Cmds.new()
         step(mut s, .Reload, mut first)
-        ui_debug.run("Foundry", 1320.0, 880.0, move s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds => step(mut s, msg, mut cmds); move cmds })
+        ui_debug.run_shaded("Foundry", 1320.0, 880.0, move shade, move s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds => step(mut s, msg, mut cmds); move cmds }, { s => s.theme.is_dark() }, { mut s, dark => { s.theme = github(dark) } })
     }
 }
