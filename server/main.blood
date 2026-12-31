@@ -31,7 +31,7 @@ priv layer App: rpcbin.Handler needs { foundry_server.vfs.Locks, foundry_server.
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
 }
 
-pub fn run_main() -> u8 needs { std.sys.Host, std.tasks.Tasks, zstd.Zstd, Inside, Allocator } {
+pub fn run_main() -> u8 needs { std.os.Libc, std.sys.Host, std.tasks.Tasks, zstd.Zstd, Inside, Allocator } {
     few_pools()
     let args = std.os.args()
     let inside = carried()
@@ -108,7 +108,7 @@ priv const LONG: u64 = 8
 
 /// Serves until it is told to stop. A part of its own, because a layer can hold only what was given.
 priv fn in_house(root: str, blocks: str, router: rpcbin.Peer, idle: i64, shelf: std.sync.Mutex<Shelf>, hub: std.sync.Mutex<foundry_server.sync.HubState>, open: std.sync.Mutex<Option<rpcbin.Peer>>, answers: std.sync.Channel<foundry_server.sync.Job>, goes: std.sync.Channel<foundry_server.sync.Job>, ends: std.sync.Channel<foundry_server.sync.Wire>, desk: std.sync.Mutex<foundry_server.websync.DeskState>, quick: std.sync.Channel<foundry_server.websync.Errand>, long: std.sync.Channel<foundry_server.websync.Errand>, locks: std.sync.Mutex<foundry_server.vfs.Table>, own: str, bus: rpcbin.Bus, server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, zstd.Zstd, Allocator }
 {
     provide { House.At(root, blocks, router, idle, shelf), foundry_server.sync.Bus.Router(router, open), foundry_server.sync.Hub.Here(own, hub, answers, goes, ends), foundry_server.websync.Desk.Here(desk, quick, long), foundry_server.vfs.Locks.Here(locks) } { provide { Signer.Router } {
         let code = provide { App } {

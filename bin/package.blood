@@ -1,6 +1,8 @@
 /// The program `hfoundry`: the server and the command line in one. The window is `ui/`, its own program.
 Package {
     name: "foundry_bin"
+    // `rpcbin` takes the sockets it holds as numbers. No symbols of its own.
+    ffi: Ffi {}
     entry: "foundry_server.main"
     deps: [
         Dep { name: "foundry_server", source: .Path { path: "../server" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Stdio, .Env, .Net, .Process, .Scheduler] }
