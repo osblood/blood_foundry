@@ -24,7 +24,7 @@ make                                    # everything else
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its
 repositories in `~/hero/var/blood_foundry`. It speaks binary RPC, and hero_router turns
 JSON calls into that. What it does not do yet is in
-[the manual](docs/blood_foundry_manual/03_server.md).
+[the manual](docs/blood_foundry_manual/05_cli_and_operations.md).
 
 `blood_foundry --meta` shows what the program says about itself: its schemas are in it, and
 hero_router reads them there. After a change in `services/`: `make gen`.
@@ -85,7 +85,7 @@ to provide it: `provide { zstd.Zstd, ... }` in `main`, with `allow_ffi: true` on
 so other addresses: Rust and Blood would each keep their own copy of everything.
 
 Not in Blood yet: the HTTP addresses `/api/files` and `/api/repos`, `.hfignore`, and stores with their blocks in HeroDB. The list is in
-[the manual](docs/blood_foundry_manual/03_server.md).
+[the manual](docs/blood_foundry_manual/05_cli_and_operations.md).
 
 ## Checks
 

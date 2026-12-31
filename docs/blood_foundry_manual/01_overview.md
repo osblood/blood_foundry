@@ -1,41 +1,48 @@
 # Overview
 
-**A repository with its whole history is one SQLite file, `db.foundry`. This library makes, reads and changes such files, and the Rust library of hero_foundry opens the same ones.**
+**Blood Foundry (`blood_foundry`) stores an entire versioned repository — files, folders, history, branches, tags, issues, and access rules — inside a single portable SQLite file (`db.foundry`).** It implements the Hero Foundry service contract in Blood, opens the exact same repository files as the Rust `hero_foundry` engine, and exposes every repository as a live workspace, CLI target, RPC API, and WebDAV network drive.
 
-A server and a client use the library: see [The Server](03_server.md). There is no UI.
+<!-- mdbooklet:image width="100%" align="center" caption="Blood Foundry Repositories overview in Hero Navigator (hnav), showing descriptions, last activity, ownership, access level, and storage usage" -->
+![Blood Foundry Repositories overview in Hero Navigator](img/01_repositories.png)
 
-```blood
-let r = foundry.Repo.create("/data/notes/db.foundry", .None)?
-defer foundry.Repo.close(move r)
-let one = r.change(foundry.Change { author: "ada", message: "first", put: [foundry.File.text("a.md", "hi")] })?
-let _ = r.create_branch("draft", one, "ada")?
-let _ = r.change(foundry.Change { branch: "draft", author: "ada", message: "more", put: [foundry.File.text("b.md", "yo")] })?
-let _ = r.merge(foundry.Merge { from: "draft", author: "ada" })?
-let data = r.read(r.tip("")?, "b.md")?
-```
+## What Blood Foundry Does
 
-## What is in it
+Blood Foundry replaces scattered Git checkouts, issue trackers, and file shares with one unified store that runs locally on your Hero and syncs peer-to-peer with other Heroes.
 
-| File in `core/` | What it holds |
+<!-- mdbooklet:avoid-break-start -->
+
+| Capability | What you get |
 |---|---|
-| `repo` | create, open, close, settings, users |
-| `artifact` | content by its hash, `verify`, signatures, `give` and `take` for another copy |
-| `commit` | `change` (a branch, by what differs) and `snapshot` (all files told) |
-| `tree` | files of a commit: list, folder, find, stat, read |
-| `branch` | branches and tags |
-| `history` | log, log of one file, what comes before what, common base |
-| `changes` | what a commit changed, by file and line |
-| `merge` | three-way merge |
-| `index` | makes the index tables again from the artifacts |
-| `large`, `store`, `claims` | large files in a store that repositories share, each block once |
-| `chunks`, `cipher`, `filecard` | the formats of the store |
-| `staging` | writes that wait beside the repository, to land in one commit |
-| `manifest`, `signature`, `delta`, `pack`, `hash`, `stamp`, `names` | the formats |
-| `schema`, `db` | the tables, and the few calls on SQLite |
+| **Single-file repositories** | Every repository lives in one `db.foundry` SQLite database — easy to back up, export, move, and verify. |
+| **Files & network drive (VFS)** | Browse, upload, edit, trash, and restore files, or mount any repository in Finder or Explorer through `hero_router` WebDAV. |
+| **Branches, tags & merges** | Create branches and tags, inspect line-by-line diffs, preview merges before writing, and reconcile diverging copies automatically. |
+| **Built-in issue tracking** | Organize projects, issues, labels, milestones, comments, and drag-and-drop Kanban boards directly inside each repository. |
+| **Peer sync & WebSync** | Replicate repositories automatically with your other Heroes, share with collaborators, or publish PCRE-filtered trees over WebSync. |
+| **Byte-for-byte Rust compatibility** | Blood Foundry and Rust `hero_foundry` read, write, merge, and export the exact same `db.foundry` format and large-file chunk store. |
 
-## Rules
+<!-- mdbooklet:avoid-break-end -->
 
-- An artifact is never changed. Its name is the SHA3-256 of its content.
-- Only `blob` and `delta` hold the truth. The other tables are an index that `rebuild` makes again.
-- Each call that writes is one transaction: it lands whole, or nothing of it does.
-- The newest commit of a branch is its tip; when times are equal, the larger hash.
+## Three Ways to Work with Foundry
+
+Choose the surface that fits your task; all three talk to the same live `blood_foundry` service over its binary RPC socket (`rpc_bin.sock`).
+
+| Surface | Binary / Entry | Best for |
+|---|---|---|
+| **Hero Navigator (`hnav`)** | `hnav --app services/blood_foundry/happs2/foundry` (and `happs2/files`) | Everyday browsing of repositories, files, issues, commits, branches, sharing, WebSync, and fleet storage inside the Navigator shell. |
+| **Standalone Desktop Window (`hfoundry_ui`)** | `hfoundry_ui [repo]` | GitHub-style native desktop workspace with code editor, conflict resolution, drag-and-drop Kanban board, and keyboard shortcuts (`Cmd+K`, `Cmd+S`). |
+| **Command Line & RPC (`hfoundry`)** | `hfoundry blood_foundry <cmd>` or `/local/blood_foundry/api/<domain>/rpc` | Fast shell workflows, scripting, service lifecycle (`--start`, `--stop`, `--status`), and programmatic integration via `hero_router`. |
+
+## Core Storage Guarantees
+
+Blood Foundry enforces four invariants across every write, merge, and replication round:
+
+- **Immutable content addressing:** Every stored artifact is named by the SHA3-256 hash of its content and never mutated in place.
+- **Rebuildable indexes:** Only the `blob` and `delta` tables hold ground truth; every other table is an index that `rebuild` can regenerate cleanly.
+- **Atomic transactions:** Every write lands as a complete SQLite transaction or rolls back cleanly — a crash never leaves a half-written commit.
+- **Deduplicated large files:** Files larger than 64 KiB are split into `libzstd`-compressed blocks in a shared `dedupestor`, storing each unique chunk once across all repositories on the machine.
+
+## Next Steps
+
+- Follow the [Getting Started](02_getting_started.md) walkthrough to open Foundry, create a repository, and track your first issue in five minutes.
+- Explore the detailed [Feature Guides](03_feature_guides/01_files_and_vfs.md) for VFS drives, Kanban boards, branching, and WebSync.
+- Review [Architecture and Performance](04_architecture.md) and [CLI and Service Operations](05_cli_and_operations.md) for internals, benchmarks, and server administration.

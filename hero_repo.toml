@@ -41,8 +41,8 @@ dependencies = []
 [[content]]
 name         = "blood_foundry_manual"
 path         = "docs/blood_foundry_manual"
-display      = "Foundry in Blood"
-description  = "What the library does, how to use it, and how it is checked against the Rust one."
+display      = "Blood Foundry Manual"
+description  = "End-user and operations manual for Blood Foundry: repositories, files, VFS drives, issues, sync, architecture, and schemas."
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []
