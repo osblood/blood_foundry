@@ -53,7 +53,7 @@ Files larger than **64 KiB** are chunked, compressed with `libzstd` (using the e
 
 ### Embedding the Library in Blood
 
-Blood programs can manipulate `db.foundry` repositories directly without running the server:
+Blood apps can manipulate `db.foundry` repositories directly without running the server:
 
 ```blood
 let r = foundry.Repo.create("/data/notes/db.foundry", .None)?
