@@ -23,6 +23,10 @@ state file: string = "" route
 # The files as they were at this commit ("" = now), and what it is called when it came from a tag.
 state commit: string = "" route
 state of_tag: string = "" route
+# A path that a link of another page names: a file or a folder, which is found out here.
+state open: string = "" route
+# How often something went to the Trash here.
+state trashed: int = 0
 # Files whose name starts with a dot show too.
 state hid: bool = false keep
 # A Markdown file shows its source instead of the laid-out text.
@@ -368,6 +372,7 @@ action trash_it(p: string) = call blood_foundry.repo.repo_trash_file(req={repo_n
     confirm {title="Move “" + base(p) + "” to Trash?", effect="It moves to this repository's Trash, a folder with all that is in it. It can be restored there.", verb="Move to Trash"}
     on ok
         toast success ("Moved " + base(p) + " to Trash")
+        set trashed = trashed + 1
         if file == p: set dir = parent(p)
         if file == p: set file = ""
         set sum_of = ""
@@ -389,6 +394,17 @@ action follow(folder: string, href: string) = local
                 look_now(p=joined(folder, href.split("#")[0].replace("%20", " ")))
             else
                 look_then(p=joined(folder, href.split("#")[0].replace("%20", " ")))
+        elif href != ""
+            toast "This link cannot be opened here."
+
+# In the preview of what is written: the text would be away, so it is saved or left first.
+action follow_written(folder: string, href: string) = local
+    do
+        if edited
+            toast warning "Save your text or leave it first, then follow the link."
+        else
+            set writing = false
+            follow(folder=folder, href=href)
 
 # Whether it is a folder or a file says the folder it is in, not its name: LICENSE has no dot.
 action look_now(p: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
@@ -410,6 +426,9 @@ action step_to(p: string, l: [FileEntry]) = local
 
 # On another branch what is open stays open. What is not there gives way to the top of the repository.
 every 300ms
+    if open != "" && repo != "" && (at != "" || commit != "")
+        follow(folder="", href=open)
+        set open = ""
     if switched && at != "" && (file != "" ? !page.loading : !list.loading)
         set switched = false
         if file != "" && page.?error.?message.orValue("").contains("not found")
@@ -421,7 +440,7 @@ every 300ms
             set dir = ""
 
 FoundryFrame "repo" repo=repo crumb=repo branch=at
-    RepoHead repo=repo tab="code" branch=at
+    RepoHead repo=repo tab="code" branch=at trashed=trashed
     Row gap=2 align=center wrap=true
         if !writing
             Select options=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "tag:" + t) + (commit != "" && of_tag == "" ? ["at:" + commit] : [])) labels=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "Tag " + t) + (commit != "" && of_tag == "" ? ["Commit " + short(commit)] : [])) value=(commit == "" ? at : of_tag != "" ? "tag:" + of_tag : "at:" + commit) width="200px"
@@ -536,6 +555,7 @@ FoundryFrame "repo" repo=repo crumb=repo branch=at
                             on click: write_over()
             if e_show && ext_of(e_full) in ["md", "markdown"]
                 Markdown e_text
+                    on link: follow_written(folder=parent(e_full), href=href)
             else
                 CodeEditor value<=>e_text lang=lang_of(e_full) rows=24
     elif file != ""
@@ -684,7 +704,7 @@ FoundryFrame "repo" repo=repo crumb=repo branch=at
                             Code r.?content.orValue("") wrap=true
     Modal ("Upload to " + (dir == "" ? repo : dir)) open=(uploading && taken == "") width=520
         on close: set uploading = false
-        FilePicker "Choose files"
+        FilePicker "Choose files" multiple=true
             on files: upload(files=files)
         Note ("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ". A file that is there already is only replaced when you say so.")
         if size(held) > 0

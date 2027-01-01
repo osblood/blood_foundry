@@ -1,6 +1,7 @@
 # The top of every repository screen, as the web Foundry draws it: the repository's name and
 # description, whether you may change it, how many branches and tags it has, and the tabs
 # Code, Issues, Commits, Branches, Sync, Access and Settings. `tab` is the screen showing.
+# `trashed` is a number that is another one after something went to the Trash or came out of it.
 
 use blood_foundry.server
 use blood_foundry.repo
@@ -15,13 +16,18 @@ component RepoTab(label: string, icon: string, on: bool = false)
             Icon icon size=15
             El label tag="span"
 
-component RepoHead(repo: string, tab: string, branch: string = "")
+component RepoHead(repo: string, tab: string, branch: string = "", trashed: int = 0)
     fn quoted(v: string) -> string = v.replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B").replace("#", "%23")
     action nav(to: string) = local
         do
             browse to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
     query head_trash = blood_foundry.repo.repo_trash_list(repo_name=repo)
         when repo != ""
+    state trash_seen: int = 0
+    every 300ms
+        if trashed != trash_seen
+            set trash_seen = trashed
+            reload head_trash
     let trash_n = size(head_trash.?value.?items.orValue([]))
     query head_repos = blood_foundry.server.server_list_repositories()
     query head_settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
@@ -75,6 +81,9 @@ component RepoHead(repo: string, tab: string, branch: string = "")
                 Pill (string(size(head_branches.?value.orValue([]))) + (size(head_branches.?value.orValue([])) == 1 ? " branch" : " branches"))
             if head_tags.?value.hasValue()
                 Pill (string(size(head_tags.?value.orValue([]))) + (size(head_tags.?value.orValue([])) == 1 ? " tag" : " tags"))
+            if size(me) > 0 && tab != "issues"
+                Button "New issue" icon="plus" size=sm
+                    on click: go issues(repo=repo, making=true)
         # Opened with no repository: the list, or why it could not be read.
         if repo == ""
             LoadError of=head_repos title="Could not load your repositories" method="blood_foundry.server.server_list_repositories" retry=true

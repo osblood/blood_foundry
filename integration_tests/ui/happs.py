@@ -169,15 +169,15 @@ def files_download(s):
 
 def code_upload(s):
     """What is there already is replaced only when one says so."""
-    path = f"{HERE}/window.py"
-    write("window.py", "old\n")
+    path = f"{HERE}/happs.py"
+    write("happs.py", "old\n")
     s.click(r'^(\w+)\s+text field "Path of a file"'); s.ui("ui_type", text=path)
-    s.click(r'^(\w+)\s+button "Add"')
-    s.wait(r'Replace window.py\?')
-    assert read("window.py") == "old\n", "it was replaced without a question"
+    s.click(r'^(\w+)\s+button "Choose files"')
+    s.wait(r'Replace happs.py\?')
+    assert read("happs.py") == "old\n", "it was replaced without a question"
     s.picture("asked")
     s.click(r'^(\w+)\s+button "Replace it"')
-    until(lambda: read("window.py") == open(path).read(), "it was not replaced")
+    until(lambda: read("happs.py") == open(path).read(), "it was not replaced")
 
 
 def code_edit(s):
@@ -428,7 +428,7 @@ def access(s):
     s.click(r'^(\w+)\s+button "Add a person"')
     s.click(r'^(\w+)\s+text field "Key"'); s.ui("ui_type", text=key)
     s.click(r'^(\w+)\s+text field "Name"'); s.ui("ui_type", text="Test person")
-    s.click(r'^(\w+)\s+button "Add"')
+    s.click(r'^(\w+)\s+button "Choose files"')
     until(lambda: [(u["pubkey"], u["name"]) for u in users()["writers"]] == [(key, "Test person")], "the person is not on the list")
     assert users().get("public_read"), "the list took the other switch along"
     s.picture("people")
@@ -470,10 +470,96 @@ def settings(s):
 
 
 def merges(s):
-    """A tag opens its files, and with nothing to merge there is no Merge."""
+    """Commits without a change of a file can be merged, the merge commit opens, and then there is nothing to merge. Another choice for conflicts asks again by itself."""
+    s.wait(r'text "No file changes', find="No file changes")
+    s.click(r'^(\w+)\s+button "Stop the merge"', find="Stop the merge"); s.click(r'^(\w+)\s+.*list item.*"Take the source')
+    time.sleep(1); s.wait(r'text "No file changes', find="No file changes"); s.gone(r'Preview first')
+    s.click(r'^(\w+)\s+button "Merge"(?! \[dis)', find='Merge'); s.click(r'^(\w+)\s+button "Merge" +at \d+,[3-6]\d\d')
+    top = lambda: repo("repo_list_commits", branch="trunk", limit=1)[0]["hash"]
+    s.wait(r'Merged into trunk', find="Merged into"); s.picture("merged")
+    s.click(rf'^(\w+)\s+.*"Merge commit {top()[:10]}', find="Merge commit"); s.wait(r'button "Tag this commit"')
+    s.click(r'^(\w+)\s+button "Branches and tags"')
     s.wait(r'text "Nothing to merge', find="Nothing to merge"); s.wait(r'button "Merge" \[disabled\]', find='Merge')
     s.picture("nothing")
     s.click(r'^(\w+)\s+button "old"', find="old"); s.wait(r'as they were at the tag old')
+
+
+LINKS = "[the licence](LICENSE) [up](../LICENSE) [deep](deep) [gone](no.md) [part](#part)\n"
+
+
+def code_links(s):
+    """Links of a README, a file, an issue and a comment open what they name. What goes to the Trash is counted at once."""
+    s.ui("ui_resize", width=1240, height=1500); time.sleep(0.5)
+    s.wait(r'button "the licence"', find="the licence"); s.click(r'^(\w+)\s+button "gone"', find="gone"); s.wait(r'no.md is not in this repository')
+    s.click(r'^(\w+)\s+button "part"', find="part"); s.wait(r'cannot be opened here')
+    s.click(r'^(\w+)\s+button "the licence"', find="the licence"); s.wait(r'Free for all')
+    s.click(r'^(\w+)\s+button "test_happs_one" +at [5-9]'); s.click(r'^(\w+)\s+text "papers"'); s.click(r'^(\w+)\s+text "page.md"')
+    s.click(r'^(\w+)\s+button "deep"'); s.wait(r'text "b.txt"')
+    ask("blood_foundry", "issues", "project_create", {"req": {"name": REPO, "description": "", "foundry": REPO}})
+    sid = issues("issue_create", title="Read it", body="See [the folder](papers/deep).", labels=[], assignees=[])["sid"]
+    issues("comment_create", issue_sid=sid, body="And [the licence](LICENSE).")
+    s.click(r'^(\w+)\s+button "Issues'); s.click(r'^(\w+)\s+text "Read it"')
+    s.click(r'^(\w+)\s+button "the folder"'); s.wait(r'text "b.txt"')
+    s.click(r'^(\w+)\s+button "Issues'); s.click(r'^(\w+)\s+text "Read it"')
+    s.click(r'^(\w+)\s+button "the licence"', find="the licence"); s.wait(r'Free for all')
+    s.click(r'^(\w+)\s+button "What to do with this file"'); s.click(r'^(\w+)\s+.*"Move to Trash"')
+    s.click(r'^(\w+)\s+button "Move to Trash" +at \d+,8\d\d'); s.wait(r'button "Trash 1"', 5)
+
+
+def files_links(s):
+    """The same in Files: a file above, a folder, and what is not there."""
+    s.click(r'^(\w+)\s+button "gone"'); s.wait(r'papers/no.md is not in this folder')
+    s.click(r'^(\w+)\s+button "deep"'); s.wait(r'text "b.txt"')
+
+
+def files_upload(s):
+    """Files that are chosen go into the folder that was open then."""
+    s.click(r'^(\w+)\s+button "New"'); s.click(r'^(\w+)\s+button "Upload')
+    for name in ("happs.py", "../../Makefile"):
+        s.click(r'^(\w+)\s+text field "Path of a file"'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text=f"{HERE}/{name}")
+        s.click(r'^(\w+)\s+button "Choose files"')
+        if name == "happs.py": s.picture("box")
+    until(lambda: {"happs.py", "Makefile"} <= set(names("papers")), "not both came")
+
+
+def files_hide(s):
+    """More hidden names than a window keeps for the next time: it is said."""
+    s.wait(r'text "deep"'); s.ui("ui_key", keys=["ctrl+a"]); s.wait(r'51 (items )?(selected|picked)|52')
+    s.click(r'^(\w+)\s+button "More actions"'); s.click(r'^(\w+)\s+button "Hide"'); s.wait(r'More is hidden than Files can remember')
+    s.picture("said")
+
+
+def issue_new(s):
+    """A new issue from the board and from an open issue. A name that was typed and left is gone, and nothing asks about it."""
+    s.ui("ui_resize", width=1240, height=1500); time.sleep(0.5)
+    ask("blood_foundry", "issues", "project_create", {"req": {"name": REPO, "description": "", "foundry": REPO}})
+    for t, st in (("Paint", "in_progress"), ("Floor", "closed")): issues("issue_update", sid=issues("issue_create", title=t, body="", labels=["house"], assignees=["Ann"])["sid"], status=st)
+    issues("label_set", name="house", color="#0e8a16", description="")
+    s.click(r'^(\w+)\s+button "To the issues"'); s.click(r'^(\w+)\s+\w+ "Labels"'); s.wait(r'text "house"')
+    s.wait(r'text "1" +at 1\d\d\d'); s.picture("labels")
+    s.click(r'^(\w+)\s+\w+ "Board"'); s.click(r'^(\w+)\s+button "Make a board"'); s.wait(r'"In progress"|#1 In progress'); s.picture("board")
+    s.click(r'^(\w+)\s+button "New issue"')
+    s.click(r'^(\w+)\s+text field "Name or key"'); s.ui("ui_type", text="Bob")
+    s.click(r'^(\w+)\s+button "Cancel"'); s.click(r'^(\w+)\s+button "Leave it"')
+    s.click(r'^(\w+)\s+text "Paint"')
+    s.click(r'^(\w+)\s+button "Edit"'); s.wait(r'Change the issue'); s.click(r'^(\w+)\s+button "Cancel"'); s.gone(r'Leave without saving'); s.gone(r'Change the issue')
+    # A comment that is not added stays with its issue.
+    s.click(r'^(\w+)\s+.*"Write a comment'); s.ui("ui_type", text="Hm")
+    s.click(r'^(\w+)\s+button "New issue"'); s.click(r'^(\w+)\s+text field "A short summary'); s.ui("ui_type", text="Door"); s.click(r'^(\w+)\s+button "Open the issue"')
+    until(lambda: "Door" in [i["title"] for i in issues("issue_list")], "it is not made"); s.wait(r'text "Paint"'); s.wait(r'= "Hm"')
+    fill(s, r'^(\w+)\s+text field "Name or key"', "Cas")
+    s.click(r'^(\w+)\s+button "Delete"'); s.click(r'^(\w+)\s+button "Delete issue"'); s.click(r'^(\w+)\s+text "Door"')
+    s.click(r'^(\w+)\s+button "All issues"'); s.gone(r'Leave without'); s.wait(r'button "New project"')
+
+
+def settings_gone(s):
+    """A repository that is deleted does not ask about its settings."""
+    there = lambda: REPO in [r["name"] for r in ask("blood_foundry", "server", "server_list_repositories")]
+    s.ui("ui_resize", width=1240, height=1500); time.sleep(0.5)
+    fill(s, r'^(\w+)\s+text field "What this repository is for"', "Mine")
+    s.click(r'^(\w+)\s+button "Delete[^"]*…?"', find="Delete"); s.picture("asked")
+    s.click(rf'^(\w+)\s+text field "{REPO}"'); s.ui("ui_type", text=REPO); s.click(r'^(\w+)\s+button "Delete repository" +at \d+,8\d\d')
+    until(lambda: not there(), "it is still there"); s.gone(r'The settings are not saved'); s.wait(r'button "A repository that exists already"')
 
 
 def settings_two(s):
@@ -548,6 +634,12 @@ PARTS = {
     "code_branch": (code_branch, "foundry", f"repo?repo={REPO}"),
     "merges": (merges, "foundry", f"branches?repo={REPO}"),
     "settings_two": (settings_two, "foundry", f"settings?repo={REPO}"),
+    "code_links": (code_links, "foundry", f"repo?repo={REPO}"),
+    "files_links": (files_links, "files", f"main?repo={REPO}&dir=papers&viewing=papers/page.md"),
+    "files_upload": (files_upload, "files", f"main?repo={REPO}&dir=papers"),
+    "files_hide": (files_hide, "files", f"main?repo={REPO}&dir=papers"),
+    "issue_new": (issue_new, "foundry", f"plan?repo={REPO}"),
+    "settings_gone": (settings_gone, "foundry", f"settings?repo={REPO}"),
     "code_page": (code_page, "foundry", f"repo?repo={REPO}&dir=papers"),
     "issue_leave": (issue_leave, "foundry", f"issues?repo={REPO}"),
     "commits": (commits, "foundry", f"commits?repo={REPO}"),
@@ -580,6 +672,10 @@ def main():
             then = repo("repo_list_commits", branch="trunk", limit=1)[0]["hash"]
             repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "code_page", "code_branch", "merges", "settings_two", "branches") else None
             if name == "files_move": ask("blood_foundry", "server", "server_create_repository", {"req": {"name": TWO, "description": ""}})
+            if name.endswith("_links"):
+                for path, text in (("LICENSE", "Free for all\n"), ("README.md", LINKS), ("papers/page.md", LINKS)): write(path, text)
+            if name == "files_hide":
+                for i in range(50): write(f"papers/{i:02}{'x' * 70}.txt", "")
             if name == "code_branch": write("LICENSE", "Free for all\n")
             if name == "files_empty":
                 for path in ("notes.toml", "papers"): repo("repo_trash_file", branch="trunk", path=path)

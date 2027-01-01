@@ -1,6 +1,6 @@
 # Architecture and Performance
 
-**Blood Foundry separates pure repository mechanics (`core/`), the binary RPC server (`server/`), and native UIs (`ui/` and `happs2/`), delivering lower resting memory and faster bulk operations than the Rust implementation while staying byte-for-byte compatible on disk.**
+**Blood Foundry separates pure repository mechanics (`core/`), the binary RPC server (`server/`), and the windows (`happs2/`, for Hero Navigator), delivering lower resting memory and faster bulk operations than the Rust implementation while staying byte-for-byte compatible on disk.**
 
 ## System Map
 
@@ -138,13 +138,14 @@ data = [12, 52, 98, 98, 295, 79]
 
 ## Quality and Compatibility Verification
 
-Blood Foundry is checked across six automated verification layers:
+Blood Foundry is checked across seven automated verification layers:
 
 | Command | Scope |
 |---|---|
 | `make check lint` | Type-checks all packages, validates `lib/` lock against `blood_lib`, checks generated schemas (`gen-check`), and runs `blood lint`. |
 | `make test` | Runs all in-memory unit tests for `core/` and `server/`. |
 | `make test-integration` | Boots an isolated `test_blood_foundry` server behind real `hero_router`, runs 8 concurrent writers, access-control checks, and crash-recovery checks. |
-| `make test-ui` | Launches `hfoundry_ui` in seven parallel headless windows via `blood-ui-mcp` and verifies files, conflicts, Trash, branches, merges, history, issues, Kanban board, settings, and search against the live server. |
+| `make test-happs` | Uses the Foundry and Files apps in Hero Navigator windows without a screen, as a person does, and checks each step against the live server. |
+| `make test-ui` | The same, and launches `hfoundry_ui` in seven parallel headless windows via `blood-ui-mcp` and verifies files, conflicts, Trash, branches, merges, history, issues, Kanban board, settings, and search against the live server. |
 | `make test-compat` | Cross-tests Blood and Rust engines on each other's `db.foundry` files, exports, merges, and SQLite integrity checks. |
 | `make test-compat-big` | Extends cross-engine compatibility to a 421 MB file and 2,000 commits. |

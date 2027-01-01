@@ -30,8 +30,8 @@ Choose the surface that fits your task; all three talk to the same live `blood_f
 
 | Surface | Binary / Entry | Best for |
 |---|---|---|
-| **Hero Navigator (`hnav`)** | `hnav --app services/blood_foundry/happs2/foundry` (and `happs2/files`) | Everyday browsing of repositories, files, issues, commits, branches, sharing, WebSync, and fleet storage inside the Navigator shell. |
-| **Standalone Desktop Window (`hfoundry_ui`)** | `hfoundry_ui [repo]` | GitHub-style native desktop workspace with code editor, conflict resolution, drag-and-drop Kanban board, and keyboard shortcuts (`Cmd+K`, `Cmd+S`). |
+| **Hero Navigator (`hnav`)** | `hnav --app services/blood_foundry/happs2/foundry` (and `happs2/files`) | Everyday browsing of repositories, files, issues, commits, branches, sharing, WebSync, and fleet storage inside the Navigator shell. With an editor, three-way merge, a drag-and-drop Kanban board, and keyboard shortcuts (`Cmd+K`, `Cmd+S`). |
+| **Standalone Desktop Window (`hfoundry_ui`)** | `hfoundry_ui [repo]` | An older window of its own. Foundry in Hero Navigator does all of it. |
 | **Command Line & RPC (`hfoundry`)** | `hfoundry blood_foundry <cmd>` or `/local/blood_foundry/api/<domain>/rpc` | Fast shell workflows, scripting, service lifecycle (`--start`, `--stop`, `--status`), and programmatic integration via `hero_router`. |
 
 ## Core Storage Guarantees

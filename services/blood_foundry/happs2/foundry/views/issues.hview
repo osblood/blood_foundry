@@ -32,6 +32,8 @@ state p_name: string = ""
 state p_desc: string = ""
 # New issue, or the one that is changed (its sid): the dialog and all its fields ("" = not said).
 state n_open: bool = false
+# Another page asks for a new issue: the dialog opens as soon as the projects are known.
+state making: bool = false route
 state n_sid: string = ""
 state n_title: string = ""
 state n_body: string = ""
@@ -123,7 +125,8 @@ action make_project(name: string, desc: string, then_issue: bool) = call blood_f
 action make_issue(at: string, title: string, body: string) = call blood_foundry.issues.issue_create(req={project=at, title=title.trim(), body=body, labels=n_labels, assignees=n_people, milestone_sid=n_mile, priority=json.decode(json.encode(n_prio == "" ? null : n_prio)), issue_type=json.decode(json.encode(n_type == "" ? null : n_type)), scheduling=json.decode(json.encode(n_when == "" ? null : n_when)), due_date=json.decode(json.encode(n_due == "" ? null : day_secs(n_due)))})
     on ok
         reload list
-        set issue = result.sid
+        # Made from an issue with text that is not added yet: that one stays open, or its text would come under this one.
+        if c_body.trim() == "" && i_who.trim() == "": set issue = result.sid
         issue_kept(sid=result.sid, title=title, body=body, said="Opened issue #" + string(result.number))
     on err: toast danger ("Could not open the issue: " + err.message)
 
@@ -150,8 +153,9 @@ action drop_issue = call blood_foundry.issues.issue_delete(req={project=proj, si
     confirm {title="Delete this issue?", effect="It goes for good, with all its comments. An issue that is done can be closed instead.", verb="Delete issue"}
     on ok
         toast success "Deleted the issue"
-        set issue = ""
         set c_body = ""
+        set i_who = ""
+        set issue = ""
         reload list
     on err: toast danger ("Could not delete the issue: " + err.message)
 
@@ -180,6 +184,9 @@ action send_rest = local
             reload list
 
 every 300ms
+    if making && projects.?value.hasValue()
+        set making = false
+        open_new()
     if size(changes) > 0 && sent == size(changes) && !one.loading && !send_next.running
         set changes = []
         set sent = 0
@@ -271,7 +278,16 @@ action shut_dialog = local
         if n_dirty
             set n_leave = true
         else
+            set n_who = ""
             set n_open = false
+
+# A link in a text of an issue is told from the top of the repository. The page Code finds out what it is.
+action follow(href: string) = local
+    do
+        if href.startsWith("#") || href.contains("://")
+            toast "This link cannot be opened here."
+        elif href != ""
+            go repo(repo=repo, open=href)
 
 FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
     RepoHead repo=repo tab="issues"
@@ -362,6 +378,9 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                     else
                         set issue = ""
             Text proj_name tone=mut
+            El style="flex:1"
+            Button "New issue" icon="plus" size=sm
+                on click: open_new()
         match one
             loading
                 Skeleton rows=6
@@ -383,6 +402,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                                 set n_body = it.body
                                 set n_was = it.title + "\n" + it.body
                                 set n_show = false
+                                set n_who = ""
                                 set n_open = true
                         Button "Delete" icon="trash" size=sm tone=danger disabled=drop_issue.running
                             on click: drop_issue()
@@ -405,6 +425,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                                 Note "No description provided."
                             else
                                 Markdown it.body
+                                    on link: follow(href=href)
                         match comments
                             loading
                                 Skeleton rows=3
@@ -426,6 +447,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                                                 on click: remove_comment(csid=c.sid, by=(who(c.author, ui.person.lowerAscii()) == "You" ? "you" : who(c.author, ui.person.lowerAscii())))
                                         Divider
                                         Markdown c.body
+                                            on link: follow(href=href)
                         Card "Add a comment"
                             TextArea value<=>c_body placeholder="Write a comment (Markdown works)…" rows=5
                             Row gap=2 justify=end
@@ -497,6 +519,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                 on change: set n_show = (value == "preview")
         if n_show
             Markdown n_body
+                on link: follow(href=href)
         else
             TextArea value<=>n_body rows=8 label="Description" placeholder="Details, steps to see it happen, or what done looks like. Markdown works."
         if n_sid == ""
@@ -529,6 +552,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
         on cancel: set n_leave = false
         on confirm
             set n_leave = false
+            set n_who = ""
             set n_open = false
     Confirm open=c_leave title="Leave without what you wrote?" effect="It is not added to the issue yet." verb="Leave it"
         on cancel: set c_leave = false

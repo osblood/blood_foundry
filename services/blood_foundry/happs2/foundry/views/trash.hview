@@ -46,7 +46,7 @@ command read_again "Read it again" keys="Mod+R"
     reload listing
 
 FoundryFrame "repo" repo=repo crumb=(repo + " › Trash")
-    RepoHead repo=repo tab="trash"
+    RepoHead repo=repo tab="trash" trashed=size(items)
     Row gap=2 align=center wrap=true
         Note "Files moved to Trash on trunk can be restored here or removed permanently."
         El style="flex:1"

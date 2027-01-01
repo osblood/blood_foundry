@@ -26,7 +26,7 @@ COMMIT  := $(shell [ -z "$$(git status --porcelain 2>/dev/null)" ] && git rev-pa
 
 .DEFAULT_GOAL := help
 include lib.mk
-.PHONY: help gen gen-check pack generator carry build install check lint test test-integration test-ui test-ui-harness ui-qa ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
+.PHONY: help gen gen-check pack generator carry build install check lint test test-integration test-happs test-ui test-ui-harness ui-qa ui install-ui test-compat test-compat-big test-all bench run start stop restart status logs clean push
 
 help: ## Show this list
 	@awk '/^##@/ {printf "\n%s\n", substr($$0, 5)} /^[a-z-]+:.*## / {n = $$1; sub(/:.*/, "", n); d = $$0; sub(/.*## /, "", d); printf "  make %-18s %s\n", n, d}' $(MAKEFILE_LIST)
@@ -111,9 +111,11 @@ ui-qa: ui ## Capture light and dark Foundry QA PNGs and loading strip and valida
 	@$(wildcard $(UI_HOME)/bin/ui-run) target/hfoundry_ui --scene repos_loading --theme dark --size 1280x820 --frames 24 --strip target/snaps/repos_loading_dark_strip.png
 	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("repos_empty","repos_loading","repos_populated","repos_error","repo_code","repo_issues","repo_board") for t in ("light","dark")] + ["target/snaps/repos_loading_light_strip.png", "target/snaps/repos_loading_dark_strip.png"]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1280]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
 
-test-ui: ui ## The window and the two happs, used as a person does, on the foundry that runs here (make run)
-	python3 integration_tests/ui/window.py target/hfoundry_ui
+test-happs: ## The happs Foundry and Files, used as a person does, on the foundry that runs here. Needs hnav
 	python3 integration_tests/ui/happs.py
+
+test-ui: ui test-happs ## The same, and the window hfoundry_ui
+	python3 integration_tests/ui/window.py target/hfoundry_ui
 
 test-compat: carry ## Blood and Rust on the same files (builds Rust the first time)
 	integration_tests/compatibility/run.sh

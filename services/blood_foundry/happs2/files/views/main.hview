@@ -760,7 +760,8 @@ action try_file() = local
             toast error over_note + ": " + txt_name(f_name)
 
 # One file of the Upload box: it follows the call and shows how far it is.
-action put(f: {name: string, mime: string, size: int, data: string, text: string}) = call blood_foundry.repo.repo_write_file(req={repo_name=to_repo, branch="trunk", path=to_under + f.name, content=f.data, encoding="base64", expected_hash="", allow_empty=true})
+# It goes to the folder that was open when it was chosen, also when it has to wait for the one before.
+action put(rn: string, at: string, f: {name: string, mime: string, size: int, data: string, text: string}) = call blood_foundry.repo.repo_write_file(req={repo_name=rn, branch="trunk", path=at + f.name, content=f.data, encoding="base64", expected_hash="", allow_empty=true})
     on ok
         toast ok "Uploaded " + f.name
         reload entries
@@ -785,7 +786,7 @@ action put_small(f: {name: string, mime: string, size: int, data: string, text: 
         if f.size > max_write
             toast error over_note + ": " + f.name
         else
-            put(f=f)
+            put(rn=to_repo, at=to_under, f=f)
 
 # Files dropped: the small ones go, the big ones are named in one notice.
 action send_files(rn: string, at: string, files: [{name: string, mime: string, size: int, data: string}]) = local
@@ -894,6 +895,34 @@ action open_as(rn: string, path: string, kept: string, apps: [string]) = local
                 set viewing = path
                 reload content
                 reload entries
+
+# A link in a page, told from the folder of that page: another file or folder of this repository.
+fn joined(folder: string, href: string) -> string = ((href.startsWith("/") || folder == "" ? "" : folder + "/") + href).split("/").reduce(l, x, [], x == "" || x == "." ? l : x == ".." ? l.slice(0, math.greatest(0, size(l) - 1)) : l + [x]).join("/")
+fn parent_of(p: string) -> string = p.contains("/") ? p.substring(0, p.lastIndexOf("/")) : ""
+action follow(page: string, href: string) = local
+    do
+        if href.startsWith("#") || href.contains("://")
+            toast "This link cannot be opened here."
+        elif trash
+            toast "Restore it to follow its links."
+        elif joined(parent_of(page), href.split("#")[0]) == ""
+            go_to(shared=false, in_trash=false, r=cur, d="")
+        elif href != ""
+            look_at(rn=cur, p=joined(parent_of(page), href.split("#")[0].replace("%20", " ")))
+
+# Whether it is a folder or a file says the folder it is in.
+action look_at(rn: string, p: string) = call blood_foundry.repo.repo_list_files(req={repo_name=rn, branch="trunk", directory=parent_of(p)})
+    on ok
+        if rn == cur
+            if !result.exists(e, e.path == p)
+                toast warning (p + " is not in this folder any more, or never was.")
+            elif result.exists(e, e.path == p && e.is_dir)
+                go_to(shared=false, in_trash=false, r=rn, d=p)
+            else
+                if (base(p).startsWith(".") || base(p).startsWith("_") || (rn + "/" + p) in hidden_ids): set show_hidden = true
+                go_to(shared=false, in_trash=false, r=rn, d=parent_of(p))
+                open_file(id=p, dir_=false)
+    on err: toast error ("Could not open " + p + ": " + err.message)
 
 # Back to the file with text that is not saved.
 action edit_again() = local
@@ -1124,7 +1153,8 @@ action open_file(id: string, dir_: bool) = local
 # Open with…: the app picked, kept for the type when "Always" is ticked.
 action open_chosen(aid: string, path: string) = local
     do
-        if with_always: set open_with = open_with.filter(o, o.ext != ext_of(path)) + [{"ext": ext_of(path), "id": aid}]
+        # The last 40 types: more than about 4000 bytes is not kept for the next time.
+        if with_always: set open_with = (open_with.filter(o, o.ext != ext_of(path)) + [{"ext": ext_of(path), "id": aid}]).slice(math.greatest(0, size(open_with.filter(o, o.ext != ext_of(path))) - 39))
         launch_in(aid=aid, path=path)
 
 # No app here opens it, one in the Happ Store does: install it, then open.
@@ -1540,7 +1570,11 @@ action toggle_hidden() = local
 action hide_items(keys: [string]) = local
     do
         set hidden_ids = hidden_ids + keys.filter(k, !(k in hidden_ids))
+        if too_long(hidden_ids): toast warning "More is hidden than Files can remember. What you hid now shows again after Files is closed. Unhide some to make room."
         set sel = []
+
+# What a window keeps for the next time is a text of at most 4000 bytes.
+fn too_long(l: [string]) -> bool = size(text.bytes(l.join("\",\""))) + 4 > 4000
 
 action unhide_items(keys: [string]) = local
     do
@@ -1740,6 +1774,7 @@ AppShell clock=ui.clock app="files"
                                 CodeEditor value<=>e_text lang=ext_of(e_path) rows=18
                             elif held_path == v.id and held_utf8 and ext_of(v.id) in ["md", "markdown"] and !md_source
                                 Markdown held_text
+                                    on link: follow(page=v.id, href=href)
                             elif held_path == v.id and held_utf8 and held_text == ""
                                 Note (can_edit ? "This file is empty. Edit puts text in it." : "This file is empty.")
                             elif held_path == v.id and held_utf8
@@ -2333,7 +2368,7 @@ AppShell clock=ui.clock app="files"
                 if size(held) > 0
                     Text ((size(held) == 1 ? held.map(f, f.name).first().orValue("") : string(size(held)) + " files: " + text.middle(held.map(f, f.name).join(", "), 120)) + (save_in == "" && size(put_names) > 0 ? ". Pick the folder they go into." : "."))
                 elif !at_top || save_in != ""
-                    Upload text="Choose files" hint=(ui.form == "phone" ? "Each file shows how far it is." : "Or drop them on the box. Each file shows how far it is.")
+                    Upload text="Choose files" multiple=true hint=(ui.form == "phone" ? "Each file shows how far it is." : "Or drop them on the box. Each file shows how far it is.")
                         on file: put_small(f=file)
                 slot actions
                     if size(held) > 0

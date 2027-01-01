@@ -6,7 +6,7 @@ server that has the contract of the Rust one, and a client for it.
 ```bash
 make run                                # build, install and start it, under hero_proc
 hfoundry blood_foundry list      # the repositories it serves
-make install-ui && hfoundry_ui       # the window
+hnav --app services/blood_foundry/happs2/foundry    # the window; happs2/files is Files
 make                                    # everything else
 ```
 
@@ -16,9 +16,10 @@ make                                    # everything else
 | `server/` | `blood_foundry`, the server. `gen/` is made from `services/hero_foundry/oschemas` |
 | `client/` | the typed client, and a small command line |
 | `server/` | `hfoundry`: the server and the command line (`--server`, `--start`, `--status`, and the commands for people) |
-| `ui/` | `hfoundry_ui`: the window only, with BloodHeroUI. It never starts the server |
+| `services/blood_foundry/happs2/` | the windows, for Blood Navigator: `foundry` (repositories, branches, issues) and `files` (the same files as folders) |
+| `ui/` | `hfoundry_ui`: an older window of its own, with BloodHeroUI. It goes: the happ `foundry` does all of it |
 | `services/` | the contracts, copied from `hero_foundry` |
-| `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `ui`: the window, on the service that runs |
+| `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `ui`: the windows, on the service that runs |
 | `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, always the newest of the branch |
 
 The server listens on `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` and keeps its
@@ -92,6 +93,7 @@ Not in Blood yet: the HTTP addresses `/api/files` and `/api/repos`, `.hfignore`,
 ```bash
 make check lint test    # needs nothing that runs
 make test-integration   # the Blood server and client, with the real hero_router
+make test-happs         # the happs Foundry and Files, in a window without a screen, on the service that runs
 make test-compat        # Blood and Rust on each other's files; needs hero_foundry beside this repo
 make test-compat-big    # the same, and a file of 421 MB and 2000 commits
 ```

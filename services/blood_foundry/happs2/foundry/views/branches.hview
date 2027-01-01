@@ -32,6 +32,7 @@ state m_seen: string = ""
 state m_conflicts: bool = false
 state m_files: [{path: string, status: string, conflict: bool}] = []
 state m_done: string = ""
+state m_done_in: string = ""
 state m_base: string = ""
 state m_tip: string = ""
 state m_ahead: [{hash: string, message: string, author: string, timestamp: string}] = []
@@ -121,8 +122,10 @@ action ahead_from(f: string, i: string, there: [string]) = call blood_foundry.re
         elif m_from != m_into
             ahead_into(f=m_from, i=m_into)
 let previewed = m_seen == pair && m_seen != ""
-# No file would change: the commit that makes a branch is no change of its own.
-let nothing = previewed && size(m_files) == 0
+# All that the source has is in the target already.
+let nothing = previewed && m_base == m_tip
+# It has commits that are not there, and no file changes by them.
+let only_commits = previewed && !nothing && size(m_files) == 0
 
 action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name=repo, name=t})
     on ok: go repo(repo=repo, commit=result.commit, of_tag=t)
@@ -168,6 +171,7 @@ action merge = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, 
         set m_seen = ""
         set m_files = []
         set m_done = result.commit
+        set m_done_in = m_into
         if result.commit == ""
             toast (m_into + " has every change of " + m_from + " already. Nothing was merged.")
         else
@@ -270,7 +274,10 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                             set m_into = value
                             look()
                 Field "A file changed on both sides"
-                    Select options=["fail", "ours", "theirs", "markers"] labels=["Stop the merge", "Keep the target's", "Take the source's", "Keep both, marked"] value<=>m_policy width="200px"
+                    Select options=["fail", "ours", "theirs", "markers"] labels=["Stop the merge", "Keep the target's", "Take the source's", "Keep both, marked"] value=m_policy width="200px"
+                        on change
+                            set m_policy = value
+                            look()
                 Field "Message (optional)"
                     TextInput value<=>m_message placeholder=("Merge " + (m_from != "" ? m_from : "…") + " into " + m_into)
             Row gap=2 align=center wrap=true
@@ -287,9 +294,11 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                 elif previewed && m_conflicts && m_policy == "fail"
                     Text "Some files changed on both sides: choose what to do with them, or merge by hand." tone=warn size=12
             if m_done != ""
-                Alert ("Merged. The merge commit is " + m_done.substring(0, m_done.size() > 10 ? 10 : m_done.size()) + ".") tone=success
+                Alert ("Merged into " + m_done_in + ".") tone=success
+                    Link ("Merge commit " + short(m_done))
+                        on click: go commits(repo=repo, branch=m_done_in, commit=m_done)
             if previewed
-                Alert (m_conflicts ? "Some files changed on both sides." : nothing ? "Nothing to merge: the target already has every change." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
+                Alert (m_conflicts ? "Some files changed on both sides." : nothing ? "Nothing to merge: the target already has every change." : only_commits ? "No file changes: only the commits below come into the target." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
                 if size(m_ahead) > 0
                     Row gap=2 align=center
                         Text (string(size(m_ahead)) + (size(m_ahead) == 1 ? " commit" : " commits") + " of " + m_from + " that " + m_into + " has not") weight=medium

@@ -14,52 +14,40 @@ Each repository can host one or more **Projects**. Because every issue mutation 
 | **Labels & Milestones** | Color-coded tags and release milestones used to filter lists and organize sprints. |
 | **Kanban Boards** | Visual column views (**Backlog**, **In Progress**, **Review**, **Done**) backed by live issue state. |
 
-## Working in the Native `hfoundry_ui` Desktop Window
+## The Board and the Other Pages of Foundry
 
-While Hero Navigator's **Foundry** app gives you the full Issues list and comment thread, the standalone **`hfoundry_ui`** desktop window (built with BloodHeroUI) adds a full GitHub-style developer workspace including a drag-and-drop **Kanban Board**, inline code editor, and three-way merge workbench.
+The **Issues** tab of a repository has four pages: **Issues**, **Board**, **Milestones**, and **Labels**. On the board every issue is a card with its number, title, assignees, milestone, due day, and colored labels; a card in progress says so. Drag a card to another column, or move it with `Option + Arrow`. The column of a card does not change whether the issue is open.
 
-<!-- mdbooklet:image width="100%" align="center" caption="Standalone hfoundry_ui desktop window displaying the Atlas Notes Kanban board with color-coded labels and status columns" -->
-![Standalone hfoundry_ui desktop window showing Kanban board](../img/04_hfoundry_ui_board.png)
+<!-- mdbooklet:image width="100%" align="center" caption="Kanban board of a repository in Hero Navigator (hnav), with assignees and colored labels on the cards" -->
+![Kanban board in the Foundry app](../img/04_board.png)
 
-Launch `hfoundry_ui` from any terminal:
+**New issue** is at the top of every page of a repository, and in the search (`Cmd+K`). A link in an issue or a comment, such as `[notes](docs/notes.md)`, is told from the top of the repository and opens that file or folder.
 
-```bash
-hfoundry_ui                  # opens the all-repositories list
-hfoundry_ui atlas_notes      # opens directly into atlas_notes
-```
-
-`hfoundry_ui` is a pure client window — it never starts or stops the background server on its own. If the service is offline, it displays a clear status banner so you can start it with `hfoundry --start`.
-
-### Pages and Keyboard Shortcuts in `hfoundry_ui`
+### Pages and Keyboard Shortcuts
 
 <!-- mdbooklet:avoid-break-start -->
 
 | Page | Capabilities |
 |---|---|
 | **Repositories** | Search, sort, create, import, register, and delete repositories. |
-| **Code** | Browse any branch, tag, or commit; syntax-highlighted viewer; Markdown renderer; inline edit, rename, copy, upload, and download. |
-| **Issues & Board** | Filter by status, label, milestone, priority, or assignee; drag cards between Kanban columns (or move with `Option + Arrow`). |
-| **Merge** | Inspect incoming branch changes, preview conflicts, choose resolution per file, and commit the merge. |
-| **Commits & Branches** | Read line-by-line diffs; create and delete branches and tags. |
-| **Trash & Settings** | Restore or empty deleted files; manage description, access control, commit signing, sync peers, and export. |
+| **Code** | Browse any branch, tag, or commit; syntax-highlighted viewer; Markdown renderer; edit, rename, copy, upload (several files at once), and download. |
+| **Issues & Board** | Filter by status, label, milestone, priority, or kind; drag cards between Kanban columns. |
+| **Commits** | By day; line-by-line changes of one commit; the files as they were then. |
+| **Branches and tags** | Create and delete branches and tags; see what a merge would do, choose what happens with a file changed on both sides, and merge. |
+| **Sync, Access, Trash & Settings** | Sync with other Heroes, say who may read or change, restore or empty deleted files, description, commit signing, and export. |
 
 <!-- mdbooklet:avoid-break-end -->
 
 | Shortcut (macOS / Linux) | Action |
 |---|---|
-| `Cmd+K` / `Ctrl+K` | Open command palette to jump across files, repositories, and pages |
-| `Cmd+S` / `Ctrl+S` | Commit the file currently open in the editor |
-| `Cmd+R` / `Ctrl+R` | Reload the current view from the server |
-| `Cmd+[` and `Cmd+]` | Navigate back and forward through visited views |
+| `Cmd+K` / `Ctrl+K` | Search pages, repositories, and the files of the open repository |
+| `Cmd+S` / `Ctrl+S` | Save the file that is open in the editor, as a commit |
+| `Cmd+Enter` / `Ctrl+Enter` | Save the issue, or add the comment, that is being written |
+| `Cmd+R` / `Ctrl+R` | Read the page again from the server |
+| `Cmd+[` and `Cmd+]` | Back and forward through the pages that were open |
 
-### Safety Guards and Window Settings
+### What Is Asked Before Something Is Lost
 
-`hfoundry_ui` protects against accidental data loss by asking for confirmation before navigating away with unsaved edits, saving an empty file, overwriting a file changed concurrently by someone else, or deleting a repository (which requires typing the repository name).
-
-| Environment variable | Default | Purpose |
-|---|---|---|
-| `FOUNDRY_SERVICE` | `blood_foundry` | Connect the window to a differently named Foundry service instance. |
-| `FOUNDRY_DOWNLOADS` | `~/Downloads` | Destination folder when downloading files from a repository. |
-| `HERO_THEME_ENV` | `~/.config/hero-blood/theme.env` | Light or dark, one setting for all Blood windows. |
+Foundry asks before you leave a page with unsaved text, save a file empty, write over a file that someone else changed meanwhile, or delete a repository (its name must be typed).
 
 <!-- mdbooklet:page-break -->

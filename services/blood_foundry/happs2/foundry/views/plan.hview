@@ -50,6 +50,8 @@ let board_of = boards.?value.orValue([]).map(b, {sid=b.sid, title=b.title, colum
 fn column_of(b: {sid: string, columns: [string]}, board_sid: string, column: string, status: string) -> string = board_sid == b.sid && column in b.columns ? column : status == "closed" ? b.columns.last().orValue("") : status == "in_progress" && size(b.columns) > 2 ? b.columns[1] : b.columns.first().orValue("")
 fn day_secs(d: string) -> int = d == "" ? 0 : int(timestamp(d + "T00:00:00Z"))
 fn day_of(n: int) -> string = n == 0 ? "" : string(timestamp(n)).substring(0, 10)
+# Who it is: you, or someone by the short form of their key (the one wording every app uses).
+fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
 fn hex(c: string) -> string = c == "" ? "default" : c.startsWith("#") ? c : "#" + c
 let colors = ["#d73a4a", "#e99695", "#f9d0c4", "#fbca04", "#0e8a16", "#4cc38a", "#1d76db", "#9cc0ff", "#7461ee", "#d4c5f9", "#6b7280", "#111827"]
 
@@ -161,25 +163,37 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             EmptyState "There is no board yet" icon="columns_2" sub="A board shows in which state every issue is, in columns from start to done." action="Make a board"
                 on action: make_board()
         for b in board_of key b.sid max 1
-            Board cards.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), at=i.updated_at, mile=miles.?value.orValue([]).filter(m, m.sid == i.milestone_sid).map(m, m.title).first().orValue(""), people=i.assignees.map(a, a.size() > 16 ? a.substring(0, 8) + "…" : a).join(", "), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=124 min_h=380
+            Board cards.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels.map(n, {name=n, color=hex(labels.?value.orValue([]).filter(l, l.name == n).map(l, l.color).first().orValue(""))}), due=day_of(i.?due_date.orValue(0)), at=i.updated_at, mile=miles.?value.orValue([]).filter(m, m.sid == i.milestone_sid).map(m, m.title).first().orValue(""), people=i.assignees.map(a, who(a, ui.person.lowerAscii())), closed=(string(i.status) == "closed"), busy=(string(i.status) == "in_progress"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=124 min_h=380
                 on move: move(sid=key, board=b.sid, column=column)
                 on select: go issues(repo=repo, project=proj, issue=key)
                 head name
-                    Row gap=2 pad_x=1.5 height=30 width="fill" align=center
+                    Row gap=2 pad_x=1.5 height=30 width="fill" align=center radius=6 bg=(over ? "accent" : "default")
                         Text name weight=medium size=13.5
                         Text string(size(cards.filter(i, column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status)) == name))) size=12.5 tone=mut
                 item c
                     Column gap=1 width="fill"
                         Row gap=1.5 align=center width="fill"
                             Icon (c.closed ? "check" : "circle") size=13
-                            Text ("#" + string(c.number)) tone=mut size=12 fill=true
+                            Text ("#" + string(c.number)) tone=mut size=12
+                            Row fill=true
+                                if c.busy
+                                    Text "In progress" tone=info size=12
                             if c.due != ""
                                 Text c.due size=12 tone=(!c.closed && c.due < ui.today ? "danger" : "mut")
                         Text c.title size=13.5 nowrap=true
-                        Text ([c.people, c.mile].filter(x, x != "").join(" · ")) size=12 tone=mut nowrap=true
+                        Row gap=1.5 align=center width="fill" height=20
+                            for p in c.people key p max 2
+                                Avatar p size=20
+                            Text ([c.people.join(", "), c.mile].filter(x, x != "").join(" · ")) size=12 tone=mut nowrap=true
                         Time at=c.at
                         if size(c.labels) > 0
-                            Text c.labels.join(", ") size=12 tone=mut nowrap=true
+                            Row gap=1.5 align=center width="fill"
+                                for l in c.labels key l.name max 3
+                                    Row gap=1 align=center
+                                        Box width=8 height=8 radius=4 bg=l.color
+                                        Text l.name size=12 tone=mut nowrap=true
+                                if size(c.labels) > 3
+                                    Text ("+" + string(size(c.labels) - 3)) size=12 tone=mut
         if size(board_of) > 0
             Note "Drag a card to another column, or move it with Option and an arrow key. The column of a card does not change whether the issue is open."
     elif part == "milestones"
@@ -239,8 +253,8 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                         Text l.name weight=medium
                 Col "About" by=l.description
                     Text l.description tone=mut
-                Col "Issues" width="90px" align=right
-                    Text string(size(all.filter(i, l.name in i.labels))) tone=mut
+                Col "Open issues" width="110px" align=right
+                    Text string(size(all.filter(i, string(i.status) != "closed" && l.name in i.labels))) tone=mut
                 Col "" width="150px" align=right sort=false
                     Row gap=1 justify=end
                         Button "Edit" size=sm

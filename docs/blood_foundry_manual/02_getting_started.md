@@ -1,6 +1,6 @@
 # Getting Started
 
-**Start `blood_foundry`, open it in Hero Navigator (`hnav`) or `hfoundry_ui`, create your first repository, and sync it with Git or another Hero in five minutes.**
+**Start `blood_foundry`, open it in Hero Navigator (`hnav`), create your first repository, and sync it with Git or another Hero in five minutes.**
 
 ## Prerequisites and Service Check
 
@@ -32,12 +32,6 @@ The left sidebar lists **Repositories**, your individual repositories, and **Adm
 
 ```bash
 hnav --app services/blood_foundry/happs2/files --light
-```
-
-To open the standalone desktop window directly on one repository, run:
-
-```bash
-hfoundry_ui atlas_notes
 ```
 
 ### Step 2: Create a Repository and Browse Files

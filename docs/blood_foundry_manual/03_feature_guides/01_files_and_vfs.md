@@ -4,11 +4,11 @@
 
 ## Everyday File Operations
 
-Whether you work in Hero Navigator's **Foundry** app, the **Files** app, or `hfoundry_ui`, file changes go through the same repository engine:
+Whether you work in Hero Navigator's **Foundry** app or the **Files** app, file changes go through the same repository engine:
 
-- **Read & render:** Source files display with line numbers and syntax highlighting; Markdown files render as formatted pages with a one-click toggle to view raw source.
+- **Read & render:** Source files display with line numbers and syntax highlighting; Markdown files render as formatted pages with a one-click toggle to view raw source. A link to another file or folder of the repository opens it.
 - **Create, edit, duplicate & move:** Rename or move individual files and entire folders without copying underlying blob content.
-- **Optimistic conflict protection:** When editing a file in `hfoundry_ui`, Foundry checks whether another commit modified the file since you opened it. If it changed, your save is paused and you choose **Take their version** or **Write mine over it**.
+- **Optimistic conflict protection:** When you edit a file, Foundry checks whether another commit modified the file since you opened it. If it changed, your save is paused and you choose **Take their version** or **Write mine over it**.
 - **Safe Trash and Restore:** Moving a file to Trash removes it from the active branch while preserving its original path and metadata under **Trash**. Restore puts the file back (refusing silently to overwrite if a new file already sits at that path), or **Empty trash** clears deleted items.
 
 ## Automatic Staging and Batch Commits

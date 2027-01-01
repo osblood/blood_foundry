@@ -71,9 +71,16 @@ action put(desc: string, branch: string) = call blood_foundry.repo.repo_set_sett
         reload settings
     on err: toast danger ("Could not save the settings: " + err.message)
 
+# The repository is gone from here: nobody has to be asked about its settings.
+action unchanged = local
+    do
+        set f_desc = b_desc
+        set f_branch = b_branch
+
 action remove = call blood_foundry.server.server_delete_repository(repo_name=repo)
     on ok
         set deleting = false
+        unchanged()
         toast success ("Deleted the repository " + repo)
         go main
     on err
@@ -103,6 +110,7 @@ action rebuild = call blood_foundry.repo.repo_rebuild_metadata(repo_name=repo)
 action leave = call blood_foundry.server.server_unregister_repository(repo_name=repo)
     on ok
         set leaving = false
+        unchanged()
         toast success (repo + " is out of the list. Its files stay on disk.")
         go main
     on err
