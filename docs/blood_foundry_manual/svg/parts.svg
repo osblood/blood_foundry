@@ -1,23 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="Windows and the command line call the server straight, scripts and agents through the router. The server keeps each repository in one file, and brings it to another Hero through the router">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="The Navigator and the command line call the server straight, scripts and agents through the router. The server keeps each repository in one file, and brings it to another Hero through the router">
 <defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
 <rect width="960" height="440" fill="#0a0a0a"/>
 <rect x="20" y="20" width="111" height="24" fill="#ff4258"/>
 <text x="28" y="37" font-size="14" fill="#0a0a0a" font-weight="600">WHO USES IT</text>
-<rect x="20" y="54" width="200" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="32" y="79" font-size="15" fill="#f4f1ee" font-weight="600">The Navigator</text>
-<text x="32" y="102" font-size="13" fill="#c9c3bc">Foundry and Files</text>
-<rect x="240" y="54" width="200" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="252" y="79" font-size="15" fill="#f4f1ee" font-weight="600">hfoundry_ui</text>
-<text x="252" y="102" font-size="13" fill="#c9c3bc">a window of its own</text>
-<rect x="460" y="54" width="200" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
-<text x="472" y="79" font-size="15" fill="#f4f1ee" font-weight="600">hfoundry</text>
-<text x="472" y="102" font-size="13" fill="#c9c3bc">the command line</text>
+<rect x="20" y="54" width="310" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="32" y="79" font-size="15" fill="#f4f1ee" font-weight="600">The Navigator: hnav</text>
+<text x="32" y="102" font-size="13" fill="#c9c3bc">the apps Foundry and Files</text>
+<rect x="350" y="54" width="310" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="362" y="79" font-size="15" fill="#f4f1ee" font-weight="600">hfoundry</text>
+<text x="362" y="102" font-size="13" fill="#c9c3bc">the command line</text>
 <rect x="725" y="54" width="215" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
 <text x="737" y="79" font-size="15" fill="#f4f1ee" font-weight="600">Scripts and agents</text>
 <text x="737" y="102" font-size="13" fill="#c9c3bc">also a network drive</text>
-<polyline points="120,116 120,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<polyline points="340,116 340,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
-<polyline points="560,116 560,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="175,116 175,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="505,116 505,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
 <polyline points="832,116 832,156" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
 <rect x="20" y="158" width="640" height="102" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
 <text x="32" y="183" font-size="15" fill="#f4f1ee" font-weight="600">The server: hfoundry</text>
