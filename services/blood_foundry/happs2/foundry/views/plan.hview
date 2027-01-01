@@ -45,6 +45,7 @@ let board_of = boards.?value.orValue([]).map(b, {sid=b.sid, title=b.title, colum
 fn column_of(b: {sid: string, columns: [string]}, board_sid: string, column: string, status: string) -> string = board_sid == b.sid && column in b.columns ? column : status == "closed" ? b.columns.last().orValue("") : status == "in_progress" && size(b.columns) > 2 ? b.columns[1] : b.columns.first().orValue("")
 fn day_secs(d: string) -> int = d == "" ? 0 : int(timestamp(d + "T00:00:00Z"))
 fn day_of(n: int) -> string = n == 0 ? "" : string(timestamp(n)).substring(0, 10)
+fn hex(c: string) -> string = c == "" ? "default" : c.startsWith("#") ? c : "#" + c
 let colors = ["#d73a4a", "#e99695", "#f9d0c4", "#fbca04", "#0e8a16", "#4cc38a", "#1d76db", "#9cc0ff", "#7461ee", "#d4c5f9", "#6b7280", "#111827"]
 
 action make_board = call blood_foundry.issues.board_set(req={project=proj, title="Board", description="", state="open", columns=[]})
@@ -109,6 +110,13 @@ action drop_label(sid: string, name: string) = call blood_foundry.issues.label_d
         reload labels
     on err: toast danger ("Could not delete the label: " + err.message)
 
+command read_again "Read it again" keys="Mod+R"
+    reload projects
+    reload list
+    reload boards
+    reload miles
+    reload labels
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
     RepoHead repo=repo tab="issues"
     PlanTabs repo=repo project=proj on=part
@@ -127,7 +135,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             EmptyState "There is no board yet" icon="columns_2" sub="A board shows in which state every issue is, in columns from start to done." action="Make a board"
                 on action: make_board()
         for b in board_of key b.sid max 1
-            Board all.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=84 min_h=380
+            Board all.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), at=i.updated_at, mile=miles.?value.orValue([]).filter(m, m.sid == i.milestone_sid).map(m, m.title).first().orValue(""), people=i.assignees.map(a, a.size() > 16 ? a.substring(0, 8) + "…" : a).join(", "), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=124 min_h=380
                 on move: move(sid=key, board=b.sid, column=column)
                 on select: go issues(repo=repo, project=proj, issue=key)
                 head name
@@ -142,6 +150,8 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                             if c.due != ""
                                 Text c.due size=12 tone=(!c.closed && c.due < ui.today ? "danger" : "mut")
                         Text c.title size=13.5 nowrap=true
+                        Text ([c.people, c.mile].filter(x, x != "").join(" · ")) size=12 tone=mut nowrap=true
+                        Time at=c.at
                         if size(c.labels) > 0
                             Text c.labels.join(", ") size=12 tone=mut nowrap=true
         if size(board_of) > 0
@@ -199,7 +209,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             Table labels.?value.orValue([]) as l key=l.sid search=false page_size=100
                 Col "Label" by=l.name
                     Row gap=2 align=center
-                        Box width=12 height=12 radius=6 bg=(l.color != "" ? l.color : "default")
+                        Box width=12 height=12 radius=6 bg=hex(l.color)
                         Text l.name weight=medium
                 Col "About" by=l.description
                     Text l.description tone=mut
@@ -212,13 +222,13 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                                 set l_sid = l.sid
                                 set l_name = l.name
                                 set l_desc = l.description
-                                set l_color = l.color
+                                set l_color = (l.color == "" ? "" : hex(l.color))
                                 set l_open = true
                         IconButton "trash" label=("Delete label " + l.name)
                             on click: drop_label(sid=l.sid, name=l.name)
                 empty
                     EmptyState "There are no labels" icon="tag" sub="A label is a word that several issues share, such as “design”."
-    Modal (m_sid == "" ? "New milestone" : "Change the milestone") open=m_open width=520
+    Modal (m_sid == "" ? "New milestone" : "Change the milestone") open=m_open width=520 dismiss=false
         on close: set m_open = false
         Field "Title"
             TextInput value<=>m_title placeholder="First version" focus=true
@@ -235,7 +245,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                 on click: set m_open = false
             Button "Save" tone=primary disabled=(m_title.trim() == "" || save_mile.running)
                 on click: save_mile()
-    Modal (l_sid == "" ? "New label" : "Change the label") open=l_open width=480
+    Modal (l_sid == "" ? "New label" : "Change the label") open=l_open width=480 dismiss=false
         on close: set l_open = false
         Field "Name" error=(labels.?value.orValue([]).exists(l, l.name == l_name.trim() && l.sid != l_sid) ? "There is a label with this name already." : "") hint=(l_sid != "" ? "Issues that have the old name keep it." : "")
             TextInput value<=>l_name placeholder="design" focus=true

@@ -13,6 +13,7 @@ use blood_foundry.repo
 state creating: bool = false route
 state c_name: string = ""
 state c_desc: string = ""
+state c_readme: bool = true
 # The repository Delete asks about ("" = none).
 state deleting: string = ""
 # One that is there already: "file" (an exported file), "disk" (a path on this Hero) or "" (closed).
@@ -24,6 +25,8 @@ state order: string = "name" keep
 # Descriptions, found one repository after the other: the names answered so far and their text.
 state desc_k: [string] = []
 state desc_t: [string] = []
+# The ones that everybody can read.
+state open_k: [string] = []
 state describing: bool = false
 
 query repos = blood_foundry.server.server_list_repositories()
@@ -42,26 +45,44 @@ let name_ok = c_name.trim().matches("^[A-Za-z0-9_-]{1,64}$")
 
 # Descriptions live in each repository's settings (.foundry/settings.toml): one call each.
 action scan_desc(list: [string]) = call blood_foundry.repo.repo_get_settings(repo_name=list.first().orValue(""))
-    on ok
-        set desc_k = desc_k + [list.first().orValue("")]
-        set desc_t = desc_t + [result.description]
-        if size(list) > 1: scan_desc(list=list.slice(1, size(list)))
-        if size(list) <= 1: set describing = false
-    on err
-        set desc_k = desc_k + [list.first().orValue("")]
-        set desc_t = desc_t + [""]
+    on ok: scan_open(list=list, desc=result.description)
+    on err: scan_open(list=list, desc="")
+
+# And whether everybody can read it.
+action scan_open(list: [string], desc: string) = call blood_foundry.repo.repo_get_users(repo_name=list.first().orValue(""))
+    on ok: scanned(list=list, desc=desc, yes=result.?public_read.orValue(false))
+    on err: scanned(list=list, desc=desc, yes=false)
+
+action scanned(list: [string], desc: string, yes: bool) = local
+    do
+        set desc_k = desc_k + [list[0]]
+        set desc_t = desc_t + [desc]
+        if yes: set open_k = open_k + [list[0]]
         if size(list) > 1: scan_desc(list=list.slice(1, size(list)))
         if size(list) <= 1: set describing = false
 
 action create = call blood_foundry.server.server_create_repository(req={name=c_name.trim(), description=c_desc.trim()})
     on ok
+        if c_readme
+            first_file(name=result.name, text="# " + result.name + "\n" + (c_desc.trim() == "" ? "" : "\n" + c_desc.trim() + "\n"))
+        else
+            made(name=result.name)
+    on err: toast danger ("Could not make the repository: " + err.message)
+
+action first_file(name: string, text: string) = call blood_foundry.repo.repo_write_file(req={repo_name=name, branch="trunk", path="README.md", content=text, encoding="utf-8", expected_hash=""})
+    on ok: made(name=name)
+    on err
+        toast warning ("The repository is made, but its README was not written: " + err.message)
+        made(name=name)
+
+action made(name: string) = local
+    do
         set creating = false
         set c_name = ""
         set c_desc = ""
-        toast success ("Made the repository " + result.name)
+        toast success ("Made the repository " + name)
         reload repos
-        go repo(repo=result.name)
-    on err: toast danger ("Could not make the repository: " + err.message)
+        go repo(repo=name)
 
 action import_file = call blood_foundry.repo.repo_import(req=json.decode(json.encode({file=b_file.data}.merge(b_name.trim() == "" ? {} : {repo_name=b_name.trim()}))))
     on ok
@@ -102,6 +123,7 @@ every 2s
         set describing = true
         set desc_k = []
         set desc_t = []
+        set open_k = []
         if size(names) > 0: scan_desc(list=names)
         if size(names) == 0: set describing = false
 
@@ -144,6 +166,9 @@ FoundryFrame "repos" crumb="Repositories"
                 Time at=r.?last_change_unix.orValue(0) never="No changes yet"
             Col "Whose" width="170px" filter=true by=kind_of(r.shared_from, r.?is_system.orValue(false), r.?is_default.orValue(false))
                 Text kind_of(r.shared_from, r.?is_system.orValue(false), r.?is_default.orValue(false)) tone=mut
+            Col "Seen by" width="100px" filter=true by=(!(r.name in desc_k) ? "" : r.name in open_k ? "Public" : "Private")
+                if r.name in desc_k
+                    Pill (r.name in open_k ? "Public" : "Private") tone=(r.name in open_k ? "warning" : "neutral")
             Col "Access" width="110px" filter=true by=(r.read_write ? "Can change" : "Read only")
                 Pill (r.read_write ? "Can change" : "Read only") tone=(r.read_write ? "success" : "neutral")
             Col "" width="56px" sort=false
@@ -156,7 +181,7 @@ FoundryFrame "repos" crumb="Repositories"
                         MenuItem "Settings" icon="settings"
                             on click: go settings(repo=r.name)
                         MenuSeparator
-                        MenuItem "Delete…" icon="trash" tone=danger disabled=(r.shared_from != "" || r.?is_default.orValue(false))
+                        MenuItem "Delete…" icon="trash" tone=danger
                             on click: set deleting = r.name
             empty
                 EmptyState "No repositories yet" icon="code" sub="A repository keeps files with their whole history. Make one to start." action="New repository"
@@ -167,12 +192,13 @@ FoundryFrame "repos" crumb="Repositories"
             TextInput value<=>c_name placeholder="my_notes" focus=true
         Field "Description (optional)" hint="One line on what it holds."
             TextInput value<=>c_desc placeholder="What this repository is for"
+        Checkbox "Add a README file" value<=>c_readme
         slot actions
             Button "Cancel"
                 on click: set creating = false
             Button "Make the repository" tone=primary disabled=(!name_ok || create.running)
                 on click: create()
-    Confirm open=(deleting != "") title=("Delete " + deleting + "?") effect="The repository, every file in it and its whole history are deleted from this Hero. Copies other Heroes keep stay theirs. This cannot be undone." object=[["Repository", deleting]] verb="Delete repository" type=deleting
+    Confirm open=(deleting != "") title=("Delete " + deleting + "?") effect=("The repository, every file in it and its whole history are deleted from this Hero. Copies other Heroes keep stay theirs. This cannot be undone." + (every_one.exists(r, r.name == deleting && r.?is_default.orValue(false)) ? " It is the default of this Hero: services can keep their data in it." : "")) object=[["Repository", deleting]] verb="Delete repository" type=deleting
         on confirm: remove(n=deleting)
         on cancel: set deleting = ""
     Modal (bring == "file" ? "Import a file" : "Register a repository") open=(bring != "") width=560

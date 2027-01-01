@@ -9,10 +9,8 @@ import "widgets/frame"
 use blood_foundry.server
 use blood_foundry.websync
 
-# The remote last checked, and what it answered (its name, and the words).
-state probed: string = ""
-state probe_said: string = ""
-state probe_ok: bool = false
+# What every remote answered that was checked.
+state told: [{name: string, ok: bool, said: string}] = []
 # Add remote dialog.
 state r_open: bool = false
 state r_name: string = ""
@@ -37,14 +35,8 @@ let cap = stats.?value.?capacity_bytes.orValue(0)
 let rows = repos.?value.orValue([])
 
 action probe(n: string) = call blood_foundry.server.server_probe_remote(name=n)
-    on ok
-        set probed = n
-        set probe_ok = result.reachable
-        set probe_said = result.reachable ? "Answers: " + result.service + " " + result.version : "Does not answer."
-    on err
-        set probed = n
-        set probe_ok = false
-        set probe_said = "Could not check it: " + err.message
+    on ok: set told = told.filter(t, t.name != n) + [{name=n, ok=result.reachable, said=(result.reachable ? "Answers: " + result.service + " " + result.version : "Does not answer" + (result.error != "" ? ": " + result.error : "."))}]
+    on err: set told = told.filter(t, t.name != n) + [{name=n, ok=false, said="Could not check it: " + err.message}]
 
 action save_remote = call blood_foundry.server.server_set_remote(req={name=r_name.trim(), mycelium_pubkey=r_pubkey.trim(), foundry_fingerprint=r_fp.trim(), description=r_desc.trim()})
     on ok
@@ -63,6 +55,13 @@ action remove_remote(n: string) = call blood_foundry.server.server_remove_remote
         toast success ("Removed remote " + n)
         reload remotes
     on err: toast danger ("Could not remove remote: " + err.message)
+
+command read_again "Read it again" keys="Mod+R"
+    reload stats
+    reload repos
+    reload ping
+    reload remotes
+    reload sessions
 
 FoundryFrame "fleet" crumb="Fleet and storage"
     PageHead "Fleet and storage" sub="Foundry on this Hero as a whole."
@@ -103,13 +102,13 @@ FoundryFrame "fleet" crumb="Fleet and storage"
         Note "Other Heroes' Foundries this one knows, by their network key. A remote can be picked when a repository is synced."
         LoadError of=remotes title="Could not read the remotes" method="blood_foundry.server.server_list_remotes" retry=true
             on retry: reload remotes
-        if probed != ""
-            Alert (probed + ": " + probe_said) tone=(probe_ok ? "success" : "warning")
         if remotes.?value.hasValue() || !has(remotes.error)
             Table remotes.?value.orValue([]) as r key=r.name search=false page_size=50
                 Col "Name" by=r.name
                     Column gap=0
                         Text r.name weight=medium
+                        for t in told.filter(t, t.name == r.name) key t.name max 1
+                            Text t.said size=12 tone=(t.ok ? "success" : "danger")
                         if r.?description.orValue("") != ""
                             Text r.?description.orValue("") tone=mut size=12
                 Col "Network key" width="170px" by=r.mycelium_pubkey

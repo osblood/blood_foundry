@@ -42,6 +42,11 @@ action cancel(id: string) = call hero_navigator.websync.websync_job_cancel(job_i
     on ok: reload jobs
     on err: toast danger ("Could not stop it: " + err.message)
 
+command read_again "Read it again" keys="Mod+R"
+    reload remotes
+    reload offer
+    reload jobs
+
 FoundryFrame "fetch" crumb="From another Foundry"
     PageHead "From another Foundry" sub="Fetch files another Hero offers by web sync into a folder on this computer."
     Card "Which Hero"

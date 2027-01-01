@@ -22,7 +22,7 @@ state f_label: string = ""
 state f_prio: string = ""
 state f_type: string = ""
 state f_mile: string = "" route
-# The words to find (in title, description, labels, people), and the order: "new", "changed" or "due".
+# The words to find (in title, description, labels, people), and the order: "new", "old", "changed", "priority" or "due".
 state find: string = ""
 state order: string = "new" keep
 # New project: the dialog, its name and description.
@@ -42,6 +42,11 @@ state n_due: string = ""
 state n_labels: [string] = []
 state n_people: [string] = []
 state n_show: bool = false
+state n_was: string = ""
+state n_leave: bool = false
+# The address that waits for a yes, and the list of issues that does, when text is not saved.
+state leaving: string = ""
+state c_leave: bool = false
 # The comment being written on the open issue.
 state c_body: string = ""
 
@@ -71,14 +76,18 @@ let closed_n = size(all.filter(i, string(i.status) == "closed"))
 let mile_list = miles.?value.orValue([])
 let words = find.trim().lowerAscii()
 let hits = all.filter(i, (show == "all" || (show == "closed") == (string(i.status) == "closed")) && (f_label == "" || f_label in i.labels) && (f_mile == "" || i.milestone_sid == f_mile) && (f_prio == "" || (has(i.priority) ? string(i.priority) : "") == f_prio) && (f_type == "" || (has(i.issue_type) ? string(i.issue_type) : "") == f_type) && (words == "" || (i.title + "\n" + i.body + "\n" + i.labels.join("\n") + "\n" + i.assignees.join("\n") + "\n#" + string(i.number)).lowerAscii().contains(words)))
+# The most urgent first; what has none is last.
+fn prio_rank(p: string) -> int = p == "critical" ? 0 : p == "major" ? 1 : p == "minor" ? 2 : p == "low" ? 3 : 4
 # By day, the ones with no day last.
-let rows = order == "due" ? hits.filter(i, i.?due_date.orValue(0) > 0).sortBy(i, i.?due_date.orValue(0)) + hits.filter(i, i.?due_date.orValue(0) == 0) : order == "changed" ? hits.sortBy(i, 0 - i.updated_at) : hits.sortBy(i, 0 - i.number)
+let rows = order == "due" ? hits.filter(i, i.?due_date.orValue(0) > 0).sortBy(i, i.?due_date.orValue(0)) + hits.filter(i, i.?due_date.orValue(0) == 0) : order == "old" ? hits.sortBy(i, i.number) : order == "priority" ? hits.sortBy(i, prio_rank(has(i.priority) ? string(i.priority) : "") * 1000000 - i.number) : order == "changed" ? hits.sortBy(i, 0 - i.updated_at) : hits.sortBy(i, 0 - i.number)
 # A day as Foundry keeps it (seconds, at the start of the day in UTC), and back.
 fn day_secs(d: string) -> int = d == "" ? 0 : int(timestamp(d + "T00:00:00Z"))
 fn day_of(n: int) -> string = n == 0 ? "" : string(timestamp(n)).substring(0, 10)
 fn when_word(s: string) -> string = s == "now" ? "Now" : s == "next" ? "Next" : s == "later" ? "Later" : "Not planned"
 # Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
 fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
+fn hex(c: string) -> string = c == "" ? "default" : c.startsWith("#") ? c : "#" + c
+let n_dirty = n_open && n_title + "\n" + n_body != n_was
 let kinds = ["bug", "feature", "task", "question", "story", "docs", "epic", "changerequest", "requirement"]
 let label_list = labels.?value.orValue([])
 fn status_word(s: string) -> string = s == "closed" ? "Closed" : s == "in_progress" ? "In progress" : "Open"
@@ -142,6 +151,7 @@ action open_new = local
         set n_due = ""
         set n_labels = []
         set n_people = []
+        set n_was = "\n"
         set n_show = false
         set n_open = true
 
@@ -196,8 +206,25 @@ command send_key "Keep what is written" keys="Mod+Enter"
     elif issue != "" && c_body.trim() != "" && !comment.running
         comment()
 
-FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
-    RepoHead repo=repo tab="issues"
+command read_again "Read it again" keys="Mod+R"
+    reload projects
+    reload list
+    reload labels
+    reload miles
+    reload one
+    reload comments
+
+action shut_dialog = local
+    do
+        if n_dirty
+            set n_leave = true
+        else
+            set n_open = false
+
+let dirty = n_dirty || (issue != "" && c_body.trim() != "")
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=>leaving
+    RepoHead repo=repo tab="issues" dirty=dirty leaving<=>leaving
     LoadError of=projects title="Could not load the projects" method="blood_foundry.issues.project_list" hint="Issues need the issues part of Foundry; an older Foundry does not have it." retry=true
         on retry: reload projects
     if projects.loading && !projects.?value.hasValue()
@@ -233,7 +260,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             Select options=["", "bug", "feature", "task", "question", "story", "docs", "epic", "changerequest", "requirement"] labels=["All kinds", "Bug", "Feature", "Task", "Question", "Story", "Docs", "Epic", "Change request", "Requirement"] value<=>f_type width="160px"
             if size(mile_list) > 0
                 Select options=([""] + mile_list.map(m, m.sid)) labels=(["All milestones"] + mile_list.map(m, m.title)) value<=>f_mile width="170px"
-            Select options=["new", "changed", "due"] labels=["Newest first", "Last changed first", "Due first"] value<=>order width="170px"
+            Select options=["new", "old", "changed", "priority", "due"] labels=["Newest first", "Oldest first", "Last changed first", "Most urgent first", "Due first"] value<=>order width="170px"
             if f_label != "" || f_prio != "" || f_type != "" || f_mile != ""
                 Button "Clear filters" size=sm
                     on click
@@ -249,25 +276,30 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                 Col "#" width="60px" by=i.number align=right
                     Text ("#" + string(i.number)) tone=mut mono=true
                 Col "Title" by=i.title
-                    Row gap=2 align=center wrap=true
-                        Icon (string(i.status) == "closed" ? "check" : "circle") size=14
-                        Text i.title weight=medium
-                        for l in i.labels key l max 8
-                            Row gap=1 align=center
-                                Box width=8 height=8 radius=4 bg=(label_list.filter(x, x.name == l).map(x, x.color).filter(c, c != "").first().orValue("default"))
-                                Text l size=12 tone=mut
+                    Column gap=0.5
+                        Row gap=2 align=center wrap=true
+                            Icon (string(i.status) == "closed" ? "check" : "circle") size=14
+                            Text i.title weight=medium
+                            for l in i.labels key l max 8
+                                Row gap=1 align=center
+                                    Box width=8 height=8 radius=4 bg=hex(label_list.filter(x, x.name == l).map(x, x.color).first().orValue(""))
+                                    Text l size=12 tone=mut
+                        if size(i.assignees) > 0 || i.milestone_sid in mile_list.map(m, m.sid)
+                            Text (i.assignees.map(a, who(a, ui.person.lowerAscii())) + mile_list.filter(m, m.sid == i.milestone_sid).map(m, m.title)).join(" · ") size=12 tone=mut title=i.assignees.join(", ")
                 Col "Status" width="110px" filter=true by=status_word(string(i.status))
                     Pill status_word(string(i.status)) tone=(string(i.status) == "closed" ? "neutral" : string(i.status) == "in_progress" ? "info" : "success")
-                Col "Priority" width="100px" filter=true by=(has(i.priority) ? string(i.priority) : "")
+                Col "Priority" width="90px" by=prio_rank(has(i.priority) ? string(i.priority) : "")
                     Text (has(i.priority) ? string(i.priority) : "") tone=((has(i.priority) ? string(i.priority) : "") in ["critical", "major"] ? "danger" : "mut")
-                Col "Kind" width="120px" filter=true by=kind_word((has(i.issue_type) ? string(i.issue_type) : ""))
+                Col "Kind" width="90px" filter=true by=kind_word((has(i.issue_type) ? string(i.issue_type) : ""))
                     Text kind_word((has(i.issue_type) ? string(i.issue_type) : "")) tone=mut
-                Col "Opened by" width="120px" by=i.author
-                    Text who(i.author, ui.person.lowerAscii()) size=12 tone=mut
+                Col "Opened" width="110px" by=i.created_at
+                    Column gap=0
+                        Time at=i.created_at
+                        Text who(i.author, ui.person.lowerAscii()) size=12 tone=mut nowrap=true
                 Col "Due" width="110px" by=i.?due_date.orValue(0)
                     if i.?due_date.orValue(0) > 0
                         Text day_of(i.?due_date.orValue(0)) size=12 tone=(string(i.status) != "closed" && day_of(i.?due_date.orValue(0)) < ui.today ? "danger" : "mut")
-                Col "Updated" width="120px" by=i.updated_at align=right
+                Col "Updated" width="100px" by=i.updated_at align=right
                     Time at=i.updated_at
                 empty
                     EmptyState (show == "closed" ? "No closed issues" : show == "open" ? "No open issues" : "No issues yet") icon="tasks" loading=list.loading sub="New issue writes one in this project."
@@ -275,8 +307,10 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
         Row gap=2 align=center
             Button "All issues" icon="chevron-left" size=sm
                 on click
-                    set issue = ""
-                    set c_body = ""
+                    if c_body.trim() != ""
+                        set c_leave = true
+                    else
+                        set issue = ""
             Text proj_name tone=mut
         match one
             loading
@@ -295,6 +329,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                                 set n_sid = it.sid
                                 set n_title = it.title
                                 set n_body = it.body
+                                set n_was = it.title + "\n" + it.body
                                 set n_show = false
                                 set n_open = true
                         Button "Delete" icon="trash" size=sm tone=danger disabled=drop_issue.running
@@ -395,8 +430,8 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                 on click: set p_open = false
             Button "Make the project" tone=primary disabled=(p_name.trim() == "" || make_project.running)
                 on click: make_project(name=p_name.trim(), desc=p_desc.trim(), then_issue=false)
-    Modal (n_sid == "" ? "New issue" : "Change the issue") open=n_open width=680
-        on close: set n_open = false
+    Modal (n_sid == "" ? "New issue" : "Change the issue") open=n_open width=680 dismiss=false
+        on close: shut_dialog()
         Field "Title" hint=(n_title.trim() == "" ? "An issue needs a title." : "")
             TextInput value<=>n_title placeholder="A short summary of the issue" focus=true
                 on enter: save_dialog()
@@ -432,6 +467,17 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
                 TagInput value<=>n_people placeholder="Name or key"
         slot actions
             Button "Cancel"
-                on click: set n_open = false
+                on click: shut_dialog()
             Button (n_sid == "" ? "Open the issue" : "Save") tone=primary disabled=(n_title.trim() == "" || make_issue.running || make_project.running || save_issue.running)
                 on click: save_dialog()
+    Confirm open=n_leave title="Leave without saving?" effect="What you wrote in this issue is not saved yet." verb="Leave it"
+        on cancel: set n_leave = false
+        on confirm
+            set n_leave = false
+            set n_open = false
+    Confirm open=c_leave title="Leave without your comment?" effect="What you wrote is not added to the issue yet." verb="Leave it"
+        on cancel: set c_leave = false
+        on confirm
+            set c_leave = false
+            set c_body = ""
+            set issue = ""

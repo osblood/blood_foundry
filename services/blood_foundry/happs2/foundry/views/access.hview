@@ -53,6 +53,9 @@ action drop_person(k: string, name: string) = local
     do
         set_person(k=k, name="", role="")
 
+command read_again "Read it again" keys="Mod+R"
+    reload users
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Access")
     RepoHead repo=repo tab="access"
     LoadError of=users title="Could not read who may use this repository" method="blood_foundry.repo.repo_get_users" retry=true

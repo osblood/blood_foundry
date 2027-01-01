@@ -28,6 +28,7 @@
 // fa2d696dad70aa37 repo_find_files
 // 4f05eb6ce3744044 repo_stat_file
 // 31aa7d4906d23ac9 repo_create_commit
+// 045bdef909739e95 repo_write_commit
 // 2b5e90a7911c85ef repo_commit_upload
 // 6923bd1090464761 repo_merge_branches
 // e6fa44e314fe7b81 repo_stage
@@ -579,6 +580,25 @@ pub struct WriteFileInput {
     /// Refusals are Refused errors starting write_conflict: / path_exists: /
     /// write_staged: (an edit for the path is still staged after the flush, for
     /// example under .hfignore; reloading does not clear it, so it is not a conflict).
+    pub expected_hash: std.Option<str> = .None,
+    /// Checked write only: allow 0 bytes over a non-empty file (else empty_overwrite:).
+    pub allow_empty: std.Option<bool> = .None,
+}
+
+/// One file and the words for its commit, looked at and written in one step.
+@derive(rpcbin.Wire, std.Json)
+pub struct WriteCommitInput {
+    /// repository name (required)
+    pub repo_name: str = "",
+    /// ""="trunk"
+    pub branch: str = "",
+    /// rel: repo root
+    pub path: str,
+    pub content: str = "",
+    pub encoding: WriteEncoding,
+    /// ""=Write <path>
+    pub message: str = "",
+    /// As in WriteFileInput: absent, "" or the hash that was read; the refusals are the same.
     pub expected_hash: std.Option<str> = .None,
     /// Checked write only: allow 0 bytes over a non-empty file (else empty_overwrite:).
     pub allow_empty: std.Option<bool> = .None,
@@ -1700,6 +1720,12 @@ pub service RepoApi {
     /// `rpcbin.declared(2, ..)`: NotFound.
     @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
     fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault }
+    /// repo_write_file with a message for the commit
+    /// `rpcbin.declared(0, ..)`: Refused.
+    /// `rpcbin.declared(1, ..)`: Forbidden.
+    /// `rpcbin.declared(2, ..)`: NotFound.
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_write_commit(req: WriteCommitInput) -> WriteResult fails { rpcbin.Fault }
     /// files of any kind and size, sent before as an upload of the domain vfs
     /// `rpcbin.declared(0, ..)`: Refused.
     /// `rpcbin.declared(1, ..)`: Forbidden.

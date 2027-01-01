@@ -75,6 +75,10 @@ service RepoService {
     error: Refused | Forbidden | NotFound
   repo_create_commit(req: CommitInput)              -> CommitResult
     error: Refused | Forbidden | NotFound
+  # repo_write_file with a message for the commit
+  repo_write_commit(req: WriteCommitInput)          -> WriteResult
+    error: Refused | Forbidden | NotFound
+
   # files of any kind and size, sent before as an upload of the domain vfs
   repo_commit_upload(req: CommitUploadInput)        -> CommitResult
     error: Refused | Forbidden | NotFound

@@ -320,6 +320,15 @@ purposes = [
 ]
 
 [[method]]
+name    = "repo_write_commit"
+summary = "Write one file with a message for its commit, only when nobody changed it since it was read"
+purposes = [
+  "save this file to the branch with the commit message I typed",
+  "write the edited page with a message, but not over somebody else's change",
+  "make a commit of one file and check the version it replaces",
+]
+
+[[method]]
 name    = "repo_commit_upload"
 summary = "One commit of files that were uploaded before, of any kind and size"
 purposes = [

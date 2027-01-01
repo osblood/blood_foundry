@@ -405,7 +405,9 @@ let held_path = content.?value.?path.orValue("")
 let held_text = content.?value.?content.orValue("")
 let held_utf8 = string(content.?value.?encoding.orValue("utf-8")) == "utf-8"
 let editing = e_path != "" && e_path == viewing && e_repo == cur
-let edited = editing && e_text != e_was
+# Text that is not saved stays, wherever one goes in this happ: a line above the list says so.
+let unsaved = e_path != "" && e_text != e_was
+let edited = editing && unsaved
 fn hash_of(l: [blood_foundry/repo/FileEntry], p: string) -> string = l.filter(e, e.path == p).map(e, e.hash).first().orValue("")
 # A Hero name (a ledger name, 8.8 letters), as Contacts saves one typed in.
 fn ledger_name(a: string) -> bool = a.trim().lowerAscii().matches("^[a-z0-9]{8}\\.[a-z0-9]{8}$")
@@ -670,11 +672,18 @@ action edit_read(rn: string, path: string) = call blood_foundry.repo.repo_read_f
             toast error (base(path) + " cannot be edited here: it is not text, or too large.")
     on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
 
-action edit_start(rn: string, path: string) = call blood_foundry.repo.repo_list_files(req={repo_name=rn, branch="trunk", directory=(path.contains("/") ? path.substring(0, path.lastIndexOf("/")) : "")})
+action edit_look(rn: string, path: string) = call blood_foundry.repo.repo_list_files(req={repo_name=rn, branch="trunk", directory=(path.contains("/") ? path.substring(0, path.lastIndexOf("/")) : "")})
     on ok
         set e_hash = hash_of(result, path)
         edit_read(rn=rn, path=path)
     on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
+
+action edit_start(rn: string, path: string) = local
+    do
+        if unsaved && (e_path != path || e_repo != rn)
+            toast warning (base(e_path) + " is not saved yet. Go back to it, or throw it away, before you change another file.")
+        else
+            edit_look(rn=rn, path=path)
 
 # Save: a file that became another one since it was opened is not overwritten, the person chooses.
 action save_text(hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=e_repo, branch="trunk", path=e_path, content=e_text, encoding="utf-8", expected_hash=hash, allow_empty=true})
@@ -851,6 +860,12 @@ action open_as(rn: string, path: string, kept: string, apps: [string]) = local
                 set viewing = path
                 reload content
                 reload entries
+
+# Back to the file with text that is not saved.
+action edit_again() = local
+    do
+        go_to(shared=false, in_trash=false, r=e_repo, d=(e_path.contains("/") ? e_path.substring(0, e_path.lastIndexOf("/")) : ""))
+        set viewing = e_path
 
 # New folder at the root: a repository. The list is read again and the new one opened.
 action make_repo() = call blood_foundry.server.server_create_repository(req={name=n_name.trim(), description=""})
@@ -1589,6 +1604,12 @@ AppShell clock=ui.clock app="files"
                     if used != ""
                         StorageMeter percent=used_pct text=used capacity=cap_b
         Pane
+            if unsaved && !editing
+                Alert ("What you changed in " + base(e_path) + " is not saved yet.") tone=warning
+                    Button "Go back to it" size=sm tone=primary
+                        on click: edit_again()
+                    Button "Throw it away" size=sm tone=danger
+                        on click: set e_leave = true
             for v in shown key v.id max 1
                 Bar
                     IconButton "chevron-left" label="Back to files"
@@ -1617,7 +1638,7 @@ AppShell clock=ui.clock app="files"
                             Button "Save" tone=primary busy=save_text.running busylabel="Saving…" disabled=(e_text.size() > max_write)
                                 on click: save_text(hash=e_hash)
                         elif can_edit
-                            Button "Edit" icon="edit" disabled=(edit_start.running || edit_read.running)
+                            Button "Edit" icon="edit" disabled=(edit_look.running || edit_read.running)
                                 on click: edit_start(rn=cur, path=v.id)
                         if about_app != "" && !trash && !editing
                             Button ("Open in " + about_name) tone=primary
@@ -1660,7 +1681,7 @@ AppShell clock=ui.clock app="files"
                             if editing
                                 if e_clash
                                     Alert "Your text is still here. Choose which one stays." title=(base(e_path) + " was changed by someone else since you opened it") tone=warning
-                                        Button "Take their version" size=sm disabled=edit_start.running
+                                        Button "Take their version" size=sm disabled=edit_look.running
                                             on click: edit_start(rn=e_repo, path=e_path)
                                         Button "Write mine over it" size=sm tone=danger disabled=(save_over.running || save_text.running)
                                             on click: save_over()

@@ -20,8 +20,9 @@ state pair: string = "" route
 state limit: int = 50
 # The diff's layout: "unified" or "split".
 state mode: string = "unified"
-# The files whose lines are folded away.
-state shut: [string] = []
+# The files that are the other way than usual: a large one open, a small one folded.
+state turned: [string] = []
+state find: string = ""
 # New tag at the open commit.
 state t_open: bool = false
 state t_name: string = ""
@@ -43,7 +44,7 @@ let diff = base == "" ? diff_one : diff_two
 query proof = blood_foundry.repo.repo_verify_commit(req={repo_name=repo, commit=commit})
     when repo != "" && commit != "" && base == ""
 query tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
-    when repo != "" && commit != ""
+    when repo != ""
 
 fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
 # Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
@@ -59,7 +60,7 @@ fn iso(t: string) -> string = t.size() >= 19 ? t.substring(0, 19) + "Z" : ""
 fn first_line(m: string) -> string = m.split("\n").first().orValue(m)
 fn status_word(s: string) -> string = s == "added" ? "Added" : s == "deleted" ? "Deleted" : s == "renamed" ? "Renamed" : "Changed"
 fn ext_of(p: string) -> string = p.contains(".") ? p.substring(p.lastIndexOf(".") + 1).lowerAscii() : ""
-fn lang_of(p: string) -> string = ext_of(p) == "rs" ? "rust" : ext_of(p) in ["md", "markdown"] ? "markdown" : ext_of(p) == "toml" ? "toml" : ext_of(p) == "json" ? "json" : ext_of(p) == "hview" ? "hview" : ext_of(p) == "hflow" ? "hflow" : ext_of(p) == "oschema" ? "oschema" : "plain"
+fn lang_of(p: string) -> string = ext_of(p) == "rs" ? "rust" : ext_of(p) == "py" ? "python" : ext_of(p) in ["js", "mjs"] ? "javascript" : ext_of(p) == "ts" ? "typescript" : ext_of(p) in ["sh", "bash", "zsh"] ? "bash" : ext_of(p) in ["md", "markdown"] ? "markdown" : ext_of(p)
 fn plural(n: int, one: string, many: string) -> string = string(n) + " " + (n == 1 ? one : many)
 fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + "." + string(b * 10 / 1024 % 10) + " KB" : string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB"
 fn good(n: string) -> bool = n.trim().matches("^[A-Za-z0-9._/-]{1,100}$") && !n.contains("..")
@@ -81,15 +82,29 @@ command read_again "Read it again" keys="Mod+R"
         reload diff_two
 
 let commits = log.?value.orValue([])
+let word = find.trim().lowerAscii()
+let shown = commits.filter(c, word == "" || c.message.lowerAscii().contains(word) || made_by(c.message, c.author, ui.person.lowerAscii()).lowerAscii().contains(word) || c.author.lowerAscii().contains(word) || c.hash.startsWith(word))
+let days = shown.map(c, c.timestamp.substring(0, 10)).distinct()
+# More changed lines than this are folded until one asks.
+fn folded(p: string, lines: int, turned: [string]) -> bool = (lines > 400) != (p in turned)
+
+action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name=repo, name=t})
+    on ok: set commit = result.commit
+    on err: toast danger ("Could not open the tag: " + err.message)
 
 FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
     RepoHead repo=repo tab="commits" branch=at
     if commit == ""
         if repo != ""
             Row gap=2 align=end wrap=true
-                Field "Branch"
-                    Select options=branches.?value.orValue([at]) value=at width="180px"
-                        on change: set branch = value
+                Field "Branch or tag"
+                    Select options=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "tag:" + t)) labels=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "Tag " + t)) value=at width="180px"
+                        on change
+                            if value.startsWith("tag:")
+                                open_tag(t=value.substring(4))
+                            else
+                                set branch = value
+                TextInput value<=>find placeholder="Find by message, author or id…" clear=true width="280px"
                 El style="flex:1"
                 IconButton "refresh" label="Read the history again"
                     on click: reload log
@@ -98,20 +113,22 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
         LoadError of=log title="Could not load the history" method="blood_foundry.repo.repo_list_commits" retry=true
             on retry: reload log
         if repo != "" && (log.?value.hasValue() || !has(log.error))
-            Table commits as c key=c.hash placeholder="Find by message, author or id…" page_size=50
-                on select: set commit = key
-                Col "Message" by=c.message
-                    Text first_line(c.message) weight=medium
-                Col "Author" width="160px" by=c.author
-                    Text made_by(c.message, c.author, ui.person.lowerAscii()) tone=mut size=12
-                Col "Committed" width="140px" by=c.timestamp align=right
-                    Time iso=iso(c.timestamp)
-                Col "Commit" width="190px" sort=false align=right
-                    Row gap=1 align=center justify=end
-                        Text short(c.hash) mono=true size=12
-                        CopyButton c.hash label="Copy id" what="the commit id" icon=true size=sm
-                empty
-                    EmptyState "No commits on this branch yet" icon="history" loading=log.loading sub="Every change written to the repository becomes a commit here."
+            if size(shown) == 0
+                EmptyState (word != "" ? "No commit here is like that" : "No commits on this branch yet") icon="history" loading=log.loading sub=(word != "" ? "Only the commits that are read already are looked through." : "Every change written to the repository becomes a commit here.")
+            for d in days key d max 400
+                Card ("Commits on " + date.nice(d))
+                    for c in shown.filter(c, c.timestamp.startsWith(d)) key c.hash max 1000
+                        Row gap=3 align=center width="fill"
+                            Column gap=0.5 fill=true
+                                Link (first_line(c.message) == "" ? "(no message)" : first_line(c.message))
+                                    on click: set commit = c.hash
+                                Row gap=1.5 align=center
+                                    Text made_by(c.message, c.author, ui.person.lowerAscii()) tone=mut size=12
+                                    Time iso=iso(c.timestamp)
+                            Text short(c.hash) mono=true size=12 tone=mut
+                            CopyButton c.hash label="Copy id" what="the commit id" icon=true size=sm
+                            IconButton "code" label=("Files at " + short(c.hash))
+                                on click: go repo(repo=repo, branch=at, commit=c.hash)
         if size(commits) >= limit
             Row justify=center
                 Button "Show older commits"
@@ -208,13 +225,13 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                             El style="flex:1"
                             Text ("+" + string(f.additions)) tone=ok size=12
                             Text ("-" + string(f.deletions)) tone=danger size=12
-                            Button (f.path in shut ? "Show" : "Fold") size=sm
-                                on click: set shut = (f.path in shut ? shut.filter(x, x != f.path) : shut + [f.path])
+                            Button (folded(f.path, f.additions + f.deletions, turned) ? "Show" : "Fold") size=sm
+                                on click: set turned = (f.path in turned ? turned.filter(x, x != f.path) : turned + [f.path])
                             if string(f.status) != "deleted"
                                 Button "View file" size=sm
                                     on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at), commit=d.hash, file=f.path)
-                        if f.path in shut
-                            Note "Its lines are folded away."
+                        if folded(f.path, f.additions + f.deletions, turned)
+                            Note (f.additions + f.deletions > 400 ? "A large change: press Show to see its lines." : "Its lines are folded away.")
                         elif f.is_binary
                             Note ("A file that is not text: what changed in it cannot be shown line by line. It was " + (f.old_size == 0 ? "not there" : size_of(f.old_size)) + " and is now " + (string(f.status) == "deleted" ? "gone" : size_of(f.new_size)) + ".")
                         elif size(f.hunks) == 0

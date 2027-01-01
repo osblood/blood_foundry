@@ -15,7 +15,19 @@ component RepoTab(label: string, icon: string, on: bool = false)
             Icon icon size=15
             El label tag="span"
 
-component RepoHead(repo: string, tab: string, branch: string = "")
+component RepoHead(repo: string, tab: string, branch: string = "", dirty: bool = false)
+    # The address that waits for a yes: the frame asks, when something is not saved.
+    bind leaving: string = ""
+    fn quoted(v: string) -> string = v.replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B").replace("#", "%23")
+    action nav(to: string) = local
+        do
+            if dirty
+                set leaving = to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
+            else
+                browse to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
+    query head_trash = blood_foundry.repo.repo_trash_list(repo_name=repo)
+        when repo != ""
+    let trash_n = size(head_trash.?value.?items.orValue([]))
     query head_repos = blood_foundry.server.server_list_repositories()
     query head_settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
         when repo != ""
@@ -62,18 +74,18 @@ component RepoHead(repo: string, tab: string, branch: string = "")
         if repo != ""
             El class="hcu-tabs" role="tablist" style="flex-wrap:wrap"
                 RepoTab "Code" icon="code" on=(tab == "code")
-                    on click: go repo(repo=repo, branch=branch)
+                    on click: nav(to="repo")
                 RepoTab (open_n > 0 ? "Issues " + string(open_n) : "Issues") icon="tasks" on=(tab == "issues")
-                    on click: go issues(repo=repo)
+                    on click: nav(to="issues")
                 RepoTab "Commits" icon="history" on=(tab == "commits")
-                    on click: go commits(repo=repo, branch=branch)
+                    on click: nav(to="commits")
                 RepoTab "Branches and tags" icon="layers" on=(tab == "branches")
-                    on click: go branches(repo=repo)
+                    on click: nav(to="branches")
                 RepoTab "Sync and sharing" icon="refresh" on=(tab == "sync")
-                    on click: go sync(repo=repo)
+                    on click: nav(to="sync")
                 RepoTab "Access" icon="contacts" on=(tab == "access")
-                    on click: go access(repo=repo)
-                RepoTab "Trash" icon="trash" on=(tab == "trash")
-                    on click: go trash(repo=repo)
+                    on click: nav(to="access")
+                RepoTab (trash_n > 0 ? "Trash " + string(trash_n) : "Trash") icon="trash" on=(tab == "trash")
+                    on click: nav(to="trash")
                 RepoTab "Settings" icon="settings" on=(tab == "settings")
-                    on click: go settings(repo=repo)
+                    on click: nav(to="settings")

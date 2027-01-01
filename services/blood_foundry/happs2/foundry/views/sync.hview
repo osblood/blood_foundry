@@ -142,6 +142,13 @@ action drop_target(name: string) = call blood_foundry.repo.repo_get_replication_
     on ok: put_targets(list=result.targets.filter(t, t.name != name))
     on err: toast danger ("Could not read the Foundries the repository names: " + err.message)
 
+command read_again "Read it again" keys="Mod+R"
+    reload peers
+    reload shares
+    reload targets
+    reload health
+    reload web
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
     RepoHead repo=repo tab="sync"
     Card "Syncs with"

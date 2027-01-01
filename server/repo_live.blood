@@ -30,6 +30,7 @@ pub layer RepoApi.Live: RepoApi needs { foundry_server.vfs.Locks, foundry_server
     fn repo_find_files(req: FindFilesInput) -> FindFilesResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { find_files(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_stat_file(req: StatFileInput) -> StatResult fails { rpcbin.Fault } { foundry_server.allow(req.repo_name, .Read)?; try { stat_file(req)? } catch { e => fail foundry_server.fault_of(e) } }
     fn repo_create_commit(req: CommitInput) -> CommitResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [k.clone() for (k, _) in req.files.entries()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [k.clone() for (k, _) in req.files.entries()])?; try { create_commit(req)? } catch { e => fail foundry_server.fault_of(e) } }
+    fn repo_write_commit(req: WriteCommitInput) -> WriteResult fails { rpcbin.Fault } { foundry_server.allow_paths(req.repo_name, [req.path.clone()])?; foundry_server.vfs.uncontested(req.repo_name, req.branch, [req.path.clone()])?; try { write_commit(req)? } catch { foundry_server.Refused { text } => fail foundry_server.refused(text), e => fail foundry_server.fault_of(e) } }
     fn repo_commit_upload(req: CommitUploadInput) -> CommitResult fails { rpcbin.Fault } {
         foundry_server.allow_paths(req.repo_name, upload_paths(req))?
         foundry_server.vfs.uncontested(req.repo_name, req.branch, upload_paths(req))?

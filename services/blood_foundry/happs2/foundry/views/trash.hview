@@ -42,6 +42,9 @@ action empty_all = call blood_foundry.repo.repo_trash_empty(req={repo_name=repo,
         reload listing
     on err: toast danger ("Could not empty Trash: " + err.message)
 
+command read_again "Read it again" keys="Mod+R"
+    reload listing
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Trash")
     RepoHead repo=repo tab="trash"
     Row gap=2 align=center wrap=true

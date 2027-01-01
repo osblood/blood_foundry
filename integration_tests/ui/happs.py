@@ -59,6 +59,10 @@ def files_edit(s):
     s.wait(r'was changed by someone else')
     assert read("notes.toml") == "theirs = 2\n", "the newer version is gone"
     s.picture("clash")
+    # The side bar leaves the file, and the text is kept.
+    s.click(r'^(\w+)\s+button "Recent"'); s.wait(r'What you changed in notes.toml is not saved yet')
+    s.picture("kept")
+    s.click(r'^(\w+)\s+button "Go back to it"'); s.wait(r'mine = 1')
     s.click(r'^(\w+)\s+button "Back to files"')
     s.wait(r'Leave without saving\?')
     s.click(r'^(\w+)\s+button "Cancel"  ')
@@ -137,6 +141,66 @@ def code_then(s):
     s.wait(r'a = 9')
 
 
+def code_leave(s):
+    """Every way out asks when text is not saved: the side bar, a tab, the search."""
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="mine = 1")
+    for way in (r'^(\w+)\s+button "Repositories', r'^(\w+)\s+button "Commits"', r'^(\w+)\s+button "default"', r'^(\w+)\s+button "New repository"'):
+        s.click(way); s.wait(r'Leave without saving\?')
+        s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-6]\d\d'); s.gone(r'Leave without saving'); s.wait(r'mine = 1')
+    s.click(r'^(\w+)\s+button "Search pages'); s.ui("ui_type", text="fleet"); s.wait(r'"Fleet and storage.*page|option.*Fleet|list item.*Fleet')
+    s.picture("search")
+    s.ui("ui_key", keys=["Enter"]); s.wait(r'Leave without saving\?')
+    s.picture("asked")
+    s.click(r'^(\w+)\s+button "Leave it"'); s.wait(r'Foundry on this Hero as a whole')
+    assert read("notes.toml") == "a = 1\n"
+
+
+def code_page(s):
+    """Another branch keeps the folder, hidden files show when asked, a folder has a time and its path, and a file says its lines."""
+    s.wait(r'text "a.txt"')
+    s.click(r'^(\w+)\s+button "trunk" = "Coll'); s.click(r'^(\w+)\s+.*list item.*"side"')
+    s.wait(r'text "a.txt"'); s.wait(r'button "side" = "Coll')
+    s.click(r'^(\w+)\s+text "a.txt"'); s.wait(r'1 line, 4 B')
+    s.click(r'^(\w+)\s+button "test_happs_one" +at [5-9]'); s.click(r'^(\w+)\s+button "Show \d+ hidden"'); s.wait(r'text ".foundry"')
+    s.click(r'^(\w+)\s+button "What to do with papers"'); s.click(r'^(\w+)\s+.*"Copy path"'); s.wait(r'Copied the path')
+    s.picture("hidden")
+
+
+def issue_leave(s):
+    """What is typed in an issue is not lost by a press beside the dialog, Cancel or a tab."""
+    s.click(r'^(\w+)\s+button "New issue"')
+    s.click(r'^(\w+)\s+text field "A short summary'); s.ui("ui_type", text="Long thoughts")
+    s.ui("ui_click", x=30, y=600); time.sleep(0.5); s.wait(r'Long thoughts')
+    s.click(r'^(\w+)\s+button "Cancel"'); s.wait(r'Leave without saving\?')
+    s.picture("asked")
+    s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-5]\d\d'); s.wait(r'Long thoughts')
+    s.click(r'^(\w+)\s+button "Cancel"'); s.click(r'^(\w+)\s+button "Leave it"'); s.gone(r'Long thoughts')
+
+
+def commits(s):
+    """By day, found by id, and the files at one of them."""
+    c = repo("repo_list_commits", branch="trunk", limit=2)[1]["hash"]
+    s.wait(r'Commits on')
+    s.picture("days")
+    s.click(r'^(\w+)\s+text field "Find by message'); s.ui("ui_type", text=c[:12])
+    s.gone(rf'Files at (?!{c[:10]})')
+    s.click(rf'^(\w+)\s+button "Files at {c[:10]}"'); s.wait(r'as they were at the commit')
+
+
+def new_repository(s):
+    """With a README that says what it is for."""
+    name = "test_happs_two"
+    try:
+        s.click(r'^(\w+)\s+text field "my_notes"'); s.ui("ui_type", text=name)
+        s.click(r'^(\w+)\s+text field "What this repository is for"'); s.ui("ui_type", text="For a test")
+        s.picture("form")
+        s.click(r'^(\w+)\s+button "Make the repository"')
+        until(lambda: (ask("blood_foundry", "repo", "repo_read_file", {"req": {"repo_name": name, "branch": "trunk", "path": "README.md"}}) or {}).get("content") == "# test_happs_two\n\nFor a test\n", "no README")
+        s.wait(r'README.md')
+    finally: ask("blood_foundry", "server", "server_delete_repository", {"repo_name": name})
+
+
 def code_tag(s):
     """A tag in the list of branches opens its files."""
     s.click(r'^(\w+)\s+button "trunk" = "Coll'); s.click(r'^(\w+)\s+.*"Tag old"')
@@ -181,11 +245,17 @@ def issues_plan(s):
     """Labels, a milestone and a board are made, and a card is moved."""
     ask("blood_foundry", "issues", "project_create", {"req": {"name": REPO, "description": "", "foundry": REPO}})
     it = issues("issue_create", title="Paint", body="", labels=[], assignees=[])
-    s.click(r'^(\w+)\s+button "To the issues"'); s.click(r'^(\w+)\s+button "Issues"')
+    issues("issue_create", title="Floor", body="", labels=["house"], assignees=["Ann"], priority="critical", due_date=1800000000)
+    issues("issue_create", title="Wall", body="", labels=[], assignees=[], priority="low")
+    issues("label_set", name="old", color="d73a4a", description="")
+    s.click(r'^(\w+)\s+button "To the issues"'); s.wait(r'"Floor"'); s.click(r'^(\w+)\s+button "Newest first"'); s.click(r'^(\w+)\s+.*list item.*"Most urgent first"')
+    time.sleep(0.5); at = lambda t: int(s.wait(rf'text "{t}".*at \d+,(\d+)')[1])
+    assert at("Floor") < at("Wall") < at("Paint"), "not the most urgent first"
+    s.picture("list")
     s.click(r'^(\w+)\s+\w+ "Labels"')
     s.click(r'^(\w+)\s+button "New label"'); s.click(r'^(\w+)\s+text field "design"'); s.ui("ui_type", text="house")
     s.click(r'^(\w+)\s+button "Save"')
-    until(lambda: [x["name"] for x in issues("label_list")] == ["house"], "no label was made")
+    until(lambda: [x["name"] for x in issues("label_list")] == ["house", "old"], "no label was made")
     s.picture("labels")
     s.click(r'^(\w+)\s+\w+ "Milestones"')
     s.click(r'^(\w+)\s+button "New milestone"'); s.click(r'^(\w+)\s+text field "First version"'); s.ui("ui_type", text="Spring")
@@ -208,7 +278,7 @@ def issues_plan(s):
     s.ui("ui_drag", x=x, y=y, to_x=x + 240, to_y=y + 20)
     until(lambda: issues("issue_get", sid=it["sid"])["board_column"] == "In Progress", "the card did not move")
     s.picture("board")
-    s.click(r'^(\w+)\s+button "#1 Paint"')
+    s.click(r'^(\w+)\s+button "#1 Paint')
     s.wait(r'No description provided')
 
 
@@ -240,7 +310,7 @@ def settings(s):
     file = os.path.expanduser(f"~/Downloads/{REPO}.foundry.zst")
     assert not os.path.exists(file), f"{file} is there already"
     try:
-        s.wait(r'"Are not signed"'); s.ui("ui_resize", width=1240, height=1500); time.sleep(0.5)
+        s.ui("ui_resize", width=1240, height=1500); s.wait(r'"Are not signed"'); time.sleep(0.5)
         s.click(r'^(\w+)\s+button "Are not signed"'); s.click(r'^(\w+)\s+.*"Are signed when it can be done"')
         until(lambda: ask("blood_foundry", "repo", "repo_get_signing_policy", {"repo_name": REPO})["mode"] == "advisory", "the rule is not changed")
         s.picture("signatures")
@@ -265,8 +335,9 @@ def settings(s):
 
 
 def branches(s):
-    """What a branch has more, all its lines in one page, and a tag at a commit, whose files open."""
+    """The two sides are filled in and compared at once. What a branch has more, all its lines in one page, and a tag at a commit, whose files open."""
     write("more.txt", "more\n", "side"); write("more2.txt", "more\n", "side")
+    s.wait(r'commits? of side that trunk has not', find="of side that")
     s.click(r'^(\w+)\s+button "What to do with side"'); s.click(r'^(\w+)\s+.*"Compare with trunk"')
     s.wait(r'3 commits of side that trunk has not', find="commits of side")
     s.picture("ahead")
@@ -310,6 +381,11 @@ PARTS = {
     "code_edit": (code_edit, "foundry", f"repo?repo={REPO}&branch=side&file=notes.toml"),
     "code_new": (code_new, "foundry", f"repo?repo={REPO}"),
     "code_then": (code_then, "foundry", f"repo?repo={REPO}&commit=COMMIT"),
+    "code_leave": (code_leave, "foundry", f"repo?repo={REPO}&file=notes.toml"),
+    "code_page": (code_page, "foundry", f"repo?repo={REPO}&dir=papers"),
+    "issue_leave": (issue_leave, "foundry", f"issues?repo={REPO}"),
+    "commits": (commits, "foundry", f"commits?repo={REPO}"),
+    "new_repository": (new_repository, "foundry", "main?creating=true"),
     "code_tag": (code_tag, "foundry", f"repo?repo={REPO}"),
     "code_download": (code_download, "foundry", f"repo?repo={REPO}&file=test_happs_down.toml"),
     "issues_first": (issues_first, "foundry", f"issues?repo={REPO}"),
@@ -336,7 +412,7 @@ def main():
             assert ask("blood_foundry", "server", "server_create_repository", {"req": {"name": REPO, "description": "of a test"}}), "no repository"
             for path, text in (("notes.toml", "a = 1\n"), ("test_happs_down.toml", "a = 1\n"), ("papers/a.txt", "one\n"), ("papers/deep/b.txt", "two\n")): write(path, text)
             then = repo("repo_list_commits", branch="trunk", limit=1)[0]["hash"]
-            repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "branches") else None
+            repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "code_page", "branches") else None
             if name == "code_tag": repo("repo_create_tag", name="old", at_branch="trunk", at_commit="")
             if name in ("code_then", "code_tag"): write("notes.toml", "a = 9\n")
             try: happ(ui, HNAV, f"{HAPPS}/{folder}", f"test_{name}", page.replace("COMMIT", then), use, a.pictures); print("ok", name, flush=True)

@@ -56,7 +56,21 @@ priv fn files() needs { foundry_server.repo.RepoApi } fails { rpcbin.Fault, Wron
     refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some(""), ..put("docs/a.md", "x") }), -32000, "path_exists: docs/a.md")?
     refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some("00ff"), ..put("docs/a.md", "x") }), -32000, "write_conflict: docs/a.md now ${one.hash ?? ""}")?
     refused(try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "") }), -32000, "empty_overwrite")?
-    let two = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "one\n2\n") })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: one.hash.clone(), ..put("docs/a.md", "one\n2\n") })?
+    // With words for the commit: the same look at the file, in the same step.
+    let worded = foundry_server.repo.WriteCommitInput { repo_name: REPO, path: "docs/w.md", content: "w1", encoding: .Utf8, message: " Say why ", expected_hash: .Some("") }
+    let first = foundry_server.repo.RepoApi.repo_write_commit(worded)?
+    let top = foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 1 })?[0].clone()
+    holds(read("", "docs/w.md")? == "w1" && top.hash == first.commit && top.message == "Say why", "a write with words")?
+    refused(try foundry_server.repo.RepoApi.repo_write_commit(worded), -32000, "path_exists: docs/w.md")?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("docs/w.md", "theirs"))?
+    refused(try foundry_server.repo.RepoApi.repo_write_commit(foundry_server.repo.WriteCommitInput { expected_hash: first.hash.clone(), content: "w2", ..worded.clone() }), -32000, "write_conflict: docs/w.md now")?
+    holds(read("", "docs/w.md")? == "theirs", "the newer version stays")?
+    let _ = foundry_server.repo.RepoApi.repo_write_commit(foundry_server.repo.WriteCommitInput { expected_hash: .None, message: "", content: "w3", ..worded.clone() })?
+    holds(foundry_server.repo.RepoApi.repo_list_commits(foundry_server.repo.ListCommitsInput { repo_name: REPO, limit: 1 })?[0].message == "Write docs/w.md", "a write with no words")?
+    let _ = foundry_server.repo.RepoApi.repo_delete_file(foundry_server.repo.RepoPathOpInput { repo_name: REPO, branch: "", path: "docs/w.md" })?
+    let _ = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n!\n"))?
+    let two = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n"))?
     // What is there already makes no commit.
     let same = foundry_server.repo.RepoApi.repo_write_file(put("docs/a.md", "one\n2\n"))?
     holds(same.commit == "no-changes" && same.hash == two.hash && same.size == 6, "a write that changes nothing")?
@@ -224,7 +238,9 @@ priv fn writer(peer: rpcbin.Peer, i: u64) -> str needs { std.sys.Net } {
 
 priv fn racer(peer: rpcbin.Peer, hash: str, i: u64) -> u64 needs { std.sys.Net } {
     provide { foundry_server.repo.RepoApi.Remote(peer) } {
-        if (try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some(hash.clone()), ..put("race", "won by $i") })) is .Ok(_) { 1 } else { 0 }
+        // Half of them with words for the commit.
+        let won = if i % 2 == 0 { (try foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { expected_hash: .Some(hash.clone()), ..put("race", "won by $i") })) is .Ok(_) } else { (try foundry_server.repo.RepoApi.repo_write_commit(foundry_server.repo.WriteCommitInput { repo_name: REPO, path: "race", content: "won by $i", encoding: .Utf8, message: "race", expected_hash: .Some(hash.clone()) })) is .Ok(_) }
+        if won { 1 } else { 0 }
     }
 }
 

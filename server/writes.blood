@@ -89,13 +89,26 @@ priv fn check_expected(now: Option<foundry.FileInfo>, req: WriteFileInput, size:
 fn write_file(req: WriteFileInput) -> WriteResult
     needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
 {
+    write_as(req, "")?
+}
+
+fn write_commit(req: WriteCommitInput) -> WriteResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
+{
+    write_as(WriteFileInput { repo_name: req.repo_name.clone(), branch: req.branch.clone(), path: req.path.clone(), content: req.content.clone(), encoding: req.encoding, expected_hash: req.expected_hash.clone(), allow_empty: req.allow_empty }, req.message.trim())?
+}
+
+/// `message`: "" for the words that say which file it is.
+priv fn write_as(req: WriteFileInput, message: str) -> WriteResult
+    needs { foundry_server.House, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Random, zstd.Zstd, foundry.Signer } fails { foundry.Error, foundry_server.Refused }
+{
     check_client_path(req.path)?
     let data: Vec<u8> = match req.encoding {
         .Utf8 => std.bytes.of_str(req.content),
         .Base64 => try { std.enc.base64_decode_vec(std.bytes.of_str(req.content), .Standard)? } catch { _ => fail .Invalid("Invalid base64") },
     }
     let size = data.len()
-    let commit = on_tip(req.repo_name, req.branch, "Write ${req.path}", size > foundry.LARGE) { mut r, tip =>
+    let commit = on_tip(req.repo_name, req.branch, if message == "" { "Write ${req.path}" } else { message.clone() }, size > foundry.LARGE) { mut r, tip =>
         check_expected(found(mut r, tip, req.path)?, req, size)?
         foundry.Change { put: [foundry.File { path: req.path.clone(), data: data.clone() }], ..nothing() }
     }?

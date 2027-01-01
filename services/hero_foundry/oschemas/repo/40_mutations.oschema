@@ -18,6 +18,20 @@ WriteFileInput = {
   allow_empty?:   bool
 }
 
+# One file and the words for its commit, looked at and written in one step.
+WriteCommitInput = {
+  repo_name: str           # repository name (required)
+  branch:    str           # ""="trunk"
+  path:      str           # rel: repo root
+  content:   str
+  encoding:  WriteEncoding
+  message:   str           # ""=Write <path>
+  # As in WriteFileInput: absent, "" or the hash that was read; the refusals are the same.
+  expected_hash?: str
+  # Checked write only: allow 0 bytes over a non-empty file (else empty_overwrite:).
+  allow_empty?:   bool
+}
+
 WriteResult = {
   path:   str
   size:   u64 # decoded bytes

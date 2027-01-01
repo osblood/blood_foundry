@@ -17,10 +17,10 @@ pub fn rpc_dispatch(index: u64, who: rpcbin.SessionInfo, params: std.Vec<u8>) ->
     needs { foundry_server.issues.IssuesApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.vfs.VfsApi, foundry_server.websync.WebsyncApi } fails { rpcbin.Fault, rpcbin.Malformed }
 {
     if index < 21 { return foundry_server.issues.IssuesApi.Rpc.dispatch(index, who, params)? }
-    if index < 96 { return foundry_server.repo.RepoApi.Rpc.dispatch(index - 21, who, params)? }
-    if index < 115 { return foundry_server.server.ServerApi.Rpc.dispatch(index - 96, who, params)? }
-    if index < 135 { return foundry_server.vfs.VfsApi.Rpc.dispatch(index - 115, who, params)? }
-    if index < 144 { return foundry_server.websync.WebsyncApi.Rpc.dispatch(index - 135, who, params)? }
+    if index < 97 { return foundry_server.repo.RepoApi.Rpc.dispatch(index - 21, who, params)? }
+    if index < 116 { return foundry_server.server.ServerApi.Rpc.dispatch(index - 97, who, params)? }
+    if index < 136 { return foundry_server.vfs.VfsApi.Rpc.dispatch(index - 116, who, params)? }
+    if index < 145 { return foundry_server.websync.WebsyncApi.Rpc.dispatch(index - 136, who, params)? }
     rpcbin.no_method()?
 }
 
@@ -28,9 +28,9 @@ pub fn rpc_follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> r
     needs { foundry_server.issues.IssuesApi, foundry_server.repo.RepoApi, foundry_server.server.ServerApi, foundry_server.vfs.VfsApi, foundry_server.websync.WebsyncApi } fails { rpcbin.Fault, rpcbin.Malformed }
 {
     if index < 21 { return foundry_server.issues.IssuesApi.Rpc.follow(index, who, query)? }
-    if index < 96 { return foundry_server.repo.RepoApi.Rpc.follow(index - 21, who, query)? }
-    if index < 115 { return foundry_server.server.ServerApi.Rpc.follow(index - 96, who, query)? }
-    if index < 135 { return foundry_server.vfs.VfsApi.Rpc.follow(index - 115, who, query)? }
-    if index < 144 { return foundry_server.websync.WebsyncApi.Rpc.follow(index - 135, who, query)? }
+    if index < 97 { return foundry_server.repo.RepoApi.Rpc.follow(index - 21, who, query)? }
+    if index < 116 { return foundry_server.server.ServerApi.Rpc.follow(index - 97, who, query)? }
+    if index < 136 { return foundry_server.vfs.VfsApi.Rpc.follow(index - 116, who, query)? }
+    if index < 145 { return foundry_server.websync.WebsyncApi.Rpc.follow(index - 136, who, query)? }
     rpcbin.no_stream()?
 }

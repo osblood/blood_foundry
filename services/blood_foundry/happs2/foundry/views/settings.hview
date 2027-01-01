@@ -32,7 +32,8 @@ query repos = blood_foundry.server.server_list_repositories()
 
 let me = repos.?value.orValue([]).filter(r, r.name == repo)
 let rw = me.exists(r, r.read_write)
-let mine = me.exists(r, r.shared_from == "" && !r.?is_default.orValue(false))
+let shared = me.exists(r, r.shared_from != "")
+let is_default = me.exists(r, r.?is_default.orValue(false))
 let path = me.map(r, r.path).first().orValue("")
 let cur_desc = settings.?value.?description.orValue("")
 let cur_branch = settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : "trunk"
@@ -89,6 +90,13 @@ every 1s
         set f_desc = cur_desc
         set f_branch = cur_branch
 
+command read_again "Read it again" keys="Mod+R"
+    reload settings
+    reload info
+    reload policy
+    reload signed
+    reload branches
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Settings")
     RepoHead repo=repo tab="settings"
     LoadError of=settings title="Could not read the settings" method="blood_foundry.repo.repo_get_settings" retry=true
@@ -137,17 +145,17 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Settings")
             Button "Make the indexes again" icon="refresh" busy=rebuild.running busylabel="Working…"
                 on click: rebuild()
         Note "Make the indexes again when a list looks wrong. No file changes."
-    if size(me) > 0 && !me.exists(r, r.?is_default.orValue(false))
+    if size(me) > 0
         SettingsGroup "Take it out of the list" description="Foundry forgets where it is. The files stay on disk, and Register on the page Repositories brings it back."
             Row gap=2
                 Button "Take out of the list…"
                     on click: set leaving = true
-    if mine
+    if size(me) > 0
         SettingsGroup "Delete this repository" description="Deletes the repository, every file in it and its whole history from this Hero. Copies other Heroes keep stay theirs."
             Row
                 Button "Delete repository…" tone=danger icon="trash"
                     on click: set deleting = true
-    Confirm open=deleting title=("Delete " + repo + "?") effect="The repository, every file in it and its whole history are deleted from this Hero. This cannot be undone." object=[["Repository", repo]] verb="Delete repository" type=repo
+    Confirm open=deleting title=("Delete " + repo + "?") effect=("The repository, every file in it and its whole history are deleted from this Hero. This cannot be undone." + (shared ? " It is shared with you: the owner keeps theirs." : "") + (is_default ? " It is the default of this Hero: services can keep their data in it." : "")) object=[["Repository", repo]] verb="Delete repository" type=repo
         on confirm: remove()
         on cancel: set deleting = false
     Confirm open=leaving title=("Take " + repo + " out of the list?") effect="Nothing is deleted. It does not show and does not sync until it is registered again, from where it is stored." object=[["Repository", repo], ["Stored at", path]] verb="Take it out"

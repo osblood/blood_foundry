@@ -90,9 +90,16 @@ query found = blood_foundry.repo.repo_find_files(req={repo_name=repo, branch=at,
 let list = commit == "" ? entries : then
 let page = commit == "" ? content : content_then
 let under = dir == "" ? "" : dir + "/"
-let all_items = list.?value.orValue([]).filter(e, e.name != ".gitkeep" && !e.name.startsWith(".foundry"))
-let items = all_items.filter(e, hid || !e.name.startsWith("."))
-let away = size(all_items) - size(all_items.filter(e, !e.name.startsWith(".")))
+# What programs keep for themselves: it shows only when asked for.
+fn is_hid(n: string) -> bool = n.startsWith(".") || n.startsWith("_")
+let all_items = list.?value.orValue([])
+let items = all_items.filter(e, hid || !is_hid(e.name))
+let away = size(all_items.filter(e, is_hid(e.name)))
+# When a folder changed: the newest of its files, among the 200 that changed last here.
+query recent = blood_foundry.repo.repo_recent_files(req={repo_name=repo, branch=at, limit=200, directory=dir})
+    when repo != "" && file == "" && at != "" && commit == ""
+fn newest(p: string, l: [FileEntry]) -> int = l.filter(f, f.path.startsWith(p + "/")).map(f, f.?modified.orValue(0)).sort().last().orValue(0)
+fn time_of(e: FileEntry, l: [FileEntry]) -> int = e.is_dir ? newest(e.path, l) : e.?modified.orValue(0)
 let rows = items.filter(e, e.is_dir) + items.filter(e, !e.is_dir)
 let readme_name = items.filter(e, !e.is_dir && e.name.lowerAscii().matches("^readme([.](md|markdown|txt))?$")).map(e, e.path).first().orValue("")
 query readme_now = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=readme_name})
@@ -196,7 +203,9 @@ action put_skip = local
 
 action upload(files: [{name: string, mime: string, size: int, data: string}]) = local
     do
-        if size(held) == 0 && size(files) > 0
+        if size(held) > 0
+            toast warning ("Another upload is still running: " + held[0].name + ". Add these when it is done.")
+        elif size(files) > 0
             set sent = 0
             set held = files
             put_next(f=files[0], hash="")
@@ -274,21 +283,12 @@ action write_plain(p: string, hash: string) = call blood_foundry.repo.repo_write
         else
             toast danger ("Not saved. Your text is still here. " + err.message)
 
-action write_why(p: string) = call blood_foundry.repo.repo_create_commit(req={repo_name=repo, branch=at, message=e_why.trim(), files={p: e_text}})
+# The same with a message for the commit. Foundry looks at the hash and writes in one step.
+action write_why(p: string, hash: string) = call blood_foundry.repo.repo_write_commit(req={repo_name=repo, branch=at, path=p, content=e_text, encoding="utf-8", message=e_why.trim(), expected_hash=hash, allow_empty=true})
     on ok: wrote(p=p)
-    on err: toast danger ("Not saved. Your text is still here. " + err.message)
-
-# A commit with a message does not look at the hash itself: here it is looked at just before.
-action look_then(p: string, hash: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
-    on ok
-        if hash_of(result, p) == hash
-            write_why(p=p)
-        else
-            set e_clash = true
     on err
-        # A new folder comes with its first file.
-        if e_new
-            write_why(p=p)
+        if err.message.contains("write_conflict") || err.message.contains("path_exists")
+            set e_clash = true
         else
             toast danger ("Not saved. Your text is still here. " + err.message)
 
@@ -297,7 +297,7 @@ action write(hash: string) = local
         if e_why.trim() == ""
             write_plain(p=e_full, hash=hash)
         else
-            look_then(p=e_full, hash=hash)
+            write_why(p=e_full, hash=hash)
 
 action write_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(e_full)})
     on ok: write(hash=hash_of(result, e_full))
@@ -305,7 +305,7 @@ action write_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo,
 
 action save_it = local
     do
-        if writing && !(e_new && bad_path(e_name)) && !write_plain.running && !write_why.running && !look_then.running
+        if writing && !(e_new && bad_path(e_name)) && !write_plain.running && !write_why.running
             if e_text == "" && e_was != ""
                 set e_empty = true
             else
@@ -343,8 +343,6 @@ action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name
     on ok
         set commit = result.commit
         set of_tag = t
-        set dir = ""
-        set file = ""
     on err: toast danger ("Could not open the tag: " + err.message)
 
 action trash_it(p: string) = call blood_foundry.repo.repo_trash_file(req={repo_name=repo, branch="trunk", path=p})
@@ -358,8 +356,25 @@ action trash_it(p: string) = call blood_foundry.repo.repo_trash_file(req={repo_n
         reload tip
     on err: toast danger ("Could not move to Trash: " + err.message)
 
-FoundryFrame "repo" repo=repo crumb=repo
-    RepoHead repo=repo tab="code" branch=at
+# A link in a page: another file or folder of the repository, or something for the browser.
+fn joined(folder: string, href: string) -> string = ((href.startsWith("/") || folder == "" ? "" : folder + "/") + href).split("/").reduce(l, x, [], x == "" || x == "." ? l : x == ".." ? l.slice(0, math.greatest(0, size(l) - 1)) : l + [x]).join("/")
+action follow(folder: string, href: string) = local
+    do
+        if href.matches("^(https?://|mailto:)")
+            browse href
+        elif !href.startsWith("#") && href != "" && !href.contains("://")
+            if ext_of(href.split("#")[0]) == ""
+                set dir = joined(folder, href.split("#")[0])
+                set file = ""
+            else
+                set file = joined(folder, href.split("#")[0])
+                set md_source = false
+
+# The address that waits for a yes, when text is not saved.
+state leaving: string = ""
+
+FoundryFrame "repo" repo=repo crumb=repo branch=at dirty=edited leaving<=>leaving
+    RepoHead repo=repo tab="code" branch=at dirty=edited leaving<=>leaving
     Row gap=2 align=center wrap=true
         if !writing
             Select options=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "tag:" + t) + (commit != "" && of_tag == "" ? ["at:" + commit] : [])) labels=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "Tag " + t) + (commit != "" && of_tag == "" ? ["Commit " + short(commit)] : [])) value=(commit == "" ? at : of_tag != "" ? "tag:" + of_tag : "at:" + commit) width="200px"
@@ -370,8 +385,6 @@ FoundryFrame "repo" repo=repo crumb=repo
                         set branch = value
                         set commit = ""
                         set of_tag = ""
-                        set dir = ""
-                        set file = ""
         if !writing
             Breadcrumbs crumbs
                 on navigate
@@ -460,7 +473,7 @@ FoundryFrame "repo" repo=repo crumb=repo
                             set e_leave = true
                         else
                             set writing = false
-                Button "Save" size=sm tone=primary busy=(write_plain.running || look_then.running || write_why.running) busylabel="Saving…" disabled=(e_new && bad_path(e_name))
+                Button "Save" size=sm tone=primary busy=(write_plain.running || write_why.running) busylabel="Saving…" disabled=(e_new && bad_path(e_name))
                     on click: save_it()
             if e_new && e_name.trim() != "" && bad_path(e_name)
                 Text "A name has no / at its start or end, and no “..” in it. With a / in the middle the file comes in that folder." tone=danger size=12
@@ -471,7 +484,7 @@ FoundryFrame "repo" repo=repo crumb=repo
                         if !e_new
                             Button "Take their version" size=sm disabled=edit_start.running
                                 on click: edit_start(p=e_path)
-                        Button "Write mine over it" size=sm tone=danger disabled=(write_over.running || write_plain.running || look_then.running || write_why.running)
+                        Button "Write mine over it" size=sm tone=danger disabled=(write_over.running || write_plain.running || write_why.running)
                             on click: write_over()
             if e_show && ext_of(e_full) in ["md", "markdown"]
                 Markdown e_text
@@ -487,7 +500,7 @@ FoundryFrame "repo" repo=repo crumb=repo
                         set file = ""
                 Icon (is_md ? "notes" : "doc") size=16
                 Text base(file) weight=bold
-                Text size_of(page.?value.?size.orValue(0)) tone=mut size=12
+                Text ((binary || text == "" ? "" : string(size(text.split("\n")) - (text.endsWith("\n") ? 1 : 0)) + (size(text.split("\n")) - (text.endsWith("\n") ? 1 : 0) == 1 ? " line, " : " lines, ")) + size_of(page.?value.?size.orValue(0))) tone=mut size=12
                 El style="flex:1"
                 if is_md && !binary
                     Segmented options=["preview", "source"] labels=["Preview", "Source"] value=(md_source ? "source" : "preview")
@@ -534,6 +547,7 @@ FoundryFrame "repo" repo=repo crumb=repo
                         Note "This file is empty."
                     elif is_md && !md_source
                         Markdown text
+                            on link: follow(folder=parent(file), href=href)
                     else
                         CodeEditor value=text readonly=true lang=lang_of(file) rows=30
     else
@@ -559,30 +573,33 @@ FoundryFrame "repo" repo=repo crumb=repo
                     Col "Size" width="110px" by=e.size align=right
                         if !e.is_dir
                             Text size_of(e.size) tone=mut
-                    Col "Last change" width="140px" by=e.?modified.orValue(0) align=right
-                        if !e.is_dir && e.?modified.orValue(0) > 0
-                            Time at=e.?modified.orValue(0)
+                    Col "Last change" width="140px" by=time_of(e, recent.?value.orValue([])) align=right
+                        if time_of(e, recent.?value.orValue([])) > 0
+                            Time at=time_of(e, recent.?value.orValue([]))
                     Col "" width="64px"
-                        if !e.is_dir || (rw && at == "trunk")
-                            MenuButton "•••" size=sm title=("What to do with " + e.name)
-                                menu
-                                    if !e.is_dir
-                                        MenuItem "Download"
-                                            on click: download(p=e.path, n=e.size)
-                                    if rw && !e.is_dir
-                                        MenuItem "Rename or move…"
-                                            on click
-                                                set ask_of = e.path
-                                                set ask_name = e.path
-                                                set ask = "move"
-                                        MenuItem "Duplicate…"
-                                            on click
-                                                set ask_of = e.path
-                                                set ask_name = copy_name(e.path)
-                                                set ask = "copy"
-                                    if rw && at == "trunk"
-                                        MenuItem "Move to Trash" tone=danger
-                                            on click: trash_it(p=e.path)
+                        MenuButton "•••" size=sm title=("What to do with " + e.name)
+                            menu
+                                MenuItem "Copy path"
+                                    on click
+                                        copy e.path
+                                        toast success "Copied the path"
+                                if !e.is_dir
+                                    MenuItem "Download"
+                                        on click: download(p=e.path, n=e.size)
+                                if rw && !e.is_dir
+                                    MenuItem "Rename or move…"
+                                        on click
+                                            set ask_of = e.path
+                                            set ask_name = e.path
+                                            set ask = "move"
+                                    MenuItem "Duplicate…"
+                                        on click
+                                            set ask_of = e.path
+                                            set ask_name = copy_name(e.path)
+                                            set ask = "copy"
+                                if rw && at == "trunk"
+                                    MenuItem "Move to Trash" tone=danger
+                                        on click: trash_it(p=e.path)
                     empty
                         EmptyState (dir == "" ? "This repository is empty" : "This folder is empty") icon="files" loading=list.loading sub=(dir == "" ? "Files written to it show up here, with their history under Commits." : "")
         if rw
@@ -614,12 +631,14 @@ FoundryFrame "repo" repo=repo crumb=repo
                     ok r
                         if ext_of(readme_name) in ["md", "markdown"]
                             Markdown r.?content.orValue("")
+                                on link: follow(folder=dir, href=href)
                         else
                             Code r.?content.orValue("") wrap=true
     Modal ("Upload to " + (dir == "" ? repo : dir)) open=(uploading && taken == "") width=520
         on close: set uploading = false
-        Upload text="Choose files" hint=("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ". A file that is there already is only replaced when you say so.")
-            on file: upload(files=[{name=file.name, mime=file.mime, size=file.size, data=file.data}])
+        FilePicker "Choose files"
+            on files: upload(files=files)
+        Note ("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ". A file that is there already is only replaced when you say so.")
         if size(held) > 0
             Note ("Uploading " + held[0].name + "…")
         slot actions

@@ -1,36 +1,73 @@
 # The frame every Foundry screen sits in, as the web Foundry lays it out: a side bar with
 # New repository, Repositories, the list of your repositories and the Admin pages, the
 # storage used at its foot, and the screen on the right. `active` is the screen
-# ("repos", "repo", "fleet"); `repo` the repository open, if any.
+# ("repos", "repo", "fleet"); `repo` the repository open, if any, and `branch` the branch of it.
+# With `dirty` (text that is not saved) every way out asks first. A search (Mod+K) goes to the
+# pages, the repositories and the files of the open one.
 
 use blood_foundry.server
+use blood_foundry.repo
 
-component FoundryFrame(active: string, repo: string = "", crumb: string = "")
+component FoundryFrame(active: string, repo: string = "", crumb: string = "", branch: string = "trunk", dirty: bool = false)
+    # The address that waits for a yes, because something is not saved. The tabs ask too.
+    bind leaving: string = ""
+    action nav(to: string) = local
+        do
+            if dirty
+                set leaving = to
+            else
+                browse to
+    fn quoted(v: string) -> string = v.replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B").replace("#", "%23")
+    state find: string = ""
+    state finding: bool = false
+    let word = find.trim().lowerAscii()
+    query frame_files = blood_foundry.repo.repo_find_files(req={repo_name=repo, branch=(branch == "" ? "trunk" : branch), pattern=("*" + find.trim() + "*"), max_depth=0, directory=""})
+        when finding && repo != "" && size(word) >= 2
+        debounce 300ms
+    let at_repo = "?repo=" + quoted(repo)
+    let pages = (repo == "" ? [] : [{id="repo" + at_repo + "&branch=" + quoted(branch), label="Code"}, {id="issues" + at_repo, label="Issues"}, {id="plan" + at_repo + "&part=board", label="Board"}, {id="plan" + at_repo + "&part=milestones", label="Milestones"}, {id="plan" + at_repo + "&part=labels", label="Labels"}, {id="commits" + at_repo + "&branch=" + quoted(branch), label="Commits"}, {id="branches" + at_repo, label="Branches, tags and merge"}, {id="sync" + at_repo, label="Sync and sharing"}, {id="access" + at_repo, label="Access"}, {id="trash" + at_repo, label="Trash"}, {id="settings" + at_repo, label="Settings"}]) + [{id="main", label="Repositories"}, {id="main?creating=true", label="New repository"}, {id="fleet", label="Fleet and storage"}, {id="fetch", label="From another Foundry"}]
+    let page_rows = pages.filter(p, p.label.lowerAscii().contains(word)).map(p, {id=p.id, label=p.label, hint="page", state=""})
     query frame_repos = blood_foundry.server.server_list_repositories()
     query frame_stats = blood_foundry.server.server_get_storage_stats()
     let names = frame_repos.?value.orValue([]).map(r, r.name).sort()
     let used = frame_stats.?value.?storage_bytes.orValue(0)
     let cap = frame_stats.?value.?capacity_bytes.orValue(0)
     fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + " KB" : b < 1073741824 ? string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB" : string(b / 1073741824) + "." + string(b * 10 / 1073741824 % 10) + " GB"
-    AppShell clock=ui.clock app="foundry"
+    let repo_rows = names.filter(n, n.lowerAscii().contains(word)).map(n, {id=n, label=n, hint="repository", state=""})
+    let file_rows = (size(word) < 2 ? [] : frame_files.?value.?files.orValue([])).map(f, {id=f.path, label=f.path, hint="file in " + repo, state=""})
+    AppShell clock=ui.clock app="foundry" search="Search pages, repositories, files"
+        on search
+            set find = ""
+            set finding = true
+        CommandPalette open<=>finding query<=>find inline=true max=12 placeholder="Search pages, repositories, files" groups=[{id="page", label="Pages", items=page_rows, total=size(page_rows), loading=false, error=""}, {id="repo", label="Repositories", items=repo_rows, total=size(repo_rows), loading=false, error=""}, {id="file", label="Files", items=file_rows, total=size(file_rows), loading=frame_files.loading, error=frame_files.?error.?message.orValue("")}]
+            on run
+                set finding = false
+                if id.startsWith("page:"): nav(to=id.substring(5))
+                if id.startsWith("repo:"): nav(to="repo?repo=" + quoted(id.substring(5)))
+                if id.startsWith("file:"): nav(to="repo" + at_repo + "&branch=" + quoted(branch) + "&file=" + quoted(id.substring(5)))
         AppWindow "Foundry" crumb=crumb
             Side "Foundry" icon="code" new="New repository" wide=true
-                on add: go main(creating=true)
+                on add: nav(to="main?creating=true")
                 NavItem "Repositories" icon="files" count=size(names) hide_zero=(!frame_repos.?value.hasValue()) on=(active == "repos")
-                    on click: go main
+                    on click: nav(to="main")
                 if size(names) > 0
                     Section "Your repositories"
                     for n in names key n max 500
                         NavItem n icon="code" on=(active == "repo" && repo == n)
-                            on click: go repo(repo=n)
+                            on click: nav(to="repo?repo=" + quoted(n))
                 Section "Admin"
                 NavItem "Fleet and storage" icon="chart" on=(active == "fleet")
-                    on click: go fleet
+                    on click: nav(to="fleet")
                 NavItem "From another Foundry" icon="download" on=(active == "fetch")
-                    on click: go fetch
+                    on click: nav(to="fetch")
                 slot bottom
                     if frame_stats.?value.hasValue()
                         StorageMeter percent=(cap > 0 ? used * 100 / cap : 0) text=(size_of(used) + " used" + (frame_repos.?value.hasValue() ? ", " + string(size(names)) + (size(names) == 1 ? " repository" : " repositories") : "")) capacity=(cap > 0 ? cap : 1)
             Pane
                 Column gap=4 padding=6
                     slot
+        Confirm open=(leaving != "") title="Leave without saving?" effect="What you wrote here is not saved yet." verb="Leave it"
+            on cancel: set leaving = ""
+            on confirm
+                browse leaving
+                set leaving = ""

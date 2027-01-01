@@ -496,17 +496,9 @@ priv fn commit(mut s: State, sure: bool, mut cmds: ui.Cmds<Msg>) needs { foundry
     let (text, why, hash) = (d.text.value(), d.why.trim().clone(), d.hash.clone())
     if fresh_one && name == "" { draft_error(mut s, "Give the file a name.", false); return }
     if text == "" && !sure && d.was != "" { open_dialog(mut s, .EmptyFile, "", mut cmds); return }
-    let now = hash_now(s.place, path)?
-    if fresh_one && now != "" { draft_error(mut s, "$path already exists.", false); return }
-    if now != hash { draft_error(mut s, "Somebody else changed this file since you opened it.", true); return }
+    // The server looks whether the file is still the one that was opened, in the same step as it writes.
     try {
-        if why == "" {
-            let _ = foundry_server.repo.RepoApi.repo_write_file(foundry_server.repo.WriteFileInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), path: path.clone(), content: text, encoding: .Utf8, expected_hash: .Some(hash), allow_empty: .Some(true) })?
-        } else {
-            let files: Map<str, str> = Map.new()
-            files.insert(path.clone(), text)
-            let _ = foundry_server.repo.RepoApi.repo_create_commit(foundry_server.repo.CommitInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), message: why, files: move files })?
-        }
+        let _ = foundry_server.repo.RepoApi.repo_write_commit(foundry_server.repo.WriteCommitInput { repo_name: s.place.repo.clone(), branch: s.place.branch.clone(), path: path.clone(), content: text, encoding: .Utf8, message: why, expected_hash: .Some(hash), allow_empty: .Some(true) })?
     } catch {
         rpcbin.Fault { text, .. } if text.contains("write_conflict") => { draft_error(mut s, "Somebody else changed this file since you opened it.", true); return }
         // These two are for the window: a session that ended, a service that is away.
