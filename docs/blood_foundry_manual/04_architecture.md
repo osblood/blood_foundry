@@ -47,6 +47,15 @@ Every repository is a single SQLite file (`db.foundry`) that both Blood Foundry 
 | `manifest`, `signature`, `delta`, `pack`, `hash`, `stamp`, `names` | Wire and on-disk serialization formats |
 | `schema`, `db` | SQLite table definitions and transactional storage calls |
 
+### Core Storage Guarantees
+
+Four things hold across every write, merge, and replication round:
+
+- **Immutable content addressing:** Every stored artifact is named by the SHA3-256 hash of its content and never mutated in place.
+- **Rebuildable indexes:** Only the `blob` and `delta` tables hold ground truth; every other table is an index that `rebuild` can regenerate cleanly.
+- **Atomic transactions:** Every write lands as a complete SQLite transaction or rolls back cleanly, so a crash never leaves a half-written commit.
+- **Deduplicated large files:** Each unique block is stored once across all repositories on the machine, as described next.
+
 ### Large-File Deduplication (`dedupestor`)
 
 Files larger than **64 KiB** are chunked, compressed with `libzstd` (using the exact compression level of Rust `hero_foundry` so identical chunks produce identical hashes across both implementations), and stored once in the machine-wide `dedupestor` directory. Without an attached chunk store, a large file appears safely as a `NAME.hfblob` manifest listing its block hashes. Blocks are freed only after every repository referencing the store is inspected and none holds a claim.
