@@ -2,6 +2,8 @@
 
 **Blood Foundry (`blood_foundry`) stores an entire versioned repository — files, folders, history, branches, tags, issues, and access rules — inside a single portable SQLite file (`db.foundry`).** It implements the Hero Foundry service contract in Blood, opens the exact same repository files as the Rust `hero_foundry` engine, and exposes every repository as a live workspace, CLI target, RPC API, and WebDAV network drive.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hfoundry` is one of them.
+
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Foundry Repositories overview in Hero Navigator (hnav), showing descriptions, last activity, ownership, access level, and storage usage" -->
 ![Blood Foundry Repositories overview in Hero Navigator](img/01_repositories.png)
 
