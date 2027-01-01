@@ -428,7 +428,7 @@ def access(s):
     s.click(r'^(\w+)\s+button "Add a person"')
     s.click(r'^(\w+)\s+text field "Key"'); s.ui("ui_type", text=key)
     s.click(r'^(\w+)\s+text field "Name"'); s.ui("ui_type", text="Test person")
-    s.click(r'^(\w+)\s+button "Choose files"')
+    s.click(r'^(\w+)\s+button "Add"')
     until(lambda: [(u["pubkey"], u["name"]) for u in users()["writers"]] == [(key, "Test person")], "the person is not on the list")
     assert users().get("public_read"), "the list took the other switch along"
     s.picture("people")
