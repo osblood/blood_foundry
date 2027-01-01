@@ -4,7 +4,7 @@
 
 ## Prerequisites and Service Check
 
-Blood Foundry installs two binaries into `~/hero/bin`: `hfoundry` (the server and CLI) and `hfoundry_ui` (the standalone desktop window). Confirm the server is running before opening any UI:
+Blood Foundry installs one binary into `~/hero/bin`: `hfoundry`, the server and the CLI. Its windows, the **Foundry** and **Files** apps, are packed in it and open in Hero Navigator. Confirm the server is running before you open them:
 
 ```bash
 hfoundry --status          # prints running state (exit 0 when active, 3 when stopped)
@@ -14,7 +14,7 @@ hfoundry --health          # checks live readiness on rpc_bin.sock
 If the service is not yet installed or running, build, install, and start it under `hero_proc` from the repository root:
 
 ```bash
-make run                   # builds hfoundry + hfoundry_ui, installs to ~/hero/bin, restarts service
+make run                   # builds hfoundry, installs to ~/hero/bin, restarts service
 hfoundry --logs -n 50      # inspect recent server logs
 ```
 

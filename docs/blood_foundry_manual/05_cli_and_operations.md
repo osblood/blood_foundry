@@ -63,7 +63,7 @@ curl --unix-socket ~/hero/var/sockets/local/hero_router/rpc.sock \
 |---|---|---|
 | `~/hero/var/blood_foundry/repositories/` | `$PATH_VAR/blood_foundry/repositories` | One subdirectory per repository holding `db.foundry` and optional `db.foundry.policy.json` |
 | `~/hero/var/blood_foundry/dedupestor/` | `$PATH_VAR/blood_foundry/dedupestor` | Shared content-addressed chunk store for files > 64 KiB |
-| `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` | `$PATH_SOCKETS/local/<name>/rpc_bin.sock` | Binary RPC socket served to `hero_router`, `hnav`, `hfoundry_ui`, and `hfoundry` |
+| `~/hero/var/sockets/local/blood_foundry/rpc_bin.sock` | `$PATH_SOCKETS/local/<name>/rpc_bin.sock` | Binary RPC socket served to `hero_router`, `hnav`, and `hfoundry` |
 | `PATH_VAR` | `~/hero/var` | Base directory overriding default data location |
 | `FOUNDRY_STAGE_IDLE_MS` | `10000` | Idle window (milliseconds) before pending staged writes auto-commit |
 
@@ -74,7 +74,7 @@ curl --unix-socket ~/hero/var/sockets/local/hero_router/rpc.sock \
 ```bash
 make gen          # regenerate server/gen/ after editing services/hero_foundry/oschemas/
 make gen-check    # fail if server/gen/ is out of date
-make install      # build and install hfoundry and hfoundry_ui into ~/hero/bin
+make install      # build and install hfoundry into ~/hero/bin
 make run          # build, install, and restart blood_foundry under hero_proc
 ```
 

@@ -17,7 +17,6 @@ make                                    # everything else
 | `client/` | the typed client, and a small command line |
 | `server/` | `hfoundry`: the server and the command line (`--server`, `--start`, `--status`, and the commands for people) |
 | `services/blood_foundry/happs2/` | the windows, for Blood Navigator: `foundry` (repositories, branches, issues) and `files` (the same files as folders) |
-| `ui/` | `hfoundry_ui`: an older window of its own, with BloodHeroUI. It goes: the happ `foundry` does all of it |
 | `services/` | the contracts, copied from `hero_foundry` |
 | `integration_tests/` | `server`: only Blood. `compatibility`: Blood and Rust on the same files. `ui`: the windows, on the service that runs |
 | `lib/` | the shared libraries rpcbin, command_line and zstd. Not in this repo: `make libs` fills it from `blood_lib` beside it, always the newest of the branch |

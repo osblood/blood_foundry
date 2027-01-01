@@ -24,14 +24,13 @@ Blood Foundry replaces scattered Git checkouts, issue trackers, and file shares 
 
 <!-- mdbooklet:avoid-break-end -->
 
-## Three Ways to Work with Foundry
+## Two Ways to Work with Foundry
 
-Choose the surface that fits your task; all three talk to the same live `blood_foundry` service over its binary RPC socket (`rpc_bin.sock`).
+Choose the surface that fits your task; both talk to the same live `blood_foundry` service over its binary RPC socket (`rpc_bin.sock`).
 
 | Surface | Binary / Entry | Best for |
 |---|---|---|
 | **Hero Navigator (`hnav`)** | `hnav --app services/blood_foundry/happs2/foundry` (and `happs2/files`) | Everyday browsing of repositories, files, issues, commits, branches, sharing, WebSync, and fleet storage inside the Navigator shell. With an editor, three-way merge, a drag-and-drop Kanban board, and keyboard shortcuts (`Cmd+K`, `Cmd+S`). |
-| **Standalone Desktop Window (`hfoundry_ui`)** | `hfoundry_ui [repo]` | An older window of its own. Foundry in Hero Navigator does all of it. |
 | **Command Line & RPC (`hfoundry`)** | `hfoundry blood_foundry <cmd>` or `/local/blood_foundry/api/<domain>/rpc` | Fast shell workflows, scripting, service lifecycle (`--start`, `--stop`, `--status`), and programmatic integration via `hero_router`. |
 
 ## Core Storage Guarantees

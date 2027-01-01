@@ -18,7 +18,6 @@
   - vfs Network Drive Domain
 - User Interfaces
   - Hero Navigator (Foundry & Files)
-  - Desktop Window (hfoundry_ui)
   - Terminal CLI (hfoundry)
 - Sync & Trust
   - Peer Sync (foundry.sync.*)
@@ -138,7 +137,7 @@ data = [12, 52, 98, 98, 295, 79]
 
 ## Quality and Compatibility Verification
 
-Blood Foundry is checked across seven automated verification layers:
+Blood Foundry is checked across six automated verification layers:
 
 | Command | Scope |
 |---|---|
@@ -146,6 +145,5 @@ Blood Foundry is checked across seven automated verification layers:
 | `make test` | Runs all in-memory unit tests for `core/` and `server/`. |
 | `make test-integration` | Boots an isolated `test_blood_foundry` server behind real `hero_router`, runs 8 concurrent writers, access-control checks, and crash-recovery checks. |
 | `make test-happs` | Uses the Foundry and Files apps in Hero Navigator windows without a screen, as a person does, and checks each step against the live server. |
-| `make test-ui` | The same, and launches `hfoundry_ui` in seven parallel headless windows via `blood-ui-mcp` and verifies files, conflicts, Trash, branches, merges, history, issues, Kanban board, settings, and search against the live server. |
 | `make test-compat` | Cross-tests Blood and Rust engines on each other's `db.foundry` files, exports, merges, and SQLite integrity checks. |
 | `make test-compat-big` | Extends cross-engine compatibility to a 421 MB file and 2,000 commits. |

@@ -1,4 +1,4 @@
-/// The program `hfoundry`: the server and the command line in one. The window is `ui/`, its own program.
+/// The program `hfoundry`: the server and the command line in one. The windows are happs in it.
 Package {
     name: "foundry_bin"
     // `rpcbin` takes the sockets it holds as numbers. No symbols of its own.
