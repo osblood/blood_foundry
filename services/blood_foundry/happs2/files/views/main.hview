@@ -112,6 +112,10 @@ state e_was: string = ""
 state e_hash: string = ""
 state e_clash: bool = false
 state e_leave: bool = false
+# The hash of the save that has to be asked about, because it would leave the file empty; and the new text file that is left.
+state e_empty: bool = false
+state e_try: string = ""
+state f_leave: bool = false
 state uploading: bool = false
 # Upload and Download in the default folder: looked for once per start.
 state std_checked: bool = false
@@ -408,6 +412,8 @@ let editing = e_path != "" && e_path == viewing && e_repo == cur
 # Text that is not saved stays, wherever one goes in this happ: a line above the list says so.
 let unsaved = e_path != "" && e_text != e_was
 let edited = editing && unsaved
+guard unsaved ("What you changed in " + base(e_path) + " is not saved")
+guard creating && f_text != "" "The new text file is not made yet"
 fn hash_of(l: [blood_foundry/repo/FileEntry], p: string) -> string = l.filter(e, e.path == p).map(e, e.hash).first().orValue("")
 # A Hero name (a ledger name, 8.8 letters), as Contacts saves one typed in.
 fn ledger_name(a: string) -> bool = a.trim().lowerAscii().matches("^[a-z0-9]{8}\\.[a-z0-9]{8}$")
@@ -650,20 +656,41 @@ action try_folder() = local
         else
             make_folder()
 
-action make_file() = call blood_foundry.repo.repo_write_file(req={repo_name=to_repo, branch="trunk", path=to_under + txt_name(f_name), content=f_text, encoding="utf-8", expected_hash="", allow_empty=true})
+action make_file(rn: string, path: string, text: string) = call blood_foundry.repo.repo_write_file(req={repo_name=rn, branch="trunk", path=path, content=text, encoding="utf-8", expected_hash="", allow_empty=true})
     on ok
-        set creating = false
         set sel = []
-        toast ok "Created " + txt_name(f_name) + (at_top ? " in " + shown_as(save_in, made_names) : "")
         reload entries
         reload log
-    on err: toast error (err.message.contains("path_exists") ? txt_name(f_name) + " is already here. Nothing was replaced." : err.message)
+        if f_text == text
+            set creating = false
+            toast ok "Created " + base(path) + (at_top ? " in " + shown_as(rn, made_names) : "")
+        elif unsaved
+            toast warning ("Created " + base(path) + " with the text you had then. What you typed since is not in it.")
+        else
+            # What was typed while it was made is a change of it that is not saved yet.
+            set creating = false
+            set e_repo = rn
+            set e_path = path
+            set e_was = text
+            set e_text = f_text
+            set e_hash = result.?hash.orValue("")
+            set e_clash = false
+            toast warning ("Created " + base(path) + ". What you typed since is not saved yet.")
+    on err: toast error (err.message.contains("path_exists") ? base(path) + " is already here. Nothing was replaced." : err.message)
+
+action leave_new() = local
+    do
+        if f_text != ""
+            set f_leave = true
+        else
+            set creating = false
 
 # Edit: the hash first, then the text. A change in between makes the hash the old one, so Save is refused and nothing is lost.
-action edit_read(rn: string, path: string) = call blood_foundry.repo.repo_read_file(req={repo_name=rn, branch="trunk", path=path})
+action edit_read(rn: string, path: string, hash: string) = call blood_foundry.repo.repo_read_file(req={repo_name=rn, branch="trunk", path=path})
     on ok
         if has(result.content)
             set e_repo = rn
+            set e_hash = hash
             set e_text = result.content
             set e_was = result.content
             set e_clash = false
@@ -673,9 +700,7 @@ action edit_read(rn: string, path: string) = call blood_foundry.repo.repo_read_f
     on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
 
 action edit_look(rn: string, path: string) = call blood_foundry.repo.repo_list_files(req={repo_name=rn, branch="trunk", directory=(path.contains("/") ? path.substring(0, path.lastIndexOf("/")) : "")})
-    on ok
-        set e_hash = hash_of(result, path)
-        edit_read(rn=rn, path=path)
+    on ok: edit_read(rn=rn, path=path, hash=hash_of(result, path))
     on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
 
 action edit_start(rn: string, path: string) = local
@@ -686,23 +711,32 @@ action edit_start(rn: string, path: string) = local
             edit_look(rn=rn, path=path)
 
 # Save: a file that became another one since it was opened is not overwritten, the person chooses.
-action save_text(hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=e_repo, branch="trunk", path=e_path, content=e_text, encoding="utf-8", expected_hash=hash, allow_empty=true})
+# What was typed while it was saved stays. `empty`: a person said that the file may become empty.
+action save_text(text: string, hash: string, empty: bool) = call blood_foundry.repo.repo_write_file(req={repo_name=e_repo, branch="trunk", path=e_path, content=text, encoding="utf-8", expected_hash=hash, allow_empty=empty})
     on ok
-        toast ok "Saved " + base(e_path)
-        set e_path = ""
+        set e_was = text
+        set e_hash = result.?hash.orValue("")
         set e_clash = false
+        if e_text == text
+            toast ok "Saved " + base(e_path)
+            set e_path = ""
+        else
+            toast warning ("Saved " + base(e_path) + ". What you typed since is not saved yet.")
         reload content
         reload entries
         reload log
     on err
         if err.message.contains("write_conflict") || err.message.contains("path_exists")
             set e_clash = true
+        elif err.message.contains("empty_overwrite")
+            set e_try = hash
+            set e_empty = true
         else
             toast error ("Not saved. Your text is still here. " + err.message)
 
 # Mine over it: over the version that is there now, so that one made in this moment is still refused.
 action save_over() = call blood_foundry.repo.repo_list_files(req={repo_name=e_repo, branch="trunk", directory=(e_path.contains("/") ? e_path.substring(0, e_path.lastIndexOf("/")) : "")})
-    on ok: save_text(hash=hash_of(result, e_path))
+    on ok: save_text(text=e_text, hash=hash_of(result, e_path), empty=false)
     on err: toast error ("Not saved. Your text is still here. " + err.message)
 
 # Download: the bytes through Foundry, which gives at most 25 MiB in one answer.
@@ -721,7 +755,7 @@ action get_file(rn: string, path: string, n: int) = local
 action try_file() = local
     do
         if f_text.size() <= max_write
-            make_file()
+            make_file(rn=to_repo, path=to_under + txt_name(f_name), text=f_text)
         else
             toast error over_note + ": " + txt_name(f_name)
 
@@ -912,10 +946,10 @@ action std_dir(rn: string, name: string) = call blood_foundry.repo.repo_create_d
 
 # A link asked for the sync dialog: it opens once the folder is known to be yours.
 every 1s
-    if !std_checked && size(def_names) > 0 && def_top.?value.hasValue()
+    if !std_checked && size(def_names) > 0 && def_top.?fresh.hasValue()
         set std_checked = true
-        if !def_top.?value.orValue([]).exists(e, e.is_dir && e.name == "Upload"): std_dir(rn=def_names.first().orValue(""), name="Upload")
-        if !def_top.?value.orValue([]).exists(e, e.is_dir && e.name == "Download"): std_dir(rn=def_names.first().orValue(""), name="Download")
+        if !def_top.?fresh.orValue([]).exists(e, e.is_dir && e.name == "Upload"): std_dir(rn=def_names.first().orValue(""), name="Upload")
+        if !def_top.?fresh.orValue([]).exists(e, e.is_dir && e.name == "Download"): std_dir(rn=def_names.first().orValue(""), name="Download")
     if sync_with != "" && repos.?value.hasValue()
         set sync_with = ""
         if repo != "" && own_repos.exists(r, r.name == repo)
@@ -1148,7 +1182,7 @@ action ask_rename(id: string, name: string, dir_: bool) = local
 # Delete a top-level folder you own: the Foundry repository itself (`server_delete_repository`:
 # the directory and its policy go; owner or admin only). Nothing is kept: no Trash, no history.
 action delete_repo(rn: string) = call blood_foundry.server.server_delete_repository(repo_name=rn)
-    confirm {title="Delete the folder " + shown_as(rn, made_names) + "?", effect="The folder and every file in it are deleted from this Hero, with its Trash and its history. This cannot be undone.", verb="Delete folder"}
+    confirm {title="Delete the folder " + shown_as(rn, made_names) + "?", effect="The folder and every file in it are deleted from this Hero, with its Trash and its history. This cannot be undone.", verb="Delete folder", type=shown_as(rn, made_names)}
     on ok
         toast ok "Deleted " + shown_as(rn, made_names)
         if last_repo == rn: set last_repo = ""
@@ -1317,7 +1351,7 @@ action step_delrepo(list: [string], n: int) = call blood_foundry.server.server_d
 # The names are the ones the confirm showed, whatever is picked by then. A refusal stops the
 # run and says how many went.
 action delete_repos(names: [string]) = local
-    confirm {title="Delete " + string(size(names)) + " folders?", effect=names.map(n, shown_as(n, made_names)).join(", ") + ": these folders and every file in them are deleted from this Hero, with their Trash and their history. This cannot be undone.", verb="Delete " + string(size(names)) + " folders"}
+    confirm {title="Delete " + string(size(names)) + " folders?", effect=names.map(n, shown_as(n, made_names)).join(", ") + ": these folders and every file in them are deleted from this Hero, with their Trash and their history. This cannot be undone.", verb="Delete " + string(size(names)) + " folders", type=names.map(n, shown_as(n, made_names)).join(", ")}
     do
         if size(names) > 0 && size(jobs) == 0
             set jobs = names.map(n, {"src": n, "dst": ""})
@@ -1357,7 +1391,7 @@ action purge_files(rn: string, names: [string]) = local
         if size(names) > 0: purge_call(rn=rn, names=names)
 
 action empty_trash(rn: string, n: int) = call blood_foundry.repo.repo_trash_empty(req={repo_name=rn, branch="trunk"})
-    confirm {title=(n == 1 ? "Empty the Trash?" : "Empty the Trash of " + string(n) + " items?"), effect="Everything in the Trash of " + shown_as(rn, made_names) + " is deleted. This cannot be undone.", verb="Empty Trash"}
+    confirm {title=(n == 1 ? "Empty the Trash?" : "Empty the Trash of " + string(n) + " items?"), effect="Everything in the Trash of " + shown_as(rn, made_names) + " is deleted" + (size(rows) < n ? ", also the " + string(n - size(rows)) + " your search does not show" : "") + ". This cannot be undone.", verb="Empty Trash"}
     on ok
         set sel = []
         toast ok "The Trash is empty"
@@ -1372,31 +1406,49 @@ action duplicate_picked() = local
 # Into another of your folders (another repository): Foundry moves only inside one, so
 # every file is read, then written there (never over a file already there), and for a move
 # only then deleted here (it stays in this folder's history): a refusal halfway leaves
-# every file where it was. `datas` are the files read so far, in the order of `all`.
-action step_xdel(rn: string, to: string, list: [{src: string, dst: string}], all: [{src: string, dst: string}]) = call blood_foundry.repo.repo_delete_file(req={repo_name=rn, branch="trunk", path=list.map(j, j.src).first().orValue("")})
+# every file where it was. `datas` are the files read so far, and `sums` what each was, in the order
+# of `all`: a file that became another one since stays here.
+action step_xsame(rn: string, to: string, list: [{src: string, dst: string}], sums: [string], kept: [string], all: [{src: string, dst: string}]) = call blood_foundry.repo.repo_read_file_b64(req={repo_name=rn, path=list[0].src})
     on ok
+        if result.sha256 == sums[0]
+            step_xdel(rn=rn, to=to, list=list, sums=sums, kept=kept, all=all)
+        else
+            xdel_rest(rn=rn, to=to, list=list, sums=sums, kept=kept + [base(list[0].src)], all=all)
+    on err: xdel_stop(to=to, why=err.message)
+
+action step_xdel(rn: string, to: string, list: [{src: string, dst: string}], sums: [string], kept: [string], all: [{src: string, dst: string}]) = call blood_foundry.repo.repo_delete_file(req={repo_name=rn, branch="trunk", path=list.map(j, j.src).first().orValue("")})
+    on ok: xdel_rest(rn=rn, to=to, list=list, sums=sums, kept=kept, all=all)
+    on err: xdel_stop(to=to, why=err.message)
+
+action xdel_rest(rn: string, to: string, list: [{src: string, dst: string}], sums: [string], kept: [string], all: [{src: string, dst: string}]) = local
+    do
         set jobs = list.slice(1, size(list))
         if size(list) > 1
-            step_xdel(rn=rn, to=to, list=list.slice(1, size(list)), all=all)
+            step_xsame(rn=rn, to=to, list=list.slice(1, size(list)), sums=sums.slice(1, size(sums)), kept=kept, all=all)
         else
             set sel = []
             reload entries
             reload log
-            toast ok (size(all) == 1 ? "Moved to " + shown_as(to, made_names) : string(size(all)) + " files moved to " + shown_as(to, made_names))
-    on err
+            if size(kept) > 0
+                toast warning ("Copied to " + shown_as(to, made_names) + ". Changed meanwhile, so still here too: " + kept.join(", "))
+            else
+                toast ok (size(all) == 1 ? "Moved to " + shown_as(to, made_names) : string(size(all)) + " files moved to " + shown_as(to, made_names))
+
+action xdel_stop(to: string, why: string) = local
+    do
         set jobs = []
-        toast error ("Copied to " + shown_as(to, made_names) + ", but not removed here: " + err.message)
+        toast error ("Copied to " + shown_as(to, made_names) + ", but not removed here: " + why)
         reload entries
         reload log
 
-action step_xwrite(rn: string, to: string, list: [{src: string, dst: string}], datas: [string], all: [{src: string, dst: string}], op: string) = call blood_foundry.repo.repo_write_file(req={repo_name=to, branch="trunk", path=list.map(j, j.dst).first().orValue(""), content=datas.first().orValue(""), encoding="base64", expected_hash="", allow_empty=true})
+action step_xwrite(rn: string, to: string, list: [{src: string, dst: string}], datas: [string], sums: [string], all: [{src: string, dst: string}], op: string) = call blood_foundry.repo.repo_write_file(req={repo_name=to, branch="trunk", path=list.map(j, j.dst).first().orValue(""), content=datas.first().orValue(""), encoding="base64", expected_hash="", allow_empty=true})
     on ok
         set jobs = list.slice(1, size(list))
         if size(list) > 1
-            step_xwrite(rn=rn, to=to, list=list.slice(1, size(list)), datas=datas.slice(1, size(datas)), all=all, op=op)
+            step_xwrite(rn=rn, to=to, list=list.slice(1, size(list)), datas=datas.slice(1, size(datas)), sums=sums, all=all, op=op)
         elif op == "move"
             set jobs = all
-            step_xdel(rn=rn, to=to, list=all, all=all)
+            step_xsame(rn=rn, to=to, list=all, sums=sums, kept=[], all=all)
         else
             reload log
             set c_try = 0
@@ -1411,14 +1463,14 @@ action step_xwrite(rn: string, to: string, list: [{src: string, dst: string}], d
         reload entries
         reload log
 
-action step_xread(rn: string, to: string, list: [{src: string, dst: string}], datas: [string], all: [{src: string, dst: string}], op: string) = call blood_foundry.repo.repo_read_file_b64(req={repo_name=rn, path=list.map(j, j.src).first().orValue("")})
+action step_xread(rn: string, to: string, list: [{src: string, dst: string}], datas: [string], sums: [string], all: [{src: string, dst: string}], op: string) = call blood_foundry.repo.repo_read_file_b64(req={repo_name=rn, path=list.map(j, j.src).first().orValue("")})
     on ok
         set jobs = list.slice(1, size(list))
         if size(list) > 1
-            step_xread(rn=rn, to=to, list=list.slice(1, size(list)), datas=datas + [result.content], all=all, op=op)
+            step_xread(rn=rn, to=to, list=list.slice(1, size(list)), datas=datas + [result.content], sums=sums + [result.sha256], all=all, op=op)
         else
             set jobs = all
-            step_xwrite(rn=rn, to=to, list=all, datas=datas + [result.content], all=all, op=op)
+            step_xwrite(rn=rn, to=to, list=all, datas=datas + [result.content], sums=sums + [result.sha256], all=all, op=op)
     on err
         set jobs = []
         toast error err.message
@@ -1429,7 +1481,7 @@ action run_xjobs(rn: string, to: string, op: string, list: [{src: string, dst: s
             set jobs = list
             set job_op = op
             set job_n = size(list)
-            step_xread(rn=rn, to=to, list=list, datas=[], all=list, op=op)
+            step_xread(rn=rn, to=to, list=list, datas=[], sums=[], all=list, op=op)
 
 # Go on with the run, the first file under its " copy N" name.
 action keep_go() = local
@@ -1595,7 +1647,7 @@ AppShell clock=ui.clock app="files"
                         on click: go_to(shared=false, in_trash=true, r=repo, d="")
                 if size(side_dirs) > 0
                     Section l_folders
-                    for f in side_dirs key f.id max 500
+                    for f in side_dirs key f.id max 5000
                         NavItem shown_as(f.name, made_names) icon="files" on=(!trash && !in_shared && place_view == "" && repo == f.id)
                             on click: go_to(shared=false, in_trash=false, r=f.repo, d="")
                 if !repos.?value.hasValue() && !has(repos.error)
@@ -1636,7 +1688,7 @@ AppShell clock=ui.clock app="files"
                                     else
                                         set e_path = ""
                             Button "Save" tone=primary busy=save_text.running busylabel="Saving…" disabled=(e_text.size() > max_write)
-                                on click: save_text(hash=e_hash)
+                                on click: save_text(text=e_text, hash=e_hash, empty=false)
                         elif can_edit
                             Button "Edit" icon="edit" disabled=(edit_look.running || edit_read.running)
                                 on click: edit_start(rn=cur, path=v.id)
@@ -1830,7 +1882,7 @@ AppShell clock=ui.clock app="files"
                                             if trash && !read_only && size(rows_all) > 0
                                                 MenuSeparator
                                                 MenuItem "Empty Trash" icon="trash" tone=danger
-                                                    on click: empty_trash(rn=cur, n=size(rows))
+                                                    on click: empty_trash(rn=cur, n=trash_count)
                 # The last move to the Trash and its Undo (see `undo_names`).
                 if size(undo_names) > 0 && undo_rn == cur && !trash && !in_repos && !in_recent
                     # In line with the heading and the list, not against the window.
@@ -1879,7 +1931,7 @@ AppShell clock=ui.clock app="files"
                         if grid
                             El style="padding:6px 4px 8px"
                                 CardGrid min=188 roomy=true
-                                    for i, f in drawn key f.id max 500
+                                    for i, f in drawn key f.id max 20000
                                         ThumbCard (in_repos ? shown_as(f.name, made_names) : f.name) bare=true image=f.thumb kind=(f.dir ? "folder" : "file") icon=icon_of(f.kind) date=(in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off)) size=f.size meta=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" + (in_repos && short_date(f.ts, ui.today, off) != "" ? " · " + short_date(f.ts, ui.today, off) : "") : in_recent ? shown_as(f.id.substring(0, f.id.indexOf("/")), made_names) + (when_of(f.ts, ui.today, off) != "" ? " · " + when_of(f.ts, ui.today, off) : "") : "") dim=f.hid on=(f.id in sel) more=true
                                             # On a phone a tap opens, as iOS Files does; in the select
                                             # mode (Select, in the …) a tap adds to the selection.
@@ -1969,7 +2021,7 @@ AppShell clock=ui.clock app="files"
                             El class=(boxes ? "" : "nobox")
                                 on size: set list_w = size.w
                                 FileTable check=boxes kind_col=false pad=24
-                                    for i, f in drawn key f.id max 500
+                                    for i, f in drawn key f.id max 20000
                                         ContextMenu key=f.id
                                             FileRow text.middle(in_repos ? shown_as(f.name, made_names) : f.name, name_room((place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : ""), row_px)) badge=f.badge modified=((in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off)) == "" ? "–" : (in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off))) size=(f.size == "" ? "–" : f.size) tag=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : "") dim=f.hid on=(f.id in sel) check=boxes kind_col=false
                                                 on pick
@@ -2115,6 +2167,11 @@ AppShell clock=ui.clock app="files"
                 on confirm
                     set e_leave = false
                     set e_path = ""
+            Confirm open=e_empty title=("Save " + base(e_path) + " empty?") effect="All its text is gone in this version. The one before stays in the history." verb="Save it empty"
+                on cancel: set e_empty = false
+                on confirm
+                    set e_empty = false
+                    save_text(text=e_text, hash=e_try, empty=true)
             Modal ("Open " + base(with_path)) open=(with_path != "") width=520
                 on close: set with_path = ""
                 Column gap=3
@@ -2304,7 +2361,7 @@ AppShell clock=ui.clock app="files"
                                         set m_repo = ""
                         Text m_place weight=bold
                     if m_repo == ""
-                        for r in put_repos key r.name max 300
+                        for r in put_repos key r.name max 5000
                             NavItem shown_as(r.name, made_names) icon="files"
                                 on click
                                     set m_repo = r.name
@@ -2314,7 +2371,7 @@ AppShell clock=ui.clock app="files"
                     elif !m_entries.?value.hasValue()
                         Skeleton rows=3
                     else
-                        for d in m_dirs key d.path max 300
+                        for d in m_dirs key d.path max 5000
                             NavItem d.name icon="files"
                                 on click: set m_dir = d.path
                         if size(m_dirs) == 0
@@ -2389,8 +2446,8 @@ AppShell clock=ui.clock app="files"
                                 make_repo()
                             else
                                 try_folder()
-            Modal "New text file" open=creating width=520
-                on close: set creating = false
+            Modal "New text file" open=creating width=520 dismiss=false
+                on close: leave_new()
                 Column gap=3
                     if at_top
                         Field "Save in"
@@ -2405,9 +2462,14 @@ AppShell clock=ui.clock app="files"
                         TextArea value<=>f_text rows=8
                 slot actions
                     Button "Cancel"
-                        on click: set creating = false
+                        on click: leave_new()
                     Button "Create file" tone=primary busy=make_file.running busylabel="Creating…" disabled=(f_name.trim() == "" || bad_name(f_name) || to_repo == "")
                         on click: try_file()
+            Confirm open=f_leave title="Leave without making the file?" effect="What you wrote is not saved anywhere." verb="Leave it"
+                on cancel: set f_leave = false
+                on confirm
+                    set f_leave = false
+                    set creating = false
             Modal "Rename" open=renaming width=420
                 on close: set renaming = false
                 Field "Name"

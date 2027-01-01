@@ -34,7 +34,6 @@ state m_files: [{path: string, status: string, conflict: bool}] = []
 state m_done: string = ""
 state m_base: string = ""
 state m_tip: string = ""
-state m_hashes: [string] = []
 state m_ahead: [{hash: string, message: string, author: string, timestamp: string}] = []
 # Who made the last commit of every branch and tag, and when: read one after the other.
 state told: [{key: string, hash: string, at: string, by: string}] = []
@@ -81,17 +80,24 @@ action tell_tag(list: [string], n: string) = call blood_foundry.repo.repo_get_ta
     on err: tell_next(list=list.slice(1))
 
 # Preview: what a merge would do, nothing written.
-action preview = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=m_from, into=m_into, dry_run=true, policy=(m_policy == "ours" ? "ours" : m_policy == "theirs" ? "theirs" : m_policy == "markers" ? "markers" : "fail"), message=""})
+# It is of the choice it was asked for: when that is another one by now, it is asked again.
+action preview(f: string, i: string, pol: string) = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=f, into=i, dry_run=true, policy=(pol == "ours" ? "ours" : pol == "theirs" ? "theirs" : pol == "markers" ? "markers" : "fail"), message=""})
     on ok
-        set m_seen = pair
-        set m_done = ""
-        set m_conflicts = result.has_conflicts
-        set m_base = result.base
-        set m_tip = result.source_tip
-        set m_ahead = []
-        ahead_into()
-        set m_files = result.files.map(f, {path=f.path, status=string(f.status), conflict=f.conflict})
+        if f + ">" + i + ">" + pol == pair
+            set m_seen = pair
+            set m_done = ""
+            set m_conflicts = result.has_conflicts
+            set m_base = result.base
+            set m_tip = result.source_tip
+            set m_ahead = []
+            ahead_into(f=f, i=i)
+            set m_files = result.files.map(x, {path=x.path, status=string(x.status), conflict=x.conflict})
+        else
+            look()
     on err: toast danger ("Could not preview the merge: " + err.message)
+action look = local
+    do
+        if m_from != "" && m_into != "" && m_from != m_into: preview(f=m_from, i=m_into, pol=m_policy)
 
 # The sides of a merge, filled in once: the default branch, and the first other one. They are compared at once.
 every 1s
@@ -99,20 +105,28 @@ every 1s
         set m_into = default_branch
         if m_from == "" && size(names) > 1
             set m_from = names.filter(n, n != default_branch).first().orValue("")
-            preview()
+            look()
     if branches.?value.hasValue() && tags.?value.hasValue() && telling != repo + to_tell.join(",") && !tell_branch.running && !tell_tag.running
         set telling = repo + to_tell.join(",")
         set told = []
         tell_next(list=to_tell)
 
 # What `from` has that `into` has not, the newest first, of the last 1000 of each.
-action ahead_into = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=m_into, limit=1000})
+action ahead_into(f: string, i: string) = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=i, limit=1000})
+    on ok: ahead_from(f=f, i=i, there=result.map(c, c.hash))
+action ahead_from(f: string, i: string, there: [string]) = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=f, limit=1000})
     on ok
-        set m_hashes = result.map(c, c.hash)
-        ahead_from()
-action ahead_from = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=m_from, limit=1000})
-    on ok: set m_ahead = result.filter(c, !(c.hash in m_hashes)).map(c, {hash=c.hash, message=c.message, author=c.author, timestamp=c.timestamp})
+        if f == m_from && i == m_into
+            set m_ahead = result.filter(c, !(c.hash in there)).map(c, {hash=c.hash, message=c.message, author=c.author, timestamp=c.timestamp})
+        elif m_from != m_into
+            ahead_into(f=m_from, i=m_into)
 let previewed = m_seen == pair && m_seen != ""
+# No file would change: the commit that makes a branch is no change of its own.
+let nothing = previewed && size(m_files) == 0
+
+action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name=repo, name=t})
+    on ok: go repo(repo=repo, commit=result.commit, of_tag=t)
+    on err: toast danger ("Could not open the tag: " + err.message)
 
 action make_branch = call blood_foundry.repo.repo_create_branch(req={repo_name=repo, name=b_name.trim(), from_branch=b_from})
     on ok
@@ -154,7 +168,10 @@ action merge = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, 
         set m_seen = ""
         set m_files = []
         set m_done = result.commit
-        toast success ("Merged " + m_from + " into " + m_into)
+        if result.commit == ""
+            toast (m_into + " has every change of " + m_from + " already. Nothing was merged.")
+        else
+            toast success ("Merged " + m_from + " into " + m_into)
         reload branches
     on err: toast danger ("The merge did not happen: " + err.message)
 
@@ -203,7 +220,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                                     on click
                                         set m_from = b
                                         set m_into = default_branch
-                                        preview()
+                                        look()
                                 MenuItem "Delete…" tone=danger disabled=(!rw || b == default_branch)
                                     on click: set del_branch = b
                     empty
@@ -223,7 +240,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                         Row gap=2 align=center
                             Icon "tag" size=14
                             Link t
-                                on click: go repo(repo=repo, commit=of(told, "t:" + t).hash, of_tag=t)
+                                on click: open_tag(t=t)
                     Col "Commit" width="150px" by=of(told, "t:" + t).at
                         Column gap=0
                             if of(told, "t:" + t).at != ""
@@ -236,6 +253,8 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                             on click: set del_tag = t
                     empty
                         EmptyState "No tags" icon="tag" loading=tags.loading sub="A tag names one moment of a branch, such as a version you sent out."
+    if size(names) > 100 || size(tags.?value.orValue([])) > 100
+        Note "The last commit is told of the first 100 branches and the first 100 tags."
     if branches.?value.hasValue()
         Card "Merge"
             Note "Bring the changes of one branch into another. Preview shows what would happen to each file; nothing is written until you merge."
@@ -244,20 +263,20 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                     Select options=names value=m_from width="180px"
                         on change
                             set m_from = value
-                            if value != m_into: preview()
+                            look()
                 Field "Into (target)"
                     Select options=names value=m_into width="180px"
                         on change
                             set m_into = value
-                            if m_from != "" && m_from != value: preview()
+                            look()
                 Field "A file changed on both sides"
                     Select options=["fail", "ours", "theirs", "markers"] labels=["Stop the merge", "Keep the target's", "Take the source's", "Keep both, marked"] value<=>m_policy width="200px"
                 Field "Message (optional)"
                     TextInput value<=>m_message placeholder=("Merge " + (m_from != "" ? m_from : "…") + " into " + m_into)
             Row gap=2 align=center wrap=true
                 Button "Preview" disabled=(m_from == "" || m_from == m_into || preview.running)
-                    on click: preview()
-                Button "Merge" tone=primary disabled=(!rw || !previewed || merge.running || (m_conflicts && m_policy == "fail"))
+                    on click: look()
+                Button "Merge" tone=primary disabled=(!rw || !previewed || nothing || merge.running || (m_conflicts && m_policy == "fail"))
                     on click: merge()
                 if !rw && repos.?value.hasValue()
                     Text "This copy is read only: you can compare, not merge." tone=mut size=12
@@ -270,7 +289,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
             if m_done != ""
                 Alert ("Merged. The merge commit is " + m_done.substring(0, m_done.size() > 10 ? 10 : m_done.size()) + ".") tone=success
             if previewed
-                Alert (m_conflicts ? "Some files changed on both sides." : size(m_files) == 0 ? "Nothing to merge: the target already has every change." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
+                Alert (m_conflicts ? "Some files changed on both sides." : nothing ? "Nothing to merge: the target already has every change." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
                 if size(m_ahead) > 0
                     Row gap=2 align=center
                         Text (string(size(m_ahead)) + (size(m_ahead) == 1 ? " commit" : " commits") + " of " + m_from + " that " + m_into + " has not") weight=medium

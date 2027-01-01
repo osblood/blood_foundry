@@ -9,6 +9,7 @@ view issues "Issues"
 import "widgets/frame"
 import "widgets/repo_head"
 import "widgets/plan_tabs"
+import "widgets/people"
 
 use blood_foundry.issues
 
@@ -44,11 +45,19 @@ state n_people: [string] = []
 state n_show: bool = false
 state n_was: string = ""
 state n_leave: bool = false
-# The address that waits for a yes, and the list of issues that does, when text is not saved.
-state leaving: string = ""
+# A name that is typed and not added yet: in the dialog, and beside the issue.
+state n_who: string = ""
+state i_who: string = ""
+# The list of issues waits for a yes, when text is not saved.
 state c_leave: bool = false
 # The comment being written on the open issue.
 state c_body: string = ""
+# How many comments are shown, the newest.
+state c_most: int = 100
+# What was changed beside the issue, in the order of the changes, until the issue is read again with
+# all of it; and how many of them Foundry has.
+state changes: [{project: string, sid: string, what: {}}] = []
+state sent: int = 0
 
 query projects = blood_foundry.issues.project_list()
     when repo != ""
@@ -87,7 +96,12 @@ fn when_word(s: string) -> string = s == "now" ? "Now" : s == "next" ? "Next" : 
 # Who wrote it: you, or someone by the short form of their key (the one wording every app uses).
 fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
 fn hex(c: string) -> string = c == "" ? "default" : c.startsWith("#") ? c : "#" + c
-let n_dirty = n_open && n_title + "\n" + n_body != n_was
+let n_dirty = n_open && (n_title + "\n" + n_body != n_was || n_who.trim() != "")
+guard n_dirty "The issue is not saved"
+guard issue != "" && c_body.trim() != "" "Your comment is not added yet"
+guard issue != "" && i_who.trim() != "" ("“" + i_who.trim() + "” is not added to the issue yet")
+# The open issue with what was changed here.
+let it = changes.filter(c, c.sid == issue).reduce(a, c, one.?fresh.orValue({}), a.merge(c.what))
 let kinds = ["bug", "feature", "task", "question", "story", "docs", "epic", "changerequest", "requirement"]
 let label_list = labels.?value.orValue([])
 fn status_word(s: string) -> string = s == "closed" ? "Closed" : s == "in_progress" ? "In progress" : "Open"
@@ -101,27 +115,36 @@ action make_project(name: string, desc: string, then_issue: bool) = call blood_f
         set project = result.id
         reload projects
         if then_issue
-            make_issue(at=result.id)
+            make_issue(at=result.id, title=n_title, body=n_body)
         else
             toast success ("Made the project " + result.name)
     on err: toast danger ("Could not make the project: " + err.message)
 
-action make_issue(at: string) = call blood_foundry.issues.issue_create(req={project=at, title=n_title.trim(), body=n_body, labels=n_labels, assignees=n_people, milestone_sid=n_mile, priority=json.decode(json.encode(n_prio == "" ? null : n_prio)), issue_type=json.decode(json.encode(n_type == "" ? null : n_type)), scheduling=json.decode(json.encode(n_when == "" ? null : n_when)), due_date=json.decode(json.encode(n_due == "" ? null : day_secs(n_due)))})
+action make_issue(at: string, title: string, body: string) = call blood_foundry.issues.issue_create(req={project=at, title=title.trim(), body=body, labels=n_labels, assignees=n_people, milestone_sid=n_mile, priority=json.decode(json.encode(n_prio == "" ? null : n_prio)), issue_type=json.decode(json.encode(n_type == "" ? null : n_type)), scheduling=json.decode(json.encode(n_when == "" ? null : n_when)), due_date=json.decode(json.encode(n_due == "" ? null : day_secs(n_due)))})
     on ok
-        set n_open = false
-        toast success ("Opened issue #" + string(result.number))
         reload list
         set issue = result.sid
+        issue_kept(sid=result.sid, title=title, body=body, said="Opened issue #" + string(result.number))
     on err: toast danger ("Could not open the issue: " + err.message)
 
 # The title and the description; the other fields are changed one by one, beside the issue.
-action save_issue = call blood_foundry.issues.issue_update(req={project=proj, sid=n_sid, title=n_title.trim(), body=n_body})
+action save_issue(title: string, body: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=n_sid, title=title.trim(), body=body})
     on ok
-        set n_open = false
-        toast success "Saved the issue"
+        issue_kept(sid=n_sid, title=title, body=body, said="Saved the issue")
         reload one
         reload list
     on err: toast danger ("Not saved. Your text is still here. " + err.message)
+
+# What was typed while it was saved stays in the dialog, and is not saved yet.
+action issue_kept(sid: string, title: string, body: string, said: string) = local
+    do
+        set n_sid = sid
+        set n_was = title + "\n" + body
+        if n_title == title && n_body == body
+            set n_open = false
+            toast success said
+        else
+            toast warning (said + ". What you typed since is not saved yet.")
 
 action drop_issue = call blood_foundry.issues.issue_delete(req={project=proj, sid=issue})
     confirm {title="Delete this issue?", effect="It goes for good, with all its comments. An issue that is done can be closed instead.", verb="Delete issue"}
@@ -132,12 +155,34 @@ action drop_issue = call blood_foundry.issues.issue_delete(req={project=proj, si
         reload list
     on err: toast danger ("Could not delete the issue: " + err.message)
 
-# One thing of the open issue, such as {priority="low"}.
-action change(what: {}) = call blood_foundry.issues.issue_update(req=json.decode(json.encode({project=proj, sid=issue}.merge(what))))
+# One thing of the open issue, such as {priority="low"}. Foundry gets them one after the other, and the
+# screen shows each at once, so that the next one starts from it.
+action change(what: {}) = local
+    do
+        set changes = changes + [{project=proj, sid=issue, what=what}]
+        if !send_next.running: send_next(c=changes[sent])
+
+action send_next(c: {project: string, sid: string, what: {}}) = call blood_foundry.issues.issue_update(req=json.decode(json.encode({project=c.project, sid=c.sid}.merge(c.what))))
     on ok
-        reload one
-        reload list
-    on err: toast danger ("Could not change the issue: " + err.message)
+        set sent = sent + 1
+        send_rest()
+    on err
+        toast danger ("Could not change the issue: " + err.message)
+        set changes = changes.slice(0, sent) + changes.slice(sent + 1)
+        send_rest()
+
+action send_rest = local
+    do
+        if sent < size(changes)
+            send_next(c=changes[sent])
+        else
+            reload one
+            reload list
+
+every 300ms
+    if size(changes) > 0 && sent == size(changes) && !one.loading && !send_next.running
+        set changes = []
+        set sent = 0
 
 action open_new = local
     do
@@ -151,6 +196,7 @@ action open_new = local
         set n_due = ""
         set n_labels = []
         set n_people = []
+        set n_who = ""
         set n_was = "\n"
         set n_show = false
         set n_open = true
@@ -158,17 +204,24 @@ action open_new = local
 action save_dialog = local
     do
         if n_title.trim() != "" && !make_issue.running && !make_project.running && !save_issue.running
+            # A name that is typed and not added counts.
+            if n_who.trim() != "" && !(n_who.trim() in n_people): set n_people = n_people + [n_who.trim()]
+            set n_who = ""
             if n_sid != ""
-                save_issue()
+                save_issue(title=n_title, body=n_body)
             elif proj == ""
                 make_project(name=repo, desc="", then_issue=true)
             else
-                make_issue(at=proj)
+                make_issue(at=proj, title=n_title, body=n_body)
 
-action comment = call blood_foundry.issues.comment_create(req={project=proj, issue_sid=issue, body=c_body})
-    on ok
-        set c_body = ""
+# The comment is kept: what was typed since stays.
+action said_it(body: string) = local
+    do
+        set c_body = (c_body.startsWith(body) ? c_body.substring(size(body)) : c_body)
         reload comments
+
+action comment(body: string) = call blood_foundry.issues.comment_create(req={project=proj, issue_sid=issue, body=body})
+    on ok: said_it(body=body)
     on err: toast danger ("Could not add the comment: " + err.message)
 
 action remove_comment(csid: string, by: string) = call blood_foundry.issues.comment_delete(req={project=proj, sid=csid})
@@ -186,10 +239,9 @@ action set_status(st: string) = call blood_foundry.issues.issue_update(req={proj
     on err: toast danger ("Could not " + (st == "closed" ? "close" : "reopen") + " the issue: " + err.message)
 
 # What is typed goes along: first the comment, and only when that is kept the issue closes or opens.
-action say_and_set(st: string) = call blood_foundry.issues.comment_create(req={project=proj, issue_sid=issue, body=c_body})
+action say_and_set(st: string, body: string) = call blood_foundry.issues.comment_create(req={project=proj, issue_sid=issue, body=body})
     on ok
-        set c_body = ""
-        reload comments
+        said_it(body=body)
         set_status(st=st)
     on err: toast danger ("The comment was not kept, so the issue is as it was: " + err.message)
 
@@ -198,13 +250,13 @@ action end_it(st: string) = local
         if c_body.trim() == ""
             set_status(st=st)
         else
-            say_and_set(st=st)
+            say_and_set(st=st, body=c_body)
 
 command send_key "Keep what is written" keys="Mod+Enter"
     if n_open
         save_dialog()
     elif issue != "" && c_body.trim() != "" && !comment.running
-        comment()
+        comment(body=c_body)
 
 command read_again "Read it again" keys="Mod+R"
     reload projects
@@ -221,10 +273,8 @@ action shut_dialog = local
         else
             set n_open = false
 
-let dirty = n_dirty || (issue != "" && c_body.trim() != "")
-
-FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=>leaving
-    RepoHead repo=repo tab="issues" dirty=dirty leaving<=>leaving
+FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
+    RepoHead repo=repo tab="issues"
     LoadError of=projects title="Could not load the projects" method="blood_foundry.issues.project_list" hint="Issues need the issues part of Foundry; an older Foundry does not have it." retry=true
         on retry: reload projects
     if projects.loading && !projects.?value.hasValue()
@@ -307,7 +357,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
         Row gap=2 align=center
             Button "All issues" icon="chevron-left" size=sm
                 on click
-                    if c_body.trim() != ""
+                    if c_body.trim() != "" || i_who.trim() != ""
                         set c_leave = true
                     else
                         set issue = ""
@@ -315,10 +365,12 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
         match one
             loading
                 Skeleton rows=6
+            stale
+                Skeleton rows=6
             err e
                 LoadError error=e method="blood_foundry.issues.issue_get" title="Could not open this issue" retry=true
                     on retry: reload one
-            ok it
+            ok _
                 Column gap=1
                     Row gap=2 align=center wrap=true
                         Heading it.title size=22
@@ -360,7 +412,10 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
                                 LoadError error=ce title="Could not load the comments" method="blood_foundry.issues.comment_list" retry=true
                                     on retry: reload comments
                             ok cs
-                                for c in cs key c.sid max 500
+                                if size(cs) > c_most
+                                    Button ("Show the " + string(size(cs) - c_most) + " older comments") size=sm
+                                        on click: set c_most = size(cs)
+                                for c in cs.slice(math.greatest(0, size(cs) - c_most), size(cs)) key c.sid max 10000
                                     Card
                                         Row gap=2 align=center
                                             Avatar who(c.author, ui.person.lowerAscii()) size=24
@@ -381,7 +436,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
                                     Button (c_body.trim() == "" ? "Close issue" : "Close with comment") icon="check" disabled=(set_status.running || say_and_set.running)
                                         on click: end_it(st="closed")
                                 Button "Comment" tone=primary disabled=(c_body.trim() == "" || comment.running)
-                                    on click: comment()
+                                    on click: comment(body=c_body)
                     Column gap=3 width="280px"
                         Card "About"
                             Field "Status"
@@ -412,11 +467,11 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
                                             on click: change(what={"due_date": 0})
                             Field "Labels" hint=(size(label_list) == 0 ? "Make labels on the page Labels." : "")
                                 Row gap=1.5 wrap=true
-                                    for l in label_names + it.labels.filter(l, !(l in label_names)) key l max 100
+                                    for l in label_names + it.labels.filter(l, !(l in label_names)) key l max 1000
                                         Chip l on=(l in it.labels)
                                             on click: change(what={"labels": l in it.labels ? it.labels.filter(x, x != l) : it.labels + [l]})
                             Field "Assigned to"
-                                TagInput value=it.assignees placeholder="Name or key"
+                                PeopleInput value=it.assignees typed<=>i_who
                                     on change: change(what={"assignees": value})
     Modal "New project" open=p_open
         on close: set p_open = false
@@ -460,11 +515,11 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
             if size(label_names) > 0
                 Field "Labels"
                     Row gap=1.5 wrap=true
-                        for l in label_names key l max 100
+                        for l in label_names key l max 1000
                             Chip l on=(l in n_labels)
                                 on click: set n_labels = (l in n_labels ? n_labels.filter(x, x != l) : n_labels + [l])
             Field "Assigned to"
-                TagInput value<=>n_people placeholder="Name or key"
+                PeopleInput value<=>n_people typed<=>n_who
         slot actions
             Button "Cancel"
                 on click: shut_dialog()
@@ -475,9 +530,10 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues") dirty=dirty leaving<=
         on confirm
             set n_leave = false
             set n_open = false
-    Confirm open=c_leave title="Leave without your comment?" effect="What you wrote is not added to the issue yet." verb="Leave it"
+    Confirm open=c_leave title="Leave without what you wrote?" effect="It is not added to the issue yet." verb="Leave it"
         on cancel: set c_leave = false
         on confirm
             set c_leave = false
             set c_body = ""
+            set i_who = ""
             set issue = ""

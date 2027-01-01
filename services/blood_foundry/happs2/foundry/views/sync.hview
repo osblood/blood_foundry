@@ -60,13 +60,14 @@ let grants = shares.?value.orValue([]).filter(g, g.revoked_at == "")
 let grant_fps = grants.map(g, g.heroes.map(h, h.foundry_fingerprint.lowerAscii())).flatten()
 let from_file = string(targets.?value.?source.orValue("none")) == "repo-file"
 let hs = health.?value.?peers.orValue([]).map(p, {fp=p.fingerprint.lowerAscii(), st=string(p.last_attempt_state), at=p.last_attempt_at, detail=p.last_attempt_detail})
-let peer_rows = peers.?value.?peers.orValue([]).filter(p, !(p.fingerprint.lowerAscii() in grant_fps)).map(p, {key=p.fingerprint, who=(p.name == "hero" ? "Your Hero " + short(p.mycelium_pubkey) : p.name.startsWith("hero:") ? "Your Hero " + p.name.substring(5) : p.name.startsWith("share:") ? "The owner, Hero " + short(p.mycelium_pubkey) : p.name != "" ? p.name : "Hero " + short(p.mycelium_pubkey)), kind=(p.name == "hero" || p.name.startsWith("hero:") ? "Your Hero" : p.name.startsWith("share:") ? "Shared with you" : "Set by hand"), fps=[p.fingerprint.lowerAscii()], waiting=false})
-let grant_rows = grants.map(g, {key=g.person, who=person(g.person), kind="Shared with them", fps=g.heroes.map(h, h.foundry_fingerprint.lowerAscii()), waiting=(size(g.heroes) == 0)})
-let target_rows = targets.?value.?targets.orValue([]).filter(t, from_file).map(t, {key=t.foundry_fingerprint, who=t.name, kind="Named by the repository", fps=[t.foundry_fingerprint.lowerAscii()], waiting=false})
+let peer_rows = peers.?value.?peers.orValue([]).filter(p, !(p.fingerprint.lowerAscii() in grant_fps)).map(p, {key=p.fingerprint, who=(p.name == "hero" ? "Your Hero " + short(p.mycelium_pubkey) : p.name.startsWith("hero:") ? "Your Hero " + p.name.substring(5) : p.name.startsWith("share:") ? "The owner, Hero " + short(p.mycelium_pubkey) : p.name != "" ? p.name : "Hero " + short(p.mycelium_pubkey)), kind=(p.name == "hero" || p.name.startsWith("hero:") ? "Your Hero" : p.name.startsWith("share:") ? "Shared with you" : "Set by hand"), fps=[p.fingerprint.lowerAscii()], mode=(has(p.mode) ? string(p.mode) : "both"), waiting=false})
+let grant_rows = grants.map(g, {key=g.person, who=person(g.person), kind="Shared with them", fps=g.heroes.map(h, h.foundry_fingerprint.lowerAscii()), mode=(g.can_edit ? "both" : "push"), waiting=(size(g.heroes) == 0)})
+let target_rows = targets.?value.?targets.orValue([]).filter(t, from_file).map(t, {key=t.foundry_fingerprint, who=t.name, kind="Named by the repository", fps=[t.foundry_fingerprint.lowerAscii()], mode=(has(t.mode) ? string(t.mode) : "both"), waiting=false})
 let rows = peer_rows + grant_rows + target_rows
 # The best last sync of a row's Heroes: a person in step on one of their Heroes is in step.
 fn best(sts: [string]) -> string = "validated" in sts ? "validated" : "stale-head" in sts ? "stale-head" : "incomplete" in sts ? "incomplete" : sts.first().orValue("")
 fn state_word(waiting: bool, st: string) -> string = waiting ? "Waiting for them to say yes" : st == "validated" || st == "stale-head" ? "In step" : st == "unreachable" || st == "transport-off" ? "Can't reach it" : st == "refused" ? "Refused by the other side" : st == "" || st == "unobserved" ? "Not synced yet" : "Last sync did not finish"
+fn way_word(m: string) -> string = m == "push" ? "Only send" : m == "pull" ? "Only receive" : "Both ways"
 fn when_word(at: string) -> string = at == "" ? "" : at.substring(0, 16).replace("T", " ")
 
 # One entry per line.
@@ -123,7 +124,7 @@ action add_peer = call blood_foundry.repo.repo_get_sync_peers(repo_name=repo)
     on err: toast danger ("Could not read with whom it syncs: " + err.message)
 
 action drop_peer(fp: string) = call blood_foundry.repo.repo_get_sync_peers(repo_name=repo)
-    confirm {title="Stop syncing with this Foundry?", effect="It keeps what it has. Only this Hero forgets it.", verb="Stop"}
+    confirm {title="Stop syncing with this Foundry?", effect="It keeps what it has, and this copy stays here. Changes do not go between them any more. Only this Hero forgets it.", verb="Stop"}
     on ok: put_peers(list=result.peers.filter(p, p.fingerprint != fp))
     on err: toast danger ("Could not read with whom it syncs: " + err.message)
 
@@ -167,12 +168,14 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                     Text r.who weight=medium
                 Col "How" width="190px" filter=true by=r.kind
                     Pill r.kind
+                Col "Direction" width="120px" filter=true by=way_word(r.mode)
+                    Text way_word(r.mode) tone=mut
                 Col "Last sync" width="240px" by=state_word(r.waiting, best(hs.filter(h, h.fp in r.fps).map(h, h.st)))
                     Pill state_word(r.waiting, best(hs.filter(h, h.fp in r.fps).map(h, h.st))) tone=(r.waiting ? "warning" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["validated", "stale-head"] ? "success" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["unreachable", "transport-off", "refused"] ? "danger" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["", "unobserved"] ? "neutral" : "warning")
                 Col "Last tried" width="150px" align=right by=hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")
                     Text when_word(hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")) tone=mut size=12
                 Col "" width="64px" sort=false align=right
-                    if r.kind == "Set by hand"
+                    if r.kind in ["Set by hand", "Your Hero", "Shared with you"]
                         IconButton "trash" label=("Stop syncing with " + r.who)
                             on click: drop_peer(fp=r.key)
                     elif r.kind == "Named by the repository"
@@ -185,14 +188,15 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                 Note "To sync it with one of your Heroes, or share it with someone, open the folder in Files and choose Share."
                 Button "Open Files" icon="files" size=sm
                     on click: launch "hero.files"
-                for k in [["peer", "Add a Foundry, here only"], ["target", "Add one for every copy"]] key k[0] max 2
-                    Button k[1] icon="plus" size=sm
-                        on click
-                            set a_name = ""
-                            set a_fp = ""
-                            set a_hero = ""
-                            set a_mode = "both"
-                            set a_kind = k[0]
+        Row gap=2 align=center
+            for k in [["peer", "Add a Foundry, here only"], ["target", "Add one for every copy"]] key k[0] max 2
+                Button k[1] icon="plus" size=sm
+                    on click
+                        set a_name = ""
+                        set a_fp = ""
+                        set a_hero = ""
+                        set a_mode = "both"
+                        set a_kind = k[0]
     Card "Shared with"
         slot actions
             if !is_system && !shared_to_me
@@ -225,19 +229,19 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                     EmptyState "Not shared with anyone" icon="contacts" loading=shares.loading
     Card "Web sync"
         slot actions
-            if !is_system && web.?value.hasValue()
+            if !is_system && web.?fresh.hasValue()
                 if web.?value.?enabled.orValue(false)
                     Button "Turn off" size=sm tone=danger disabled=stop_web.running
                         on click: stop_web()
                 Button (web.?value.?enabled.orValue(false) ? "Change" : "Turn on") size=sm tone=(web.?value.?enabled.orValue(false) ? "neutral" : "primary")
                     on click
-                        set w_anyone = web.?value.?public_read.orValue(false)
-                        set w_write = string(web.?value.?mode.orValue("read_only")) == "read_write"
-                        set w_readers = web.?value.?read_pubkeys.orValue([]).join("\n")
-                        set w_writers = web.?value.?write_pubkeys.orValue([]).join("\n")
-                        set w_in = web.?value.?includes.orValue([]).join("\n")
-                        set w_out = web.?value.?excludes.orValue([]).join("\n")
-                        set w_branches = web.?value.?allowed_branches.orValue([]).join("\n")
+                        set w_anyone = web.?fresh.?public_read.orValue(false)
+                        set w_write = string(web.?fresh.?mode.orValue("read_only")) == "read_write"
+                        set w_readers = web.?fresh.?read_pubkeys.orValue([]).join("\n")
+                        set w_writers = web.?fresh.?write_pubkeys.orValue([]).join("\n")
+                        set w_in = web.?fresh.?includes.orValue([]).join("\n")
+                        set w_out = web.?fresh.?excludes.orValue([]).join("\n")
+                        set w_branches = web.?fresh.?allowed_branches.orValue([]).join("\n")
                         set w_open = true
         match web
             loading

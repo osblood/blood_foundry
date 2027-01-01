@@ -4,15 +4,16 @@ What it changes is only in the repositories `test_happs_...` that it makes, and 
 
     happs.py [--pictures FOLDER] [WORD]...     WORD: only the parts with it in their name
 """
-import argparse, glob, os, sys, time
+import argparse, contextlib, glob, os, sqlite3, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../../../blood_navigator/examples/test"))
 from screen import Ui, ask, happ
 
-HNAV = os.path.expanduser("~/hero/bin/hnav")
+HNAV = os.environ.get("HNAV") or os.path.expanduser("~/hero/bin/hnav")
 HAPPS = os.path.abspath(f"{HERE}/../../services/blood_foundry/happs2")
 REPO = "test_happs_one"
+TWO = "test_happs_two"
 DOWN = os.path.expanduser("~/Downloads/test_happs_down.toml")
 
 
@@ -28,6 +29,16 @@ def until(what, why, seconds=8):
         assert time.time() < end, why
         time.sleep(0.1)
     return x
+
+
+@contextlib.contextmanager
+def held():
+    """Nobody can write in the repository meanwhile: a save waits."""
+    path = [r["path"] for r in ask("blood_foundry", "server", "server_list_repositories") if r["name"] == REPO][0]
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    try: yield
+    finally: db.execute("ROLLBACK"); db.close()
 
 
 def fill(s, field, text):
@@ -68,6 +79,82 @@ def files_edit(s):
     s.click(r'^(\w+)\s+button "Cancel"  ')
     s.click(r'^(\w+)\s+button "Write mine over it"')
     until(lambda: read("notes.toml") == "mine = 1", "mine was not written")
+
+
+def files_new(s):
+    """A new text file with a text in it does not go away by Escape, a press beside it or Cancel."""
+    s.click(r'^(\w+)\s+button "New"'); s.click(r'^(\w+)\s+button "New text file"')
+    s.click(r'^(\w+)\s+text field "notes.txt"'); s.ui("ui_type", text="long")
+    s.click(r'^(\w+)\s+text field "" +at \d+,3\d\d'); s.ui("ui_type", text="Long thoughts")
+    s.ui("ui_key", keys=["Escape"]); s.wait(r'Leave without making the file\?')
+    s.picture("escape")
+    s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-5]\d\d'); s.wait(r'Long thoughts')
+    s.ui("ui_click", x=30, y=740); time.sleep(0.5); s.wait(r'Long thoughts')
+    s.click(r'^(\w+)\s+button "Cancel"'); s.wait(r'Leave without making the file\?')
+    s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-5]\d\d'); s.gone(r'Leave without making')
+    s.click(r'^(\w+)\s+button "Create file"'); until(lambda: read("long.txt") == "Long thoughts", "it is not made")
+
+
+def files_move(s):
+    """To another repository: it is there, and no longer here."""
+    s.click(r'^(\w+)\s+text "notes.toml"', button="right"); s.click(r'^(\w+)\s+button "Move')
+    s.click(r'^(\w+)\s+button "Up"'); s.click(rf'^(\w+)\s+button "{TWO}" +at [4-7]\d\d'); s.click(r'^(\w+)\s+button "Move here"(?! \[dis)')
+    until(lambda: "notes.toml" not in names(), "it is still here")
+    assert ask("blood_foundry", "repo", "repo_read_file", {"req": {"repo_name": TWO, "branch": "trunk", "path": "notes.toml"}})["content"] == "a = 1\n"
+
+
+def files_delete(s):
+    """A whole repository goes only after its name is typed."""
+    there = lambda: REPO in [r["name"] for r in ask("blood_foundry", "server", "server_list_repositories")]
+    s.click(r'^(\w+)\s+text "test_happs_one" +at [3-9]\d\d', button="right"); s.click(r'^(\w+)\s+button "Delete')
+    s.wait(r'button "Delete folder" \[disabled\]')
+    s.picture("asked")
+    s.click(r'^(\w+)\s+text field "test_happs_one"'); s.ui("ui_type", text=REPO)
+    s.click(r'^(\w+)\s+button "Delete folder"'); until(lambda: not there(), "it is still there")
+
+
+def files_empty(s):
+    """Empty Trash while searching says how many there are in all."""
+    s.click(r'^(\w+)\s+button "Search"'); s.click(r'^(\w+)\s+text field "Search"'); s.ui("ui_type", text="notes"); s.picture("search"); s.gone(r'text "papers')
+    s.click(r'^(\w+)\s+button "More'); s.click(r'^(\w+)\s+.*"Empty Trash"')
+    s.wait(r'Empty the Trash of 3 items\?'); s.wait(r'also the 2 your search does not show')
+    s.picture("asked")
+    s.click(r'^(\w+)\s+button "Cancel"')
+
+
+def files_keep(s):
+    """What is typed while a save runs stays; an empty file is asked about; their version can be taken."""
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="first")
+    with held():
+        s.click(r'^(\w+)\s+button "Save"'); s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+End"]); s.ui("ui_type", text=" later")
+        assert read("notes.toml") == "a = 1\n", "the save did not wait"
+    s.wait(r'What you typed since is not saved yet'); s.wait(r'first later')
+    write("notes.toml", "theirs = 2\n")
+    s.click(r'^(\w+)\s+button "Save"'); s.click(r'^(\w+)\s+button "Take their version"'); s.wait(r'theirs = 2')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a", "Backspace"])
+    s.click(r'^(\w+)\s+button "Save"'); s.wait(r'Save notes.toml empty\?')
+    assert read("notes.toml") == "theirs = 2\n", "it is empty without a question"
+    s.click(r'^(\w+)\s+button "Save it empty"'); until(lambda: read("notes.toml") == "", "it is not empty")
+
+
+def issues_keep(s):
+    """A comment typed on while the one before is kept stays; the newest comments show; the tab counts all projects."""
+    ask("blood_foundry", "issues", "project_create", {"req": {"name": REPO, "description": "", "foundry": REPO}})
+    sid = issues("issue_create", title="Long talk", body="", labels=[], assignees=[])["sid"]
+    for i in range(102): issues("comment_create", issue_sid=sid, body=f"Word {i}.")
+    two = ask("blood_foundry", "issues", "project_create", {"req": {"name": "test two", "description": "", "foundry": REPO}})["id"]
+    for t in ("a", "b"): ask("blood_foundry", "issues", "issue_create", {"req": {"project": two, "title": t, "body": "", "labels": [], "assignees": []}})
+    s.click(r'^(\w+)\s+button "Repositories'); s.click(r'^(\w+)\s+button "test_happs_one"'); s.click(r'^(\w+)\s+button "Issues 3"')
+    s.click(r'^(\w+)\s+button "test two"'); s.click(r'^(\w+)\s+.*list item.*"test_happs_one"')
+    s.click(r'^(\w+)\s+text "Long talk"')
+    s.wait(r'Show the 2 older comments', find="older")
+    s.ui("ui_scroll", x=500, y=600, dy=30000)
+    s.click(r'^(\w+)\s+.*"Write a comment', find="Write a comment"); s.ui("ui_type", text="Oil helped")
+    with held():
+        s.ui("ui_key", keys=["ctrl+Enter"]); s.ui("ui_type", text=" a lot")
+    until(lambda: issues("comment_list", sid=sid)[-1]["body"] == "Oil helped", "no comment")
+    s.wait(r'= " ?a lot"', find="a lot")
 
 
 def files_download(s):
@@ -142,18 +229,49 @@ def code_then(s):
 
 
 def code_leave(s):
-    """Every way out asks when text is not saved: the side bar, a tab, the search."""
+    """Every way out asks when text is not saved: the side bar, a tab, the search, Back."""
     s.click(r'^(\w+)\s+button "Edit"')
     s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="mine = 1")
     for way in (r'^(\w+)\s+button "Repositories', r'^(\w+)\s+button "Commits"', r'^(\w+)\s+button "default"', r'^(\w+)\s+button "New repository"'):
-        s.click(way); s.wait(r'Leave without saving\?')
-        s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-6]\d\d'); s.gone(r'Leave without saving'); s.wait(r'mine = 1')
+        s.click(way); s.wait(r'What you wrote in notes.toml is not saved')
+        s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-6]\d\d'); s.gone(r'What you wrote in notes.toml'); s.wait(r'mine = 1')
     s.click(r'^(\w+)\s+button "Search pages'); s.ui("ui_type", text="fleet"); s.wait(r'"Fleet and storage.*page|option.*Fleet|list item.*Fleet')
     s.picture("search")
-    s.ui("ui_key", keys=["Enter"]); s.wait(r'Leave without saving\?')
+    s.ui("ui_key", keys=["Enter"]); s.wait(r'What you wrote in notes.toml is not saved')
     s.picture("asked")
-    s.click(r'^(\w+)\s+button "Leave it"'); s.wait(r'Foundry on this Hero as a whole')
+    s.click(r'^(\w+)\s+button "Leave"'); s.wait(r'Foundry on this Hero as a whole')
     assert read("notes.toml") == "a = 1\n"
+
+
+def code_keep(s):
+    """Nothing that is typed gets lost: while a save runs, when it would be empty, and the line ends of Windows stay."""
+    write("win.txt", "one\r\ntwo\r\n")
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="first")
+    with held():
+        s.ui("ui_key", keys=["ctrl+s"]); s.ui("ui_type", text=" later"); time.sleep(0.3)
+        assert read("notes.toml") == "a = 1\n", "the save did not wait"; s.wait(r"Saving")
+        s.picture("saving")
+    until(lambda: (read("notes.toml") or "").startswith("first"), "not saved")
+    assert read("notes.toml") == "first"
+    s.wait(r'What you typed since is not saved yet'); s.wait(r'first later')
+    s.click(r'^(\w+)\s+button "Save"'); until(lambda: read("notes.toml") == "first later", "the later letters are lost")
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a", "Backspace"])
+    s.click(r'^(\w+)\s+button "Save"'); s.wait(r'Save notes.toml empty\?')
+    assert read("notes.toml") == "first later", "it is empty without a question"
+    s.click(r'^(\w+)\s+button "Save it empty"'); until(lambda: read("notes.toml") == "", "it is not empty")
+    s.click(r'^(\w+)\s+button "test_happs_one" +at [5-9]'); s.click(r'^(\w+)\s+text "win.txt"')
+    s.click(r'^(\w+)\s+button "Edit"'); s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+Home"]); s.ui("ui_type", text="0")
+    s.click(r'^(\w+)\s+button "Save"'); until(lambda: read("win.txt") != "one\r\ntwo\r\n", "win.txt is not saved")
+    assert read("win.txt") == "0one\r\ntwo\r\n", repr(read("win.txt"))
+
+
+def code_branch(s):
+    """A branch without the open file shows its top, not an error."""
+    s.click(r'^(\w+)\s+text "LICENSE"'); s.wait(r'Free for all')
+    s.click(r'^(\w+)\s+button "trunk" = "Coll'); s.click(r'^(\w+)\s+.*list item.*"side"')
+    s.wait(r'LICENSE is not on this branch'); s.wait(r'text "papers"'); s.gone(r'Could not open this file')
 
 
 def code_page(s):
@@ -168,14 +286,26 @@ def code_page(s):
 
 
 def issue_leave(s):
-    """What is typed in an issue is not lost by a press beside the dialog, Cancel or a tab."""
+    """What is typed in an issue is not lost by a press beside the dialog, Cancel or a tab. A name that is typed counts."""
     s.click(r'^(\w+)\s+button "New issue"')
     s.click(r'^(\w+)\s+text field "A short summary'); s.ui("ui_type", text="Long thoughts")
     s.ui("ui_click", x=30, y=600); time.sleep(0.5); s.wait(r'Long thoughts')
     s.click(r'^(\w+)\s+button "Cancel"'); s.wait(r'Leave without saving\?')
     s.picture("asked")
     s.click(r'^(\w+)\s+button "Cancel" +at \d+,[3-5]\d\d'); s.wait(r'Long thoughts')
-    s.click(r'^(\w+)\s+button "Cancel"'); s.click(r'^(\w+)\s+button "Leave it"'); s.gone(r'Long thoughts')
+    s.click(r'^(\w+)\s+text field "Name or key"'); s.ui("ui_type", text="Ann")
+    s.click(r'^(\w+)\s+button "Open the issue"')
+    until(lambda: any(p["foundry"] == REPO for p in ask("blood_foundry", "issues", "project_list") or []), "no project was made")
+    until(lambda: [(i["title"], i["assignees"]) for i in issues("issue_list") or []] == [("Long thoughts", ["Ann"])], "the name is not kept")
+    for n in ("one", "two", "three"): issues("label_set", name=n, color="#0e8a16", description="")
+    s.click(r'^(\w+)\s+button "Code"'); s.click(r'^(\w+)\s+button "Issues'); s.click(r'^(\w+)\s+text "Long thoughts"')
+    s.ui("ui_resize", width=1240, height=1300); ids = [s.wait(rf'^(\w+)\s+button "{n}"')[1] for n in ("one", "two", "three")]
+    for i in ids: s.ui("ui_click", on=i)
+    until(lambda: issues("issue_list")[0]["labels"] == ["one", "two", "three"], "a label is lost")
+    s.picture("labels")
+    s.click(r'^(\w+)\s+.*"Write a comment'); s.ui("ui_type", text="Hm")
+    s.click(r'^(\w+)\s+button "Code"'); s.wait(r'Your comment is not added yet')
+    s.click(r'^(\w+)\s+button "Leave"'); s.wait(r'text "notes.toml"')
 
 
 def commits(s):
@@ -276,7 +406,12 @@ def issues_plan(s):
     m = s.wait(r'^\w+\s+button "#1 Paint.*at (\d+),(\d+)')
     x, y = int(m[1]) + 60, int(m[2]) + 40
     s.ui("ui_drag", x=x, y=y, to_x=x + 240, to_y=y + 20)
-    until(lambda: issues("issue_get", sid=it["sid"])["board_column"] == "In Progress", "the card did not move")
+    # It stands there at once, and the next one does not wait for the answer.
+    m = s.wait(r'^\w+\s+button "#\d.*at (\d{3}),(\d+) size 196'); x, y = int(m[1]) + 60, int(m[2]) + 40
+    s.ui("ui_drag", x=x, y=y, to_x=x + 480, to_y=y + 20)
+    place = lambda: sorted(i["board_column"] for i in issues("issue_list"))
+    until(lambda: [c for c in place() if c] == ["In Progress", "Review"], "two quick moves are not both kept")
+    time.sleep(1)
     s.picture("board")
     s.click(r'^(\w+)\s+button "#1 Paint')
     s.wait(r'No description provided')
@@ -334,6 +469,27 @@ def settings(s):
         if os.path.exists(file): os.remove(file)
 
 
+def merges(s):
+    """A tag opens its files, and with nothing to merge there is no Merge."""
+    s.wait(r'text "Nothing to merge', find="Nothing to merge"); s.wait(r'button "Merge" \[disabled\]', find='Merge')
+    s.picture("nothing")
+    s.click(r'^(\w+)\s+button "old"', find="old"); s.wait(r'as they were at the tag old')
+
+
+def settings_two(s):
+    """A change of somebody else stays when another field is saved."""
+    fill(s, r'^(\w+)\s+text field "What this repository is for"', "Mine")
+    ask("blood_foundry", "repo", "repo_set_settings", {"req": {"repo_name": REPO, "description": "of a test", "default_branch": "side"}})
+    s.click(r'^(\w+)\s+button "Save"')
+    now = lambda: (lambda r: (r["description"], r["default_branch"]))(ask("blood_foundry", "repo", "repo_get_settings", {"repo_name": REPO}))
+    until(lambda: now() == ("Mine", "side"), "the branch of somebody else is gone"); time.sleep(1.5)
+    fill(s, r'^(\w+)\s+text field "What this repository is for"', "Mine again")
+    ask("blood_foundry", "repo", "repo_set_settings", {"req": {"repo_name": REPO, "description": "Theirs", "default_branch": "side"}})
+    s.click(r'^(\w+)\s+button "Save"'); s.wait(r'The description is now “Theirs”'); assert now()[0] == "Theirs"
+    s.picture("both")
+    s.click(r'^(\w+)\s+button "Save"'); until(lambda: now() == ("Mine again", "side"), "mine is not saved")
+
+
 def branches(s):
     """The two sides are filled in and compared at once. What a branch has more, all its lines in one page, and a tag at a commit, whose files open."""
     write("more.txt", "more\n", "side"); write("more2.txt", "more\n", "side")
@@ -376,12 +532,22 @@ def trash(s):
 PARTS = {
     "files_folder": (files_folder, "files", f"main?repo={REPO}"),
     "files_edit": (files_edit, "files", f"main?repo={REPO}&viewing=notes.toml"),
+    "files_new": (files_new, "files", f"main?repo={REPO}"),
+    "files_move": (files_move, "files", f"main?repo={REPO}"),
+    "files_delete": (files_delete, "files", "main"),
+    "files_empty": (files_empty, "files", f"main?repo={REPO}&trash=true"),
+    "files_keep": (files_keep, "files", f"main?repo={REPO}&viewing=notes.toml"),
+    "issues_keep": (issues_keep, "foundry", "main"),
     "files_download": (files_download, "files", f"main?repo={REPO}&viewing=test_happs_down.toml"),
     "code_upload": (code_upload, "foundry", f"repo?repo={REPO}"),
     "code_edit": (code_edit, "foundry", f"repo?repo={REPO}&branch=side&file=notes.toml"),
     "code_new": (code_new, "foundry", f"repo?repo={REPO}"),
     "code_then": (code_then, "foundry", f"repo?repo={REPO}&commit=COMMIT"),
     "code_leave": (code_leave, "foundry", f"repo?repo={REPO}&file=notes.toml"),
+    "code_keep": (code_keep, "foundry", f"repo?repo={REPO}&file=notes.toml"),
+    "code_branch": (code_branch, "foundry", f"repo?repo={REPO}"),
+    "merges": (merges, "foundry", f"branches?repo={REPO}"),
+    "settings_two": (settings_two, "foundry", f"settings?repo={REPO}"),
     "code_page": (code_page, "foundry", f"repo?repo={REPO}&dir=papers"),
     "issue_leave": (issue_leave, "foundry", f"issues?repo={REPO}"),
     "commits": (commits, "foundry", f"commits?repo={REPO}"),
@@ -412,12 +578,18 @@ def main():
             assert ask("blood_foundry", "server", "server_create_repository", {"req": {"name": REPO, "description": "of a test"}}), "no repository"
             for path, text in (("notes.toml", "a = 1\n"), ("test_happs_down.toml", "a = 1\n"), ("papers/a.txt", "one\n"), ("papers/deep/b.txt", "two\n")): write(path, text)
             then = repo("repo_list_commits", branch="trunk", limit=1)[0]["hash"]
-            repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "code_page", "branches") else None
-            if name == "code_tag": repo("repo_create_tag", name="old", at_branch="trunk", at_commit="")
+            repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "code_page", "code_branch", "merges", "settings_two", "branches") else None
+            if name == "files_move": ask("blood_foundry", "server", "server_create_repository", {"req": {"name": TWO, "description": ""}})
+            if name == "code_branch": write("LICENSE", "Free for all\n")
+            if name == "files_empty":
+                for path in ("notes.toml", "papers"): repo("repo_trash_file", branch="trunk", path=path)
+            if name in ("code_tag", "merges"): repo("repo_create_tag", name="old", at_branch="trunk", at_commit="")
             if name in ("code_then", "code_tag"): write("notes.toml", "a = 9\n")
             try: happ(ui, HNAV, f"{HAPPS}/{folder}", f"test_{name}", page.replace("COMMIT", then), use, a.pictures); print("ok", name, flush=True)
             except Exception as e: bad += 1; print("FAILED", name, str(e)[:6000], flush=True)
-            finally: ask("blood_foundry", "server", "server_delete_repository", {"repo_name": REPO})
+            finally:
+                ask("blood_foundry", "server", "server_delete_repository", {"repo_name": REPO})
+                if name == "files_move": ask("blood_foundry", "server", "server_delete_repository", {"repo_name": TWO})
     sys.exit(bad > 0)
 
 

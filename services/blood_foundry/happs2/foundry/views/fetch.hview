@@ -17,6 +17,7 @@ state f_branch: string = ""
 state f_part: string = ""
 state f_folder: string = ""
 state f_delete: bool = false
+state f_sure: bool = false
 
 query remotes = blood_foundry.server.server_list_remotes()
 query offer = hero_navigator.websync.websync_remote_list_repos(foundry_pubkey=asked)
@@ -122,4 +123,13 @@ FoundryFrame "fetch" crumb="From another Foundry"
             Button "Cancel"
                 on click: set f_repo = ""
             Button "Fetch" tone=primary disabled=(!folder_ok || get.running)
-                on click: get()
+                on click
+                    if f_delete
+                        set f_sure = true
+                    else
+                        get()
+    Confirm open=f_sure title=("Delete what is not in " + f_repo + "?") effect=("Everything in the folder " + f_folder.trim() + " on this computer, also in its subfolders, that is not in " + f_repo + (f_part.trim() == "" ? "" : " in " + f_part.trim()) + " is deleted. It does not go to a Trash and cannot be brought back.") object=[["Folder on this computer", f_folder.trim()], ["Compared with", f_repo + (f_part.trim() == "" ? "" : "/" + f_part.trim()) + ", branch " + f_branch]] verb="Fetch and delete"
+        on cancel: set f_sure = false
+        on confirm
+            set f_sure = false
+            get()

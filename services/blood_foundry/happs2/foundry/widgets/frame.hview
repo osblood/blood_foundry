@@ -2,21 +2,12 @@
 # New repository, Repositories, the list of your repositories and the Admin pages, the
 # storage used at its foot, and the screen on the right. `active` is the screen
 # ("repos", "repo", "fleet"); `repo` the repository open, if any, and `branch` the branch of it.
-# With `dirty` (text that is not saved) every way out asks first. A search (Mod+K) goes to the
-# pages, the repositories and the files of the open one.
+# A search (Mod+K) goes to the pages, the repositories and the files of the open one.
 
 use blood_foundry.server
 use blood_foundry.repo
 
-component FoundryFrame(active: string, repo: string = "", crumb: string = "", branch: string = "trunk", dirty: bool = false)
-    # The address that waits for a yes, because something is not saved. The tabs ask too.
-    bind leaving: string = ""
-    action nav(to: string) = local
-        do
-            if dirty
-                set leaving = to
-            else
-                browse to
+component FoundryFrame(active: string, repo: string = "", crumb: string = "", branch: string = "trunk")
     fn quoted(v: string) -> string = v.replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B").replace("#", "%23")
     state find: string = ""
     state finding: bool = false
@@ -42,32 +33,27 @@ component FoundryFrame(active: string, repo: string = "", crumb: string = "", br
         CommandPalette open<=>finding query<=>find inline=true max=12 placeholder="Search pages, repositories, files" groups=[{id="page", label="Pages", items=page_rows, total=size(page_rows), loading=false, error=""}, {id="repo", label="Repositories", items=repo_rows, total=size(repo_rows), loading=false, error=""}, {id="file", label="Files", items=file_rows, total=size(file_rows), loading=frame_files.loading, error=frame_files.?error.?message.orValue("")}]
             on run
                 set finding = false
-                if id.startsWith("page:"): nav(to=id.substring(5))
-                if id.startsWith("repo:"): nav(to="repo?repo=" + quoted(id.substring(5)))
-                if id.startsWith("file:"): nav(to="repo" + at_repo + "&branch=" + quoted(branch) + "&file=" + quoted(id.substring(5)))
+                if id.startsWith("page:"): browse id.substring(5)
+                if id.startsWith("repo:"): browse "repo?repo=" + quoted(id.substring(5))
+                if id.startsWith("file:"): browse "repo" + at_repo + "&branch=" + quoted(branch) + "&file=" + quoted(id.substring(5))
         AppWindow "Foundry" crumb=crumb
             Side "Foundry" icon="code" new="New repository" wide=true
-                on add: nav(to="main?creating=true")
+                on add: browse "main?creating=true"
                 NavItem "Repositories" icon="files" count=size(names) hide_zero=(!frame_repos.?value.hasValue()) on=(active == "repos")
-                    on click: nav(to="main")
+                    on click: browse "main"
                 if size(names) > 0
                     Section "Your repositories"
-                    for n in names key n max 500
+                    for n in names key n max 5000
                         NavItem n icon="code" on=(active == "repo" && repo == n)
-                            on click: nav(to="repo?repo=" + quoted(n))
+                            on click: browse "repo?repo=" + quoted(n)
                 Section "Admin"
                 NavItem "Fleet and storage" icon="chart" on=(active == "fleet")
-                    on click: nav(to="fleet")
+                    on click: browse "fleet"
                 NavItem "From another Foundry" icon="download" on=(active == "fetch")
-                    on click: nav(to="fetch")
+                    on click: browse "fetch"
                 slot bottom
                     if frame_stats.?value.hasValue()
                         StorageMeter percent=(cap > 0 ? used * 100 / cap : 0) text=(size_of(used) + " used" + (frame_repos.?value.hasValue() ? ", " + string(size(names)) + (size(names) == 1 ? " repository" : " repositories") : "")) capacity=(cap > 0 ? cap : 1)
             Pane
                 Column gap=4 padding=6
                     slot
-        Confirm open=(leaving != "") title="Leave without saving?" effect="What you wrote here is not saved yet." verb="Leave it"
-            on cancel: set leaving = ""
-            on confirm
-                browse leaving
-                set leaving = ""

@@ -15,6 +15,10 @@ state repo: string = "" route
 state f_desc: string = ""
 state f_branch: string = ""
 state filled: string = ""
+# What the form was filled with: what differs from it, is changed here.
+state b_desc: string = ""
+state b_branch: string = ""
+state b_over: string = ""
 state deleting: bool = false
 state leaving: bool = false
 
@@ -37,11 +41,32 @@ let is_default = me.exists(r, r.?is_default.orValue(false))
 let path = me.map(r, r.path).first().orValue("")
 let cur_desc = settings.?value.?description.orValue("")
 let cur_branch = settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : "trunk"
-let changed = f_desc.trim() != cur_desc || f_branch != cur_branch
+let changed = filled == repo && (f_desc.trim() != b_desc || f_branch != b_branch)
+guard changed "The settings are not saved"
 fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
 
-action save = call blood_foundry.repo.repo_set_settings(req={repo_name=repo, description=f_desc.trim(), default_branch=f_branch})
+# Foundry keeps both together, so they are read just before: only what was changed here becomes another.
+# When somebody else changed the same one, it is said first.
+action save = call blood_foundry.repo.repo_get_settings(repo_name=repo)
+    on ok: save_on(desc=result.description, branch=(result.default_branch == "" ? "trunk" : result.default_branch))
+    on err: toast danger ("Could not save the settings: " + err.message)
+
+action save_on(desc: string, branch: string) = local
+    do
+        if (f_desc.trim() != b_desc && desc != b_desc && desc != f_desc.trim()) || (f_branch != b_branch && branch != b_branch && branch != f_branch)
+            set b_over = (desc != b_desc ? "The description is now “" + desc + "”. " : "") + (branch != b_branch ? "The default branch is now " + branch + ". " : "")
+        else
+            set b_over = ""
+            put(desc=(f_desc.trim() != b_desc ? f_desc.trim() : desc), branch=(f_branch != b_branch ? f_branch : branch))
+        set f_desc = (f_desc.trim() == b_desc ? desc : f_desc)
+        set f_branch = (f_branch == b_branch ? branch : f_branch)
+        set b_desc = desc
+        set b_branch = branch
+
+action put(desc: string, branch: string) = call blood_foundry.repo.repo_set_settings(req={repo_name=repo, description=desc, default_branch=branch})
     on ok
+        set b_desc = desc
+        set b_branch = branch
         toast success "Saved"
         reload settings
     on err: toast danger ("Could not save the settings: " + err.message)
@@ -85,10 +110,12 @@ action leave = call blood_foundry.server.server_unregister_repository(repo_name=
         toast danger ("Could not take it out of the list: " + err.message)
 
 every 1s
-    if settings.?value.hasValue() && filled != repo
+    if settings.?fresh.hasValue() && !settings.loading && !save.running && !put.running && (filled != repo || (!changed && (b_desc != cur_desc || b_branch != cur_branch)))
         set filled = repo
         set f_desc = cur_desc
         set f_branch = cur_branch
+        set b_desc = cur_desc
+        set b_branch = cur_branch
 
 command read_again "Read it again" keys="Mod+R"
     reload settings
@@ -107,13 +134,16 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Settings")
                 TextInput value<=>f_desc placeholder="What this repository is for"
             Field "Default branch" hint="The branch shown first."
                 Select options=branches.?value.orValue([cur_branch]) value<=>f_branch width="220px"
+            if b_over != ""
+                Alert (b_over + "Save again to put yours in its place, or Undo changes.") title="Somebody else changed this meanwhile" tone=warning
             Row gap=2
-                Button "Save" tone=primary disabled=(!changed || !rw || save.running)
+                Button "Save" tone=primary disabled=(!changed || !rw || save.running || put.running)
                     on click: save()
                 Button "Undo changes" disabled=(!changed)
                     on click
-                        set f_desc = cur_desc
-                        set f_branch = cur_branch
+                        set f_desc = b_desc
+                        set f_branch = b_branch
+                        set b_over = ""
                 if !rw && size(me) > 0
                     Text "This copy is read only: its settings come from its owner." tone=mut size=12
     SettingsGroup "This copy" description="Facts about the copy of the repository on this Hero."

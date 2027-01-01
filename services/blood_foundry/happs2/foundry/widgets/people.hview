@@ -1,0 +1,29 @@
+# The people of an issue. What is typed and not yet added is `typed`, so that nobody is forgotten.
+component PeopleInput(placeholder: string = "Name or key", own: bool = true)
+    bind value: [string] = []
+    bind typed: string = ""
+    event change(value: [string])
+    let word = typed.trim()
+    action take = local
+        do
+            if word != "" && !(word in value)
+                emit change(value=value + [word])
+                set value = value + [word]
+            set typed = ""
+    Column gap=1.5 width="fill"
+        if size(value) > 0
+            Row gap=1 wrap=true align=center
+                for t in value key t max 100
+                    Row gap=1 pad_x=2.25 pad_y=0.75 radius=12 bg="default" align=center
+                        Text t size=12.5
+                        Box label=("Remove " + t) hover_bg="hover" radius=8
+                            on click
+                                emit change(value=value.filter(x, x != t))
+                                set value = value.filter(x, x != t)
+                            Icon "x" size=13 tone=mut
+        Row gap=1.5 align=center width="fill"
+            TextInput value<=>typed placeholder=placeholder fill=true
+                on enter: take()
+            if word != "" && own
+                Button ("Add " + word) size=sm
+                    on click: take()

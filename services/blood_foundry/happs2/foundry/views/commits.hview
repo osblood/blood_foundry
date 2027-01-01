@@ -23,6 +23,8 @@ state mode: string = "unified"
 # The files that are the other way than usual: a large one open, a small one folded.
 state turned: [string] = []
 state find: string = ""
+# How many of its files are on the page.
+state most: int = 100
 # New tag at the open commit.
 state t_open: bool = false
 state t_name: string = ""
@@ -216,7 +218,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                     Text "deletions" weight=medium
                     El style="flex:1"
                     Segmented options=["unified", "split"] labels=["Unified", "Split"] value<=>mode
-                for f in d.files key f.path max 300
+                for f in d.files.slice(0, most) key f.path max 10000
                     Card
                         Row gap=2 align=center wrap=true
                             Pill status_word(string(f.status)) tone=(string(f.status) == "added" ? "success" : string(f.status) == "deleted" ? "danger" : string(f.status) == "renamed" ? "info" : "warning")
@@ -240,6 +242,10 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                             DiffView diff=("--- a/" + f.?old_path.orValue(f.path) + "\n+++ b/" + f.path + "\n" + f.hunks.map(h, h.header + "\n" + h.lines.map(l, (string(l.kind) == "add" ? "+" : string(l.kind) == "delete" ? "-" : " ") + l.content).join("\n")).join("\n") + "\n") mode=mode lang=lang_of(f.path)
                             if f.truncated
                                 Note "Only the first part of this change is shown: it is too large to show whole."
+                if size(d.files) > most
+                    Row justify=center
+                        Button ("Show more files (" + string(size(d.files) - most) + " left)")
+                            on click: set most = most + 100
                 if size(d.files) == 0
                     EmptyState "This commit changed no files" icon="check"
     Modal "Tag this commit" open=t_open width=460

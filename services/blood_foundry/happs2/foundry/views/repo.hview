@@ -35,6 +35,9 @@ state pub_open: bool = false
 # What is left to upload, and the one of it that is there already ("" = nothing is asked).
 state held: [{name: string, mime: string, size: int, data: string}] = []
 state taken: string = ""
+# Where they go, as it was when the upload began: the branch, and the folder with a / behind it.
+state up_at: string = ""
+state up_under: string = ""
 state sent: int = 0
 # A new folder, or a file that is renamed, moved or copied: which of them ("" = closed), the file, the name typed.
 state ask: string = ""
@@ -54,6 +57,10 @@ state e_show: bool = false
 state e_clash: bool = false
 state e_leave: bool = false
 state e_empty: bool = false
+# The hash of the save that has to be asked about, because it would leave the file empty.
+state e_try: string = ""
+# Another branch was picked: what is open is perhaps not on it.
+state switched: bool = false
 # All files of the branch, added up once: for which repository and branch, how many, their bytes, and the bytes of each language.
 state sum_of: string = ""
 state sum_n: int = 0
@@ -132,6 +139,7 @@ let text = page.?value.?content.orValue("")
 let binary = page.?value.hasValue() && string(page.?value.?encoding.orValue("utf-8")) == "binary"
 
 let edited = writing && e_text != e_was
+guard edited ("What you wrote in " + (e_full == under ? "the new file" : base(e_full)) + " is not saved")
 let e_full = e_new ? under + e_name.trim() : e_path
 fn hash_of(l: [FileEntry], p: string) -> string = l.filter(e, e.path == p).map(e, e.hash).first().orValue("")
 fn bad_path(p: string) -> bool = p.trim() == "" || p.trim().startsWith("/") || p.trim().endsWith("/") || ("/" + p.trim() + "/").contains("/../") || ("/" + p.trim() + "/").contains("//")
@@ -165,7 +173,7 @@ every 1s
         count_up()
 
 # ---- upload: one file after the other. One that is there already is not replaced before a person says so.
-action put_next(f: {name: string, mime: string, size: int, data: string}, hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=under + f.name, content=f.data, encoding="base64", expected_hash=hash, allow_empty=true})
+action put_next(f: {name: string, mime: string, size: int, data: string}, hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=up_at, path=up_under + f.name, content=f.data, encoding="base64", expected_hash=hash, allow_empty=true})
     on ok
         set taken = ""
         set held = held.slice(1)
@@ -188,8 +196,8 @@ action put_next(f: {name: string, mime: string, size: int, data: string}, hash: 
             toast danger ("Could not upload " + f.name + ": " + err.message)
 
 # Over the one that is there now: when yet another came in between, it is asked again.
-action put_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=dir})
-    on ok: if size(held) > 0: put_next(f=held[0], hash=hash_of(result, under + held[0].name))
+action put_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=up_at, directory=(up_under == "" ? "" : up_under.substring(0, size(up_under) - 1))})
+    on ok: if size(held) > 0: put_next(f=held[0], hash=hash_of(result, up_under + held[0].name))
     on err: toast danger ("Could not replace " + taken + ": " + err.message)
 
 action put_skip = local
@@ -207,6 +215,8 @@ action upload(files: [{name: string, mime: string, size: int, data: string}]) = 
             toast warning ("Another upload is still running: " + held[0].name + ". Add these when it is done.")
         elif size(files) > 0
             set sent = 0
+            set up_at = at
+            set up_under = under
             set held = files
             put_next(f=files[0], hash="")
 
@@ -230,11 +240,12 @@ action download(p: string, n: int) = local
 
 # ---- writing
 # The hash first, then the text: a change in between makes the hash the old one, so Save is refused and nothing is lost.
-action edit_read(p: string) = call blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=p})
+action edit_read(p: string, hash: string) = call blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=p})
     on ok
         if has(result.content)
             set e_path = p
             set e_new = false
+            set e_hash = hash
             set e_text = result.content
             set e_was = result.content
             set e_why = ""
@@ -246,9 +257,7 @@ action edit_read(p: string) = call blood_foundry.repo.repo_read_file(req={repo_n
     on err: toast danger ("Could not open " + base(p) + " to edit it: " + err.message)
 
 action edit_start(p: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
-    on ok
-        set e_hash = hash_of(result, p)
-        edit_read(p=p)
+    on ok: edit_read(p=p, hash=hash_of(result, p))
     on err: toast danger ("Could not open " + base(p) + " to edit it: " + err.message)
 
 action write_new = local
@@ -264,52 +273,61 @@ action write_new = local
         set e_clash = false
         set writing = true
 
-action wrote(p: string) = local
+# What was typed while it was saved stays, and is not saved yet.
+action wrote(p: string, text: string, hash: string) = local
     do
-        set writing = false
+        set e_was = text
+        set e_path = p
+        set e_new = false
+        set e_hash = hash
+        set e_why = ""
         set e_clash = false
-        set e_was = e_text
+        set e_empty = false
         set file = p
         set sum_of = ""
-        toast success ("Saved " + base(p))
+        if e_text == text
+            set writing = false
+            toast success ("Saved " + base(p))
+        else
+            toast warning ("Saved " + base(p) + ". What you typed since is not saved yet.")
         reload content
         reload tip
 
-action write_plain(p: string, hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=p, content=e_text, encoding="utf-8", expected_hash=hash, allow_empty=true})
-    on ok: wrote(p=p)
-    on err
-        if err.message.contains("write_conflict") || err.message.contains("path_exists")
+action not_wrote(why: string, hash: string) = local
+    do
+        if why.contains("write_conflict") || why.contains("path_exists")
             set e_clash = true
+        elif why.contains("empty_overwrite")
+            set e_try = hash
+            set e_empty = true
         else
-            toast danger ("Not saved. Your text is still here. " + err.message)
+            toast danger ("Not saved. Your text is still here. " + why)
 
-# The same with a message for the commit. Foundry looks at the hash and writes in one step.
-action write_why(p: string, hash: string) = call blood_foundry.repo.repo_write_commit(req={repo_name=repo, branch=at, path=p, content=e_text, encoding="utf-8", message=e_why.trim(), expected_hash=hash, allow_empty=true})
-    on ok: wrote(p=p)
-    on err
-        if err.message.contains("write_conflict") || err.message.contains("path_exists")
-            set e_clash = true
-        else
-            toast danger ("Not saved. Your text is still here. " + err.message)
+# Foundry looks at the hash and writes in one step. `empty`: a person said that the file may become empty.
+action write_plain(p: string, text: string, hash: string, empty: bool) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=p, content=text, encoding="utf-8", expected_hash=hash, allow_empty=empty})
+    on ok: wrote(p=p, text=text, hash=result.?hash.orValue(""))
+    on err: not_wrote(why=err.message, hash=hash)
 
-action write(hash: string) = local
+# The same with a message for the commit.
+action write_why(p: string, text: string, hash: string, empty: bool) = call blood_foundry.repo.repo_write_commit(req={repo_name=repo, branch=at, path=p, content=text, encoding="utf-8", message=e_why.trim(), expected_hash=hash, allow_empty=empty})
+    on ok: wrote(p=p, text=text, hash=result.?hash.orValue(""))
+    on err: not_wrote(why=err.message, hash=hash)
+
+action write(hash: string, empty: bool) = local
     do
         if e_why.trim() == ""
-            write_plain(p=e_full, hash=hash)
+            write_plain(p=e_full, text=e_text, hash=hash, empty=empty)
         else
-            write_why(p=e_full, hash=hash)
+            write_why(p=e_full, text=e_text, hash=hash, empty=empty)
 
 action write_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(e_full)})
-    on ok: write(hash=hash_of(result, e_full))
+    on ok: write(hash=hash_of(result, e_full), empty=false)
     on err: toast danger ("Not saved. Your text is still here. " + err.message)
 
 action save_it = local
     do
         if writing && !(e_new && bad_path(e_name)) && !write_plain.running && !write_why.running
-            if e_text == "" && e_was != ""
-                set e_empty = true
-            else
-                write(hash=e_hash)
+            write(hash=e_hash, empty=false)
 
 command save_key "Save the file" keys="Mod+S"
     save_it()
@@ -343,6 +361,7 @@ action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name
     on ok
         set commit = result.commit
         set of_tag = t
+        set switched = true
     on err: toast danger ("Could not open the tag: " + err.message)
 
 action trash_it(p: string) = call blood_foundry.repo.repo_trash_file(req={repo_name=repo, branch="trunk", path=p})
@@ -363,18 +382,46 @@ action follow(folder: string, href: string) = local
         if href.matches("^(https?://|mailto:)")
             browse href
         elif !href.startsWith("#") && href != "" && !href.contains("://")
-            if ext_of(href.split("#")[0]) == ""
-                set dir = joined(folder, href.split("#")[0])
+            if joined(folder, href.split("#")[0]) == ""
+                set dir = ""
                 set file = ""
+            elif commit == ""
+                look_now(p=joined(folder, href.split("#")[0].replace("%20", " ")))
             else
-                set file = joined(folder, href.split("#")[0])
-                set md_source = false
+                look_then(p=joined(folder, href.split("#")[0].replace("%20", " ")))
 
-# The address that waits for a yes, when text is not saved.
-state leaving: string = ""
+# Whether it is a folder or a file says the folder it is in, not its name: LICENSE has no dot.
+action look_now(p: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
+    on ok: step_to(p=p, l=result)
+    on err: toast danger ("Could not open " + p + ": " + err.message)
+action look_then(p: string) = call blood_foundry.repo.repo_list_files_at_commit(req={repo_name=repo, commit=commit, directory=parent(p)})
+    on ok: step_to(p=p, l=result)
+    on err: toast danger ("Could not open " + p + ": " + err.message)
+action step_to(p: string, l: [FileEntry]) = local
+    do
+        if !l.exists(e, e.path == p)
+            toast warning (p + " is not in this repository.")
+        elif l.exists(e, e.path == p && e.is_dir)
+            set dir = p
+            set file = ""
+        else
+            set file = p
+            set md_source = false
 
-FoundryFrame "repo" repo=repo crumb=repo branch=at dirty=edited leaving<=>leaving
-    RepoHead repo=repo tab="code" branch=at dirty=edited leaving<=>leaving
+# On another branch what is open stays open. What is not there gives way to the top of the repository.
+every 300ms
+    if switched && at != "" && (file != "" ? !page.loading : !list.loading)
+        set switched = false
+        if file != "" && page.?error.?message.orValue("").contains("not found")
+            toast (base(file) + " is not on this branch.")
+            set file = ""
+            set dir = ""
+        elif file == "" && dir != "" && list.?value.hasValue() && size(list.?value.orValue([])) == 0
+            toast (dir + " is not on this branch.")
+            set dir = ""
+
+FoundryFrame "repo" repo=repo crumb=repo branch=at
+    RepoHead repo=repo tab="code" branch=at
     Row gap=2 align=center wrap=true
         if !writing
             Select options=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "tag:" + t) + (commit != "" && of_tag == "" ? ["at:" + commit] : [])) labels=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "Tag " + t) + (commit != "" && of_tag == "" ? ["Commit " + short(commit)] : [])) value=(commit == "" ? at : of_tag != "" ? "tag:" + of_tag : "at:" + commit) width="200px"
@@ -385,6 +432,7 @@ FoundryFrame "repo" repo=repo crumb=repo branch=at dirty=edited leaving<=>leavin
                         set branch = value
                         set commit = ""
                         set of_tag = ""
+                        set switched = true
         if !writing
             Breadcrumbs crumbs
                 on navigate
@@ -646,7 +694,7 @@ FoundryFrame "repo" repo=repo crumb=repo branch=at dirty=edited leaving<=>leavin
                 on click: set uploading = false
     Modal ("Replace " + taken + "?") open=(taken != "") width=480
         on close: put_skip()
-        Text ("There is a " + taken + " already in " + (dir == "" ? repo : dir) + " on " + at + ". The one that is there stays in the history.") tone=mut
+        Text ("There is a " + taken + " already in " + (up_under == "" ? repo : up_under) + " on " + up_at + ". The one that is there stays in the history.") tone=mut
         slot actions
             Button (size(held) > 1 ? "Skip this one" : "Keep the one that is there")
                 on click: put_skip()
@@ -677,6 +725,6 @@ FoundryFrame "repo" repo=repo crumb=repo branch=at dirty=edited leaving<=>leavin
         on cancel: set e_empty = false
         on confirm
             set e_empty = false
-            write(hash=e_hash)
+            write(hash=e_try, empty=true)
     PublishModal open=pub_open repo=repo rel_path=dir branch=at
         on close: set pub_open = false

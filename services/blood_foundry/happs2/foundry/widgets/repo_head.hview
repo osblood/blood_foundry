@@ -15,16 +15,11 @@ component RepoTab(label: string, icon: string, on: bool = false)
             Icon icon size=15
             El label tag="span"
 
-component RepoHead(repo: string, tab: string, branch: string = "", dirty: bool = false)
-    # The address that waits for a yes: the frame asks, when something is not saved.
-    bind leaving: string = ""
+component RepoHead(repo: string, tab: string, branch: string = "")
     fn quoted(v: string) -> string = v.replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B").replace("#", "%23")
     action nav(to: string) = local
         do
-            if dirty
-                set leaving = to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
-            else
-                browse to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
+            browse to + "?repo=" + quoted(repo) + (branch != "" && to in ["repo", "commits"] ? "&branch=" + quoted(branch) : "")
     query head_trash = blood_foundry.repo.repo_trash_list(repo_name=repo)
         when repo != ""
     let trash_n = size(head_trash.?value.?items.orValue([]))
@@ -39,10 +34,28 @@ component RepoHead(repo: string, tab: string, branch: string = "", dirty: bool =
         when repo != ""
     query head_projects = blood_foundry.issues.project_list()
         when repo != ""
-    let head_project = head_projects.?value.orValue([]).filter(p, p.foundry == repo).map(p, p.id).first().orValue("")
+    let of_repo = head_projects.?value.orValue([]).filter(p, p.foundry == repo).map(p, p.id)
+    let head_project = of_repo.first().orValue("")
     query head_issues = blood_foundry.issues.issue_list(req={project=head_project})
         when head_project != ""
-    let open_n = size(head_issues.?value.orValue([]).filter(i, string(i.status) != "closed"))
+    # The open issues of the other projects of this repository, one project after the other.
+    state others: int = 0
+    state counted: string = ""
+    action count_next(list: [string], sum: int) = call blood_foundry.issues.issue_list(req={project=list[0]})
+        on ok
+            if size(list) > 1
+                count_next(list=list.slice(1), sum=sum + size(result.filter(i, string(i.status) != "closed")))
+            else
+                set others = sum + size(result.filter(i, string(i.status) != "closed"))
+        on err: if size(list) > 1: count_next(list=list.slice(1), sum=sum)
+    every 1s
+        if counted != of_repo.join(",") && !count_next.running
+            set counted = of_repo.join(",")
+            if size(of_repo) < 2: set others = 0
+            if size(of_repo) > 1: count_next(list=of_repo.slice(1), sum=0)
+    every 30s
+        set counted = ""
+    let open_n = others + size(head_issues.?value.orValue([]).filter(i, string(i.status) != "closed"))
     let me = head_repos.?value.orValue([]).filter(r, r.name == repo)
     let known = !head_repos.?value.hasValue() || size(me) > 0
     let rw = me.exists(r, r.read_write)

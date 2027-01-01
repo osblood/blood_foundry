@@ -24,6 +24,9 @@ state l_sid: string = ""
 state l_name: string = ""
 state l_desc: string = ""
 state l_color: string = ""
+# The cards that were moved here, in that order, until the list is read again with all of them; and how many Foundry has.
+state moves: [{project: string, sid: string, board_sid: string, board_column: string}] = []
+state moved: int = 0
 
 query projects = blood_foundry.issues.project_list()
     when repo != ""
@@ -40,6 +43,8 @@ query labels = blood_foundry.issues.label_list(req={project=proj})
     when proj != ""
 
 let all = list.?value.orValue([])
+# The cards, where they were put here.
+let cards = all.map(i, moves.filter(m, m.sid == i.sid).reduce(a, m, i, a.merge({board_sid=m.board_sid, board_column=m.board_column})))
 let board_of = boards.?value.orValue([]).map(b, {sid=b.sid, title=b.title, columns=b.columns})
 # A card stands where it was put; one that was never put stands by its status.
 fn column_of(b: {sid: string, columns: [string]}, board_sid: string, column: string, status: string) -> string = board_sid == b.sid && column in b.columns ? column : status == "closed" ? b.columns.last().orValue("") : status == "in_progress" && size(b.columns) > 2 ? b.columns[1] : b.columns.first().orValue("")
@@ -52,11 +57,32 @@ action make_board = call blood_foundry.issues.board_set(req={project=proj, title
     on ok: reload boards
     on err: toast danger ("Could not make the board: " + err.message)
 
-action move(sid: string, board: string, column: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=sid, board_sid=board, board_column=column})
-    on ok: reload list
+# Foundry gets the moves one after the other; a card stands where it was put at once.
+action move(sid: string, board: string, column: string) = local
+    do
+        set moves = moves + [{project=proj, sid=sid, board_sid=board, board_column=column}]
+        if !move_next.running: move_next(m=moves[moved])
+
+action move_next(m: {project: string, sid: string, board_sid: string, board_column: string}) = call blood_foundry.issues.issue_update(req={project=m.project, sid=m.sid, board_sid=m.board_sid, board_column=m.board_column})
+    on ok
+        set moved = moved + 1
+        move_rest()
     on err
         toast danger ("Could not move the card: " + err.message)
-        reload list
+        set moves = moves.slice(0, moved) + moves.slice(moved + 1)
+        move_rest()
+
+action move_rest = local
+    do
+        if moved < size(moves)
+            move_next(m=moves[moved])
+        else
+            reload list
+
+every 300ms
+    if size(moves) > 0 && moved == size(moves) && !list.loading && !move_next.running
+        set moves = []
+        set moved = 0
 
 action save_mile = call blood_foundry.issues.milestone_set(req=json.decode(json.encode({project=proj, title=m_title.trim(), description=m_desc.trim(), state=m_state}.merge(m_sid == "" ? {} : {sid=m_sid}).merge(m_due == "" ? {} : {due_date=day_secs(m_due)}))))
     on ok
@@ -135,13 +161,13 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             EmptyState "There is no board yet" icon="columns_2" sub="A board shows in which state every issue is, in columns from start to done." action="Make a board"
                 on action: make_board()
         for b in board_of key b.sid max 1
-            Board all.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), at=i.updated_at, mile=miles.?value.orValue([]).filter(m, m.sid == i.milestone_sid).map(m, m.title).first().orValue(""), people=i.assignees.map(a, a.size() > 16 ? a.substring(0, 8) + "…" : a).join(", "), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=124 min_h=380
+            Board cards.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), at=i.updated_at, mile=miles.?value.orValue([]).filter(m, m.sid == i.milestone_sid).map(m, m.title).first().orValue(""), people=i.assignees.map(a, a.size() > 16 ? a.substring(0, 8) + "…" : a).join(", "), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=124 min_h=380
                 on move: move(sid=key, board=b.sid, column=column)
                 on select: go issues(repo=repo, project=proj, issue=key)
                 head name
                     Row gap=2 pad_x=1.5 height=30 width="fill" align=center
                         Text name weight=medium size=13.5
-                        Text string(size(all.filter(i, column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status)) == name))) size=12.5 tone=mut
+                        Text string(size(cards.filter(i, column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status)) == name))) size=12.5 tone=mut
                 item c
                     Column gap=1 width="fill"
                         Row gap=1.5 align=center width="fill"
@@ -170,7 +196,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
             on retry: reload miles
         if miles.?value.hasValue() && size(miles.?value.orValue([])) == 0
             EmptyState "There are no milestones" icon="calendar" sub="A milestone is a day by which some issues must be done."
-        for m in miles.?value.orValue([]) key m.sid max 200
+        for m in miles.?value.orValue([]) key m.sid max 2000
             Card
                 Row gap=3 align=center wrap=true
                     Column gap=1 fill=true
