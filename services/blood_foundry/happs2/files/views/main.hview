@@ -242,11 +242,12 @@ let max_write = 16777216
 let over_note = "Files over 16 MB cannot be added here yet"
 fn nth(l: [string], i: int) -> string = l.slice(i, i + 1).first().orValue("")
 # A file's kind, in words, and the badge that goes with it.
-fn local_iso(ts: string, off: int) -> string = string(timestamp(ts.substring(0, 19) + "Z") + duration(string(off) + "s"))
+# What the clock on the wall said at a moment: with the summer or winter time of then, not of now.
+fn local_iso(ts: string) -> string = string(timestamp(ts.substring(0, 19) + "Z") + duration(string(time.offset(timestamp(ts.substring(0, 19) + "Z"))) + "s"))
 # "13 Nov", and "13 Nov 2025" when it is not this year; "" for no date.
-fn short_date(ts: string, today: string, off: int) -> string = ts.size() < 19 ? "" : string(int(local_iso(ts, off).substring(8, 10))) + " " + "JanFebMarAprMayJunJulAugSepOctNovDec".substring(3 * (int(local_iso(ts, off).substring(5, 7)) - 1), 3 * int(local_iso(ts, off).substring(5, 7))) + (local_iso(ts, off).substring(0, 4) == today.substring(0, 4) ? "" : " " + local_iso(ts, off).substring(0, 4))
+fn short_date(ts: string, today: string) -> string = ts.size() < 19 ? "" : string(int(local_iso(ts).substring(8, 10))) + " " + "JanFebMarAprMayJunJulAugSepOctNovDec".substring(3 * (int(local_iso(ts).substring(5, 7)) - 1), 3 * int(local_iso(ts).substring(5, 7))) + (local_iso(ts).substring(0, 4) == today.substring(0, 4) ? "" : " " + local_iso(ts).substring(0, 4))
 # When a file last changed: "Today 14:05", else the date as short_date writes it, never 2026-12-06 (e2e 15 Dec A7).
-fn when_of(ts: string, today: string, off: int) -> string = ts.size() < 19 ? "" : (local_iso(ts, off).substring(0, 10) == today ? "Today " + local_iso(ts, off).substring(11, 16) : short_date(ts, today, off))
+fn when_of(ts: string, today: string) -> string = ts.size() < 19 ? "" : (local_iso(ts).substring(0, 10) == today ? "Today " + local_iso(ts).substring(11, 16) : short_date(ts, today))
 fn kind_of(n: string, d: bool) -> string = d ? "Folder" : n.lowerAscii().endsWith(".pdf") ? "PDF" : n.lowerAscii().matches("[.](png|jpe?g|gif|webp|svg)$") ? "Image" : n.lowerAscii().matches("[.](xlsx?|csv|ods)$") ? "Spreadsheet" : n.lowerAscii().matches("[.](pptx?|odp)$") ? "Presentation" : n.lowerAscii().matches("[.](md|txt)$") ? "Text" : n.lowerAscii().matches("[.](docx?|odt|rtf)$") ? "Document" : "File"
 # The card's picture for a kind, so a sheet, a slide deck and a picture look different before their names are read.
 fn icon_of(k: string) -> string = k == "Image" ? "photos" : k == "Spreadsheet" ? "grid" : k == "Presentation" ? "slides" : k == "Text" ? "notes" : k == "PDF" ? "books" : "doc"
@@ -259,7 +260,7 @@ fn changes(n: int) -> string = n == 1 ? "1 change waiting" : string(n) + " chang
 # Where a share's sync with one Hero stands (NAV-FILES-63): "old" (a Foundry without the fields),
 # "first" (no session yet), "away" (could not reach it), "waiting" (changes not carried yet), "sync".
 fn share_state(has: bool, at: string, st: string, n: int) -> string = !has ? "old" : at == "" ? "first" : st == "unreachable" || st == "transport-off" ? "away" : n > 0 ? "waiting" : "sync"
-fn away_words(who: string, at: string, n: int, today: string, off: int) -> string = "Can't reach " + who + "'s Hero" + (at != "" ? " since " + when_of(at, today, off) : "") + (n > 0 ? " — " + changes(n) : "")
+fn away_words(who: string, at: string, n: int, today: string) -> string = "Can't reach " + who + "'s Hero" + (at != "" ? " since " + when_of(at, today) : "") + (n > 0 ? " — " + changes(n) : "")
 fn health_words(st: string, h: string) -> string = st == "validated" || st == "stale-head" ? "Up to date" : st == "unreachable" || st == "transport-off" ? "Could not reach " + h : st == "" || st == "unobserved" ? "" : "Last sync did not finish"
 # A refusal of Sync a folder, in one plain sentence (spec 42).
 # A sync that failed, in plain words: the raw answer ("no reply received over mycelium …",
@@ -378,7 +379,6 @@ let hidden_n = at_top ? size(hid_repos) + size(own_repos.filter(r, r.name in hid
 let listing = in_recent ? !recent_done : in_repos || cur == "" ? !repos.?value.hasValue() || (place_view == "synced" && !synced_done) : trash ? (!has(trash_l.error) && (!trash_l.?value.hasValue() || trash_l.?value.?repo_name.orValue("") != open_repo)) : !entries.?value.hasValue() || (entries.loading && (size(items) == 0 || !items.all(e, e.path == (dir == "" ? "" : dir + "/") + e.name)))
 # When each file last changed: the newest commit that wrote, moved or copied it there.
 let commits = log.?value.orValue([])
-let off = ui.utc_offset
 let repo_rows = (shared_view || place_view != "") ? (shared_view ? shared_repos : synced_repos).map(r, {"id": r.name, "name": r.name, "dir": true, "kind": "Folder", "bytes": 0, "ts": ""}) : lists.range(size(own_names)).map(i, {"id": nth(own_names, i), "name": nth(own_names, i), "dir": true, "kind": "Folder", "bytes": 0, "ts": nth(date_k, i) == nth(own_names, i) ? nth(date_t, i) : ""})
 # The newest 50 of them, newest first; a file's date is when it last changed.
 let recent_rows = recent.sortBy(e, e.mod).reverse().slice(0, size(recent) < 50 ? size(recent) : 50).map(e, {"id": e.repo + "/" + e.path, "name": e.name, "dir": false, "kind": kind_of(e.name, false), "bytes": e.bytes, "ts": e.mod > 0 ? string(timestamp(e.mod)) : ""})
@@ -473,7 +473,7 @@ let owner_name = people.filter(c, c.address.lowerAscii().endsWith("@" + owner_ke
 let owner_fp = sync.?value.?peers.orValue([]).filter(p, p.?name.orValue("").startsWith("share:") and has(p.mode) and string(p.mode) == "pull").map(p, p.fingerprint.lowerAscii()).first().orValue("")
 let owner_h = sh_peers.filter(h, h.fp == owner_fp && h.has)
 let owner_who = owner_name == "the owner" ? "the owner" : owner_name
-let owner_line = owner_key == "" || size(owner_h) == 0 ? "" : owner_h.map(h, share_state(true, h.at, h.st, h.n) == "first" ? "Waiting for the first copy from " + owner_who + "." : share_state(true, h.at, h.st, h.n) == "away" ? away_words(owner_who, h.at, h.n, ui.today, off) + "." : share_state(true, h.at, h.st, h.n) == "waiting" ? changes(h.n) + " to reach " + owner_who + "." : "In sync with " + owner_who + ".").first().orValue("")
+let owner_line = owner_key == "" || size(owner_h) == 0 ? "" : owner_h.map(h, share_state(true, h.at, h.st, h.n) == "first" ? "Waiting for the first copy from " + owner_who + "." : share_state(true, h.at, h.st, h.n) == "away" ? away_words(owner_who, h.at, h.n, ui.today) + "." : share_state(true, h.at, h.st, h.n) == "waiting" ? changes(h.n) + " to reach " + owner_who + "." : "In sync with " + owner_who + ".").first().orValue("")
 # The path a new item gets: the open folder plus its name.
 let under = dir == "" ? "" : dir + "/"
 # Where New text file and Upload write: the folder on screen, or at My files the one picked in Save in.
@@ -1748,7 +1748,7 @@ AppShell clock=ui.clock app="files"
                 Column gap=3 padding=6
                     if web_note == "viewer"
                         Note web_said
-                    KeyValue [["Folder", shown_as(cur, made_names)], ["Path", v.id], ["Size", v.size], ["Modified", when_of(shown_ts, ui.today, off) == "" ? "Not known" : when_of(shown_ts, ui.today, off)]]
+                    KeyValue [["Folder", shown_as(cur, made_names)], ["Path", v.id], ["Size", v.size], ["Modified", when_of(shown_ts, ui.today) == "" ? "Not known" : when_of(shown_ts, ui.today)]]
                     if about_app == "" && !trash && !editing
                         OpenChoices ext=about_ext store=about_store busy=install_open.running banner=(!(held_path == v.id and held_utf8) && !(office_edits(about_ext) && ui.can.browse)) download=false
                             on install: install_open(aid=id, path=v.id)
@@ -1967,7 +1967,7 @@ AppShell clock=ui.clock app="files"
                             El style="padding:6px 4px 8px"
                                 CardGrid min=188 roomy=true
                                     for i, f in drawn key f.id max 20000
-                                        ThumbCard (in_repos ? shown_as(f.name, made_names) : f.name) bare=true image=f.thumb kind=(f.dir ? "folder" : "file") icon=icon_of(f.kind) date=(in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off)) size=f.size meta=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" + (in_repos && short_date(f.ts, ui.today, off) != "" ? " · " + short_date(f.ts, ui.today, off) : "") : in_recent ? shown_as(f.id.substring(0, f.id.indexOf("/")), made_names) + (when_of(f.ts, ui.today, off) != "" ? " · " + when_of(f.ts, ui.today, off) : "") : "") dim=f.hid on=(f.id in sel) more=true
+                                        ThumbCard (in_repos ? shown_as(f.name, made_names) : f.name) bare=true image=f.thumb kind=(f.dir ? "folder" : "file") icon=icon_of(f.kind) date=(in_recent ? when_of(f.ts, ui.today) : in_repos ? short_date(f.ts, ui.today) : when_of(nth(stamps, i), ui.today)) size=f.size meta=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" + (in_repos && short_date(f.ts, ui.today) != "" ? " · " + short_date(f.ts, ui.today) : "") : in_recent ? shown_as(f.id.substring(0, f.id.indexOf("/")), made_names) + (when_of(f.ts, ui.today) != "" ? " · " + when_of(f.ts, ui.today) : "") : "") dim=f.hid on=(f.id in sel) more=true
                                             # On a phone a tap opens, as iOS Files does; in the select
                                             # mode (Select, in the …) a tap adds to the selection.
                                             on pick
@@ -2058,7 +2058,7 @@ AppShell clock=ui.clock app="files"
                                 FileTable check=boxes kind_col=false pad=24
                                     for i, f in drawn key f.id max 20000
                                         ContextMenu key=f.id
-                                            FileRow text.middle(in_repos ? shown_as(f.name, made_names) : f.name, name_room((place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : ""), row_px)) badge=f.badge modified=((in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off)) == "" ? "–" : (in_recent ? when_of(f.ts, ui.today, off) : in_repos ? short_date(f.ts, ui.today, off) : when_of(nth(stamps, i), ui.today, off))) size=(f.size == "" ? "–" : f.size) tag=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : "") dim=f.hid on=(f.id in sel) check=boxes kind_col=false
+                                            FileRow text.middle(in_repos ? shown_as(f.name, made_names) : f.name, name_room((place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : ""), row_px)) badge=f.badge modified=((in_recent ? when_of(f.ts, ui.today) : in_repos ? short_date(f.ts, ui.today) : when_of(nth(stamps, i), ui.today)) == "" ? "–" : (in_recent ? when_of(f.ts, ui.today) : in_repos ? short_date(f.ts, ui.today) : when_of(nth(stamps, i), ui.today))) size=(f.size == "" ? "–" : f.size) tag=(place_view == "synced" ? synced_tags.filter(w, w.repo == f.id).map(w, w.text).first().orValue("") : f.hid ? "Hidden" : in_recent ? text.middle(shown_as(f.id.split("/").first().orValue(""), made_names), 16) : "") dim=f.hid on=(f.id in sel) check=boxes kind_col=false
                                                 on pick
                                                     if ui.form == "phone" && !boxes
                                                         open_file(id=f.id, dir_=f.dir)
@@ -2268,7 +2268,7 @@ AppShell clock=ui.clock app="files"
                                     Column gap=0
                                         Text g.name
                                         if g.joined && g.state == "away"
-                                            Text away_words(g.name, g.at, g.n, ui.today, off) tone=mut size=12
+                                            Text away_words(g.name, g.at, g.n, ui.today) tone=mut size=12
                                     Pill (g.lost ? "Not delivered" : !g.joined ? (g.declined ? "Declined" : "Waiting for them") : g.state == "first" ? "Waiting for their first copy" : g.state == "away" ? "Offline" : g.state == "waiting" ? changes(g.n) : "In sync") tone=(g.lost ? "danger" : !g.joined ? (g.declined ? "danger" : "warning") : g.state == "away" ? "danger" : g.state in ["first", "waiting"] ? "warning" : "success")
                                     if g.lost
                                         Button "Send again" size=sm busy=resend.running

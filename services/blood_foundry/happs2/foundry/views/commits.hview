@@ -86,7 +86,9 @@ command read_again "Read it again" keys="Mod+R"
 let commits = log.?value.orValue([])
 let word = find.trim().lowerAscii()
 let shown = commits.filter(c, word == "" || c.message.lowerAscii().contains(word) || made_by(c.message, c.author, ui.person.lowerAscii()).lowerAscii().contains(word) || c.author.lowerAscii().contains(word) || c.hash.startsWith(word))
-let days = shown.map(c, c.timestamp.substring(0, 10)).distinct()
+# The day on the clock of the person, with the summer or winter time of that moment.
+fn day_at(t: string) -> string = iso(t) == "" ? t : string(timestamp(iso(t)) + duration(string(time.offset(timestamp(iso(t)))) + "s")).substring(0, 10)
+let days = shown.map(c, day_at(c.timestamp)).distinct()
 # More changed lines than this are folded until one asks.
 fn folded(p: string, lines: int, turned: [string]) -> bool = (lines > 400) != (p in turned)
 
@@ -119,7 +121,7 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                 EmptyState (word != "" ? "No commit here is like that" : "No commits on this branch yet") icon="history" loading=log.loading sub=(word != "" ? "Only the commits that are read already are looked through." : "Every change written to the repository becomes a commit here.")
             for d in days key d max 400
                 Card ("Commits on " + date.nice(d))
-                    for c in shown.filter(c, c.timestamp.startsWith(d)) key c.hash max 1000
+                    for c in shown.filter(c, day_at(c.timestamp) == d) key c.hash max 1000
                         Row gap=3 align=center width="fill"
                             Column gap=0.5 fill=true
                                 Link (first_line(c.message) == "" ? "(no message)" : first_line(c.message))
