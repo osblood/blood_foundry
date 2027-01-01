@@ -12,7 +12,7 @@
 # type (`opens` in the app's app.toml), at that file: the app chosen for the type,
 # the one app here, or a choice when several do. With none here, Files offers the
 # Happ Store's, or Download and the file's link. The Trash is Foundry's own (`repo_trash_*`):
-# Restore asks Foundry to put a file back and Foundry refuses when a file already sits at the original path.
+# Restore puts a file or a folder back, beside what has its name by now.
 view main "Files"
 
 import "widgets/list"
@@ -106,6 +106,12 @@ state f_text: string = ""
 # A text file edited on its page: the file, and the text as it is being changed.
 state e_path: string = ""
 state e_text: string = ""
+# The folder (repository) it is in, the text and the hash it was opened with, whether someone changed it since, and whether leaving is asked about.
+state e_repo: string = ""
+state e_was: string = ""
+state e_hash: string = ""
+state e_clash: bool = false
+state e_leave: bool = false
 state uploading: bool = false
 # Upload and Download in the default folder: looked for once per start.
 state std_checked: bool = false
@@ -398,9 +404,9 @@ let shown_ts = shown.map(e, e.id in stamp_keys ? stamp_pairs.filter(p, p.k == e.
 let held_path = content.?value.?path.orValue("")
 let held_text = content.?value.?content.orValue("")
 let held_utf8 = string(content.?value.?encoding.orValue("utf-8")) == "utf-8"
-let editing = e_path != "" && e_path == viewing
-# Saved only over the version that was read: Foundry's hash of it, as the folder's list has it.
-let held_hash = entries.?value.orValue([]).filter(e, e.path == viewing).map(e, e.hash).first().orValue("")
+let editing = e_path != "" && e_path == viewing && e_repo == cur
+let edited = editing && e_text != e_was
+fn hash_of(l: [blood_foundry/repo/FileEntry], p: string) -> string = l.filter(e, e.path == p).map(e, e.hash).first().orValue("")
 # A Hero name (a ledger name, 8.8 letters), as Contacts saves one typed in.
 fn ledger_name(a: string) -> bool = a.trim().lowerAscii().matches("^[a-z0-9]{8}\\.[a-z0-9]{8}$")
 # Contacts that can receive a share: the address is user@<router key>, the part after @ is the
@@ -444,8 +450,8 @@ let may_edit = owner_key != "" && ui.person != "" && (access.?value.?writers.orV
 let read_only = owner_key != "" && !may_edit
 # Nothing here can be changed: a read-only share, or a list of repositories.
 let ro = read_only || in_repos || in_recent
-# A text file of yours opened here can be changed here: Edit, then Save (ux 1217: .txt was preview only).
-let can_edit = viewing != "" && held_path == viewing && held_utf8 && shown_here(ext_of(viewing)) && !ro && !trash
+# A text file of yours opened here can be changed here: Edit, then Save (ux 1217: .txt was preview only), code too.
+let can_edit = viewing != "" && held_path == viewing && held_utf8 && !ro && !trash
 # The selection bar's removing action: Move to Trash or Delete, or in the Trash Delete from Trash.
 let bar_kill = !trash && ((!ro && !in_repos) || size(picked_own) > 0)
 let bar_purge = trash && !ro && size(picked) > 0
@@ -651,15 +657,56 @@ action make_file() = call blood_foundry.repo.repo_write_file(req={repo_name=to_r
         reload log
     on err: toast error (err.message.contains("path_exists") ? txt_name(f_name) + " is already here. Nothing was replaced." : err.message)
 
-# Save an edited text file. A file changed elsewhere since it was read is not overwritten.
-action save_text() = call blood_foundry.repo.repo_write_file(req={repo_name=cur, branch="trunk", path=e_path, content=e_text, encoding="utf-8", expected_hash=held_hash, allow_empty=true})
+# Edit: the hash first, then the text. A change in between makes the hash the old one, so Save is refused and nothing is lost.
+action edit_read(rn: string, path: string) = call blood_foundry.repo.repo_read_file(req={repo_name=rn, branch="trunk", path=path})
     on ok
+        if has(result.content)
+            set e_repo = rn
+            set e_text = result.content
+            set e_was = result.content
+            set e_clash = false
+            set e_path = path
+        else
+            toast error (base(path) + " cannot be edited here: it is not text, or too large.")
+    on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
+
+action edit_start(rn: string, path: string) = call blood_foundry.repo.repo_list_files(req={repo_name=rn, branch="trunk", directory=(path.contains("/") ? path.substring(0, path.lastIndexOf("/")) : "")})
+    on ok
+        set e_hash = hash_of(result, path)
+        edit_read(rn=rn, path=path)
+    on err: toast error ("Could not open " + base(path) + " to edit it: " + err.message)
+
+# Save: a file that became another one since it was opened is not overwritten, the person chooses.
+action save_text(hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=e_repo, branch="trunk", path=e_path, content=e_text, encoding="utf-8", expected_hash=hash, allow_empty=true})
+    on ok
+        toast ok "Saved " + base(e_path)
         set e_path = ""
-        toast ok "Saved " + base(viewing)
+        set e_clash = false
         reload content
         reload entries
         reload log
-    on err: toast error (err.message.contains("write_conflict") ? base(viewing) + " was changed somewhere else since you opened it. Your text is still here: copy it, then reopen the file." : err.message)
+    on err
+        if err.message.contains("write_conflict") || err.message.contains("path_exists")
+            set e_clash = true
+        else
+            toast error ("Not saved. Your text is still here. " + err.message)
+
+# Mine over it: over the version that is there now, so that one made in this moment is still refused.
+action save_over() = call blood_foundry.repo.repo_list_files(req={repo_name=e_repo, branch="trunk", directory=(e_path.contains("/") ? e_path.substring(0, e_path.lastIndexOf("/")) : "")})
+    on ok: save_text(hash=hash_of(result, e_path))
+    on err: toast error ("Not saved. Your text is still here. " + err.message)
+
+# Download: the bytes through Foundry, which gives at most 25 MiB in one answer.
+action download(rn: string, path: string) = call blood_foundry.repo.repo_read_file_b64(req={repo_name=rn, path=path})
+    on ok: save {name=base(path), data=result.content}
+    on err: toast error ("Could not download " + base(path) + ": " + err.message)
+
+action get_file(rn: string, path: string, n: int) = local
+    do
+        if n > 26214400
+            toast error (base(path) + " is " + size_of(n) + ". The most that can be downloaded here is 25 MB.")
+        else
+            download(rn=rn, path=path)
 
 # Create file: a text over the limit is refused, nothing is sent.
 action try_file() = local
@@ -1083,15 +1130,6 @@ action ask_rename(id: string, name: string, dir_: bool) = local
             set r_name = name
             set renaming = true
 
-action remove_dir(rn: string, path: string) = call blood_foundry.repo.repo_delete_directory(req={repo_name=rn, branch="trunk", path=path})
-    confirm {title="Delete the folder " + base(path) + "?", effect="It and everything in it are deleted. This cannot be undone.", verb="Delete"}
-    on ok
-        set sel = []
-        toast ok "Deleted " + base(path)
-        reload entries
-        reload log
-    on err: toast error err.message
-
 # Delete a top-level folder you own: the Foundry repository itself (`server_delete_repository`:
 # the directory and its policy go; owner or admin only). Nothing is kept: no Trash, no history.
 action delete_repo(rn: string) = call blood_foundry.server.server_delete_repository(repo_name=rn)
@@ -1150,9 +1188,9 @@ action step_move(rn: string, list: [{src: string, dst: string}], all: [{src: str
         reload trash_l
         reload log
 
-# Restore: Foundry's `repo_trash_restore`, all or nothing. `refuse` never overwrites: a file at
-# the original path is refused (`path_exists: <path>`) and everything stays in the Trash.
-action restore_names(rn: string, names: [string]) = call blood_foundry.repo.repo_trash_restore(req={repo_name=rn, branch="trunk", trash_names=names, on_clash="refuse"})
+# Restore: Foundry's `repo_trash_restore`, all or nothing. `keep_both` never overwrites: where the
+# original path is taken again, it comes back beside it as "name (2)".
+action restore_names(rn: string, names: [string]) = call blood_foundry.repo.repo_trash_restore(req={repo_name=rn, branch="trunk", trash_names=names, on_clash="keep_both"})
     on ok
         set jobs = []
         set sel = []
@@ -1176,7 +1214,7 @@ action undo_trash(rn: string, names: [string]) = local
             set job_n = size(names)
             restore_names(rn=rn, names=names)
 
-# Move to the Trash, one file after the other (`repo_trash_file`). Foundry keeps a second copy of
+# Move to the Trash, one file after the other (`repo_trash_file`), or a folder whole. Foundry keeps a second copy of
 # a path as "name (2)", so nothing is overwritten. `done` collects the `trash_name`s Foundry
 # returned: Undo restores exactly those.
 action step_trash(rn: string, list: [{src: string, dst: string}], all: [{src: string, dst: string}], done: [string]) = call blood_foundry.repo.repo_trash_file(req={repo_name=rn, branch="trunk", path=list.map(j, j.src).first().orValue("")})
@@ -1188,11 +1226,11 @@ action step_trash(rn: string, list: [{src: string, dst: string}], all: [{src: st
             set sel = []
             set undo_rn = rn
             set undo_names = done + result.items.map(i, i.trash_name)
-            set undo_said = size(all) == 1 ? base(all.map(j, j.src).first().orValue("")) + " is in the Trash." : string(size(all)) + " files are in the Trash."
+            set undo_said = size(all) == 1 ? base(all.map(j, j.src).first().orValue("")) + " is in the Trash." : string(size(all)) + " items are in the Trash."
             reload entries
             reload trash_l
             reload log
-            toast ok (size(all) == 1 ? "Moved to Trash." : string(size(all)) + " files moved to Trash.") action "Undo": undo_trash(rn=rn, names=done + result.items.map(i, i.trash_name))
+            toast ok (size(all) == 1 ? "Moved to Trash." : string(size(all)) + " items moved to Trash.") action "Undo": undo_trash(rn=rn, names=done + result.items.map(i, i.trash_name))
     on err
         set jobs = []
         if size(done) > 0
@@ -1272,51 +1310,16 @@ action delete_repos(names: [string]) = local
             set job_n = size(names)
             step_delrepo(list=names, n=size(names))
 
-# The run of `delete_mixed`: one folder a call, then the files to the Trash.
-action step_deldir(rn: string, list: [string], n: int, files: [string]) = call blood_foundry.repo.repo_delete_directory(req={repo_name=rn, branch="trunk", path=list.first().orValue("")})
-    on ok
-        set jobs = jobs.slice(1, size(jobs))
-        if size(list) > 1
-            step_deldir(rn=rn, list=list.slice(1, size(list)), n=n, files=files)
-        else
-            set jobs = []
-            set sel = []
-            toast ok (n == 1 ? "1 folder deleted" : string(n) + " folders deleted")
-            reload entries
-            reload log
-            run_jobs(rn=rn, op="trash", list=files.map(f, {"src": f, "dst": ""}))
-    on err
-        set jobs = []
-        set sel = []
-        toast error (string(n - size(list)) + " of " + string(n) + " folders deleted. " + base(list.first().orValue("")) + ": " + err.message)
-        reload entries
-        reload log
-
-# Folders inside a folder, with or without files beside them: asked once; the folders are
-# deleted one after the other, then the files go to the Trash (with its Undo).
-action delete_mixed(rn: string, dirs: [string], files: [string]) = local
-    confirm {title="Delete " + string(size(dirs) + size(files)) + " items?", effect=(size(dirs) == 1 ? "The folder " + base(dirs.first().orValue("")) + " and everything in it is deleted" : string(size(dirs)) + " folders and everything in them are deleted") + ". This cannot be undone." + (size(files) == 0 ? "" : size(files) == 1 ? " The file moves to the Trash." : " The " + string(size(files)) + " files move to the Trash."), verb="Delete"}
-    do
-        if size(dirs) > 0 && size(jobs) == 0
-            set jobs = dirs.map(d, {"src": d, "dst": ""})
-            set job_op = "delete"
-            set job_n = size(dirs)
-            step_deldir(rn=rn, list=dirs, n=size(dirs), files=files)
-
 # Delete what is picked. In My files: the folders themselves, their Foundry repositories
-# (`delete_repo`, `delete_repos`). Inside a folder: files go to the Trash, folders are deleted
-# (asked first: `remove_dir` for one, `delete_mixed` for more).
+# (`delete_repo`, `delete_repos`). Inside a folder: files and folders go to the Trash, a folder
+# with all that is in it, and Undo or Restore brings them back.
 action trash_picked() = local
     do
         if in_repos
             if size(picked_own) == 1: delete_repo(rn=picked_own.first().orValue(""))
             if size(picked_own) > 1: delete_repos(names=picked_own)
-        elif size(picked) == size(picked_files)
-            run_jobs(rn=cur, op="trash", list=picked_files.map(f, {"src": f.id, "dst": ""}))
-        elif size(picked) == 1
-            remove_dir(rn=cur, path=picked.map(f, f.id).first().orValue(""))
         else
-            delete_mixed(rn=cur, dirs=picked.filter(f, f.dir).map(f, f.id), files=picked_files.map(f, f.id))
+            run_jobs(rn=cur, op="trash", list=picked.map(f, {"src": f.id, "dst": ""}))
 
 action restore_picked() = local
     do
@@ -1477,7 +1480,7 @@ action unhide_items(keys: [string]) = local
         set hidden_ids = hidden_ids.filter(k, !(k in keys))
         set sel = []
 
-# The Delete key asks first, then moves the picked files to the Trash (a folder still asks its own question).
+# The Delete key asks first, then moves what is picked to the Trash (a folder of My files still asks its own question).
 action trash_asked() = local
     confirm {title=(size(sel) == 1 ? "Move to the Trash?" : "Move " + string(size(sel)) + " items to the Trash?"), effect="You can restore them from the Trash.", verb="Move to Trash"}
     do
@@ -1498,8 +1501,8 @@ command open_key "Open" keys="Enter"
     if size(shown) == 0 && !listing: for_open()
 command trash_key "Move to the Trash" keys="Delete Backspace"
     if size(shown) == 0 && !listing && trash && !ro && size(picked) > 0: purge_files(rn=cur, names=(trash && !listing ? picked.map(f, f.id) : []))
-    if size(shown) == 0 && !listing && !trash && !ro && size(sel) > 0 && size(picked_files) > 0 && size(picked) == size(picked_files): trash_asked()
-    if size(shown) == 0 && !listing && !trash && (!ro || size(picked_own) > 0) && size(sel) > 0 && size(picked) > size(picked_files): trash_picked()
+    if size(shown) == 0 && !listing && !trash && !ro && size(sel) > 0 && !in_repos && size(picked) > 0: trash_asked()
+    if size(shown) == 0 && !listing && !trash && size(sel) > 0 && in_repos && size(picked_own) > 0: trash_picked()
 command rename_key "Rename" keys="F2"
     if size(shown) == 0 && !listing: for_rename()
 command hidden_key "Show hidden folders" keys="Mod+Shift+. Mod+Shift+>"
@@ -1590,8 +1593,11 @@ AppShell clock=ui.clock app="files"
                 Bar
                     IconButton "chevron-left" label="Back to files"
                         on click
-                            set viewing = ""
-                            set e_path = ""
+                            if edited
+                                set e_leave = true
+                            else
+                                set e_path = ""
+                                set viewing = ""
                     El style="display:flex;flex-direction:column;min-width:0"
                         El text.middle(v.name, ui.form == "phone" ? 24 : ui.width < 1000 ? 30 : 60) tag="h2" class="h" title=v.name style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
                         El text.middle(shown_as(cur, made_names), ui.form == "phone" ? 28 : 60) tag="span" class="hsub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
@@ -1603,14 +1609,16 @@ AppShell clock=ui.clock app="files"
                     slot end
                         if editing
                             Button "Cancel"
-                                on click: set e_path = ""
-                            Button "Save" tone=primary busy=save_text.running busylabel="Saving…" disabled=(e_text.size() > max_write)
-                                on click: save_text()
-                        elif can_edit && !(office_edits(ext_of(v.id)) && ui.can.browse)
-                            Button "Edit" icon="edit"
                                 on click
-                                    set e_text = held_text
-                                    set e_path = v.id
+                                    if edited
+                                        set e_leave = true
+                                    else
+                                        set e_path = ""
+                            Button "Save" tone=primary busy=save_text.running busylabel="Saving…" disabled=(e_text.size() > max_write)
+                                on click: save_text(hash=e_hash)
+                        elif can_edit
+                            Button "Edit" icon="edit" disabled=(edit_start.running || edit_read.running)
+                                on click: edit_start(rn=cur, path=v.id)
                         if about_app != "" && !trash && !editing
                             Button ("Open in " + about_name) tone=primary
                                 on click: launch_in(aid=about_app, path=v.id)
@@ -1629,7 +1637,7 @@ AppShell clock=ui.clock app="files"
                         # Always here (but while editing): under "Open with" it was hard to find (#275).
                         if !editing
                             Button "Download" icon="download"
-                                on click: save {name=v.name, node=about_node}
+                                on click: get_file(rn=cur, path=v.id, n=v.bytes)
                 Column gap=3 padding=6
                     if web_note == "viewer"
                         Note web_said
@@ -1637,7 +1645,7 @@ AppShell clock=ui.clock app="files"
                     if about_app == "" && !trash && !editing
                         OpenChoices ext=about_ext store=about_store busy=install_open.running banner=(!(held_path == v.id and held_utf8) && !(office_edits(about_ext) && ui.can.browse)) download=false
                             on install: install_open(aid=id, path=v.id)
-                            on download: save {name=v.name, node=about_node}
+                            on download: get_file(rn=cur, path=v.id, n=v.bytes)
                             on open_web
                                 browse about_node
                                 opened_web(at="viewer")
@@ -1650,7 +1658,13 @@ AppShell clock=ui.clock app="files"
                         ok _
                             # Markdown shows laid out (headings, bold, tables), its source one click away; any other text wraps.
                             if editing
-                                TextArea value<=>e_text rows=18 mono=true
+                                if e_clash
+                                    Alert "Your text is still here. Choose which one stays." title=(base(e_path) + " was changed by someone else since you opened it") tone=warning
+                                        Button "Take their version" size=sm disabled=edit_start.running
+                                            on click: edit_start(rn=e_repo, path=e_path)
+                                        Button "Write mine over it" size=sm tone=danger disabled=(save_over.running || save_text.running)
+                                            on click: save_over()
+                                CodeEditor value<=>e_text lang=ext_of(e_path) rows=18
                             elif held_path == v.id and held_utf8 and ext_of(v.id) in ["md", "markdown"] and !md_source
                                 Markdown held_text
                             elif held_path == v.id and held_utf8 and held_text == ""
@@ -1663,7 +1677,7 @@ AppShell clock=ui.clock app="files"
                 El style="padding:20px 24px 0;position:relative"
                     if web_note == "list" || office_new != ""
                         Note (office_new != "" ? "Office opens in your web browser and makes " + office_new + " there. It shows here once Office has saved it." : web_said)
-                    SelectionBar count=size(picked) total=size(rows) busy=(size(jobs) > 0 ? (job_op == "copy" || job_op == "duplicate" ? "Copying " : job_op == "trash" ? "Moving to the Trash " : job_op == "restore" ? "Restoring " : job_op == "delete" ? "Deleting " : "Moving ") + string(job_n - size(jobs) + 1) + " of " + string(job_n) + "…" : make_folder.running || make_repo.running ? "Creating the folder…" : make_file.running ? "Creating the file…" : rename.running ? "Renaming…" : remove_dir.running || delete_repo.running ? "Deleting the folder…" : upload.running || put.running ? "Uploading…" : "")
+                    SelectionBar count=size(picked) total=size(rows) busy=(size(jobs) > 0 ? (job_op == "copy" || job_op == "duplicate" ? "Copying " : job_op == "trash" ? "Moving to the Trash " : job_op == "restore" ? "Restoring " : job_op == "delete" ? "Deleting " : "Moving ") + string(job_n - size(jobs) + 1) + " of " + string(job_n) + "…" : make_folder.running || make_repo.running ? "Creating the folder…" : make_file.running ? "Creating the file…" : rename.running ? "Renaming…" : delete_repo.running ? "Deleting the folder…" : upload.running || put.running ? "Uploading…" : "")
                         on clear
                             set sel = []
                             set selecting = false
@@ -1714,14 +1728,14 @@ AppShell clock=ui.clock app="files"
                                                 else
                                                     hide_items(keys=pick_keys)
                                     if narrow && bar_kill
-                                        MenuItem (size(picked) > size(picked_files) ? "Delete" : "Move to Trash") icon="trash" tone=danger
+                                        MenuItem (in_repos ? "Delete" : "Move to Trash") icon="trash" tone=danger
                                             on click: trash_picked()
                         slot act
                             if bar_purge && !narrow
                                 Button "Delete from Trash" size=sm tone=danger
                                     on click: purge_files(rn=cur, names=(trash && !listing ? picked.map(f, f.id) : []))
                             elif bar_kill && !narrow
-                                Button (size(picked) > size(picked_files) ? "Delete" : "Move to Trash") size=sm tone=danger icon="trash"
+                                Button (in_repos ? "Delete" : "Move to Trash") size=sm tone=danger icon="trash"
                                     on click: trash_picked()
                     # With the sidebar hidden, its button sits where the sidebar's own was: at the
                     # top left, before the title (framed like the header's Search and ⋯).
@@ -1894,7 +1908,7 @@ AppShell clock=ui.clock app="files"
                                                         on click: open_with_dialog(path=f.id)
                                                 if !f.dir && !trash
                                                     MenuItem "Download" icon="download"
-                                                        on click: save {name=f.name, node="/" + node + "/blood_foundry/webdav/" + (in_recent ? f.id : cur + "/" + f.id)}
+                                                        on click: get_file(rn=(in_recent ? f.id.substring(0, f.id.indexOf("/")) : cur), path=(in_recent ? f.id.substring(f.id.indexOf("/") + 1) : f.id), n=f.bytes)
                                                     MenuItem "Send a copy…" icon="messages"
                                                         on click: ask_copy(full=(in_recent ? f.id : cur + "/" + f.id), n=f.bytes)
                                                 if trash && !ro
@@ -1926,12 +1940,8 @@ AppShell clock=ui.clock app="files"
                                                                 set m_from = cur
                                                                 set moving = "copy"
                                                     MenuSeparator
-                                                    if f.dir
-                                                        MenuItem "Delete…" icon="trash" tone=danger
-                                                            on click: remove_dir(rn=cur, path=f.id)
-                                                    else
-                                                        MenuItem "Move to Trash" icon="trash" tone=danger shortcut=(ui.form == "phone" ? "" : "Delete")
-                                                            on click: run_jobs(rn=cur, op="trash", list=[{"src": f.id, "dst": ""}])
+                                                    MenuItem "Move to Trash" icon="trash" tone=danger shortcut=(ui.form == "phone" ? "" : "Delete")
+                                                        on click: run_jobs(rn=cur, op="trash", list=[{"src": f.id, "dst": ""}])
                         else
                             # Without the boxes (a phone outside its select mode) the rows are the
                             # name and when it changed (`nobox`, the phone stylesheet).
@@ -1990,7 +2000,7 @@ AppShell clock=ui.clock app="files"
                                                         on click: open_with_dialog(path=f.id)
                                                 if !f.dir && !trash
                                                     MenuItem "Download" icon="download"
-                                                        on click: save {name=f.name, node="/" + node + "/blood_foundry/webdav/" + (in_recent ? f.id : cur + "/" + f.id)}
+                                                        on click: get_file(rn=(in_recent ? f.id.substring(0, f.id.indexOf("/")) : cur), path=(in_recent ? f.id.substring(f.id.indexOf("/") + 1) : f.id), n=f.bytes)
                                                     MenuItem "Send a copy…" icon="messages"
                                                         on click: ask_copy(full=(in_recent ? f.id : cur + "/" + f.id), n=f.bytes)
                                                 if trash && !ro
@@ -2022,12 +2032,8 @@ AppShell clock=ui.clock app="files"
                                                                 set m_from = cur
                                                                 set moving = "copy"
                                                     MenuSeparator
-                                                    if f.dir
-                                                        MenuItem "Delete…" icon="trash" tone=danger
-                                                            on click: remove_dir(rn=cur, path=f.id)
-                                                    else
-                                                        MenuItem "Move to Trash" icon="trash" tone=danger shortcut=(ui.form == "phone" ? "" : "Delete")
-                                                            on click: run_jobs(rn=cur, op="trash", list=[{"src": f.id, "dst": ""}])
+                                                    MenuItem "Move to Trash" icon="trash" tone=danger shortcut=(ui.form == "phone" ? "" : "Delete")
+                                                        on click: run_jobs(rn=cur, op="trash", list=[{"src": f.id, "dst": ""}])
                         El style="padding:0 18px"
                             # Some folders did not answer: said, and never shown as "none" (ux_1222 W8).
                             if place_view != "" && scan_err != "" && !listing
@@ -2083,6 +2089,11 @@ AppShell clock=ui.clock app="files"
                         on click: clash_stop()
                     Button "Keep both" tone=primary
                         on click: keep_both()
+            Confirm open=e_leave title="Leave without saving?" effect=("What you changed in " + base(e_path) + " is not saved yet.") verb="Leave it"
+                on cancel: set e_leave = false
+                on confirm
+                    set e_leave = false
+                    set e_path = ""
             Modal ("Open " + base(with_path)) open=(with_path != "") width=520
                 on close: set with_path = ""
                 Column gap=3
@@ -2116,7 +2127,7 @@ AppShell clock=ui.clock app="files"
                                     opened_web(at="dialog")
                         OpenChoices ext=about_ext store=about_store busy=install_open.running banner=(!shown_here(about_ext) && !(office_edits(about_ext) && ui.can.browse))
                             on install: install_open(aid=id, path=with_path)
-                            on download: save {name=base(with_path), node=about_node}
+                            on download: get_file(rn=cur, path=with_path, n=rows.filter(f, f.id == with_path).map(f, f.bytes).first().orValue(0))
                             on open_web
                                 browse about_node
                                 opened_web(at="dialog")

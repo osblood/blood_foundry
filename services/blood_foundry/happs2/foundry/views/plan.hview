@@ -1,0 +1,250 @@
+# Plan: the issues of a project on a board, in columns from start to done; its milestones, each
+# a day by which some issues must be done; and the labels an issue can have, with their colors.
+view plan "Plan"
+
+import "widgets/frame"
+import "widgets/repo_head"
+import "widgets/plan_tabs"
+
+use blood_foundry.issues
+
+state repo: string = "" route
+state project: string = "" route
+# "board", "milestones" or "labels".
+state part: string = "board" route
+# The milestone or label in its dialog: its sid ("" = a new one), and its fields.
+state m_open: bool = false
+state m_sid: string = ""
+state m_title: string = ""
+state m_desc: string = ""
+state m_due: string = ""
+state m_state: string = "open"
+state l_open: bool = false
+state l_sid: string = ""
+state l_name: string = ""
+state l_desc: string = ""
+state l_color: string = ""
+
+query projects = blood_foundry.issues.project_list()
+    when repo != ""
+let mine = projects.?value.orValue([]).filter(p, p.foundry == repo)
+let proj = project != "" ? project : mine.map(p, p.id).first().orValue("")
+query list = blood_foundry.issues.issue_list(req={project=proj})
+    when proj != ""
+    refresh every 30s
+query boards = blood_foundry.issues.board_list(req={project=proj})
+    when proj != ""
+query miles = blood_foundry.issues.milestone_list(req={project=proj})
+    when proj != ""
+query labels = blood_foundry.issues.label_list(req={project=proj})
+    when proj != ""
+
+let all = list.?value.orValue([])
+let board_of = boards.?value.orValue([]).map(b, {sid=b.sid, title=b.title, columns=b.columns})
+# A card stands where it was put; one that was never put stands by its status.
+fn column_of(b: {sid: string, columns: [string]}, board_sid: string, column: string, status: string) -> string = board_sid == b.sid && column in b.columns ? column : status == "closed" ? b.columns.last().orValue("") : status == "in_progress" && size(b.columns) > 2 ? b.columns[1] : b.columns.first().orValue("")
+fn day_secs(d: string) -> int = d == "" ? 0 : int(timestamp(d + "T00:00:00Z"))
+fn day_of(n: int) -> string = n == 0 ? "" : string(timestamp(n)).substring(0, 10)
+let colors = ["#d73a4a", "#e99695", "#f9d0c4", "#fbca04", "#0e8a16", "#4cc38a", "#1d76db", "#9cc0ff", "#7461ee", "#d4c5f9", "#6b7280", "#111827"]
+
+action make_board = call blood_foundry.issues.board_set(req={project=proj, title="Board", description="", state="open", columns=[]})
+    on ok: reload boards
+    on err: toast danger ("Could not make the board: " + err.message)
+
+action move(sid: string, board: string, column: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=sid, board_sid=board, board_column=column})
+    on ok: reload list
+    on err
+        toast danger ("Could not move the card: " + err.message)
+        reload list
+
+action save_mile = call blood_foundry.issues.milestone_set(req=json.decode(json.encode({project=proj, title=m_title.trim(), description=m_desc.trim(), state=m_state}.merge(m_sid == "" ? {} : {sid=m_sid}).merge(m_due == "" ? {} : {due_date=day_secs(m_due)}))))
+    on ok
+        set m_open = false
+        toast success ("Saved the milestone " + result.title)
+        reload miles
+    on err: toast danger ("Could not save the milestone: " + err.message)
+
+# The record is replaced whole, so all of it goes along.
+action turn_mile(m: {}) = call blood_foundry.issues.milestone_set(req=json.decode(json.encode({project=proj}.merge(m).merge({state=(string(m.state) == "closed" ? "open" : "closed")}))))
+    on ok: reload miles
+    on err: toast danger ("Could not change the milestone: " + err.message)
+
+# Its issues first: an issue that still names it would be in the next milestone that gets its number.
+action drop_mile(sid: string, title: string) = local
+    confirm {title="Delete the milestone " + title + "?", effect="Its issues stay, with no milestone.", verb="Delete milestone"}
+    do
+        free_next(list=all.filter(i, i.milestone_sid == sid).map(i, i.sid), sid=sid, title=title)
+
+action free_next(list: [string], sid: string, title: string) = local
+    do
+        if size(list) == 0
+            gone_mile(sid=sid, title=title)
+        else
+            free_one(issues=list, sid=sid, title=title)
+
+action free_one(issues: [string], sid: string, title: string) = call blood_foundry.issues.issue_update(req={project=proj, sid=issues[0], milestone_sid=""})
+    on ok: free_next(list=issues.slice(1), sid=sid, title=title)
+    on err
+        toast danger ("The milestone is still there: " + err.message)
+        reload list
+
+action gone_mile(sid: string, title: string) = call blood_foundry.issues.milestone_delete(req={project=proj, sid=sid})
+    on ok
+        toast success ("Deleted the milestone " + title)
+        reload miles
+        reload list
+    on err: toast danger ("Could not delete the milestone: " + err.message)
+
+action save_label = call blood_foundry.issues.label_set(req=json.decode(json.encode({project=proj, name=l_name.trim(), color=l_color, description=l_desc.trim()}.merge(l_sid == "" ? {} : {sid=l_sid}))))
+    on ok
+        set l_open = false
+        toast success ("Saved the label " + result.name)
+        reload labels
+    on err: toast danger ("Could not save the label: " + err.message)
+
+action drop_label(sid: string, name: string) = call blood_foundry.issues.label_delete(req={project=proj, sid=sid})
+    confirm {title="Delete the label " + name + "?", effect="It can not be picked any more. An issue that has it keeps the word.", verb="Delete label"}
+    on ok
+        toast success ("Deleted the label " + name)
+        reload labels
+    on err: toast danger ("Could not delete the label: " + err.message)
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Issues")
+    RepoHead repo=repo tab="issues"
+    PlanTabs repo=repo project=proj on=part
+    LoadError of=projects title="Could not load the projects" method="blood_foundry.issues.project_list" retry=true
+        on retry: reload projects
+    if proj == ""
+        if projects.?value.hasValue()
+            EmptyState "There is nothing to plan yet" icon="tasks" sub="Write the first issue, then it can be planned here." action="To the issues"
+                on action: go issues(repo=repo)
+    elif part == "board"
+        LoadError of=boards title="Could not load the board" method="blood_foundry.issues.board_list" retry=true
+            on retry: reload boards
+        LoadError of=list title="Could not load the issues" method="blood_foundry.issues.issue_list" retry=true
+            on retry: reload list
+        if boards.?value.hasValue() && size(board_of) == 0
+            EmptyState "There is no board yet" icon="columns_2" sub="A board shows in which state every issue is, in columns from start to done." action="Make a board"
+                on action: make_board()
+        for b in board_of key b.sid max 1
+            Board all.map(i, {sid=i.sid, number=i.number, title=i.title, labels=i.labels, due=day_of(i.?due_date.orValue(0)), closed=(string(i.status) == "closed"), column=column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status))}) as c key="sid" columns=b.columns group="column" card_h=84 min_h=380
+                on move: move(sid=key, board=b.sid, column=column)
+                on select: go issues(repo=repo, project=proj, issue=key)
+                head name
+                    Row gap=2 pad_x=1.5 height=30 width="fill" align=center
+                        Text name weight=medium size=13.5
+                        Text string(size(all.filter(i, column_of({sid=b.sid, columns=b.columns}, i.board_sid, i.board_column, string(i.status)) == name))) size=12.5 tone=mut
+                item c
+                    Column gap=1 width="fill"
+                        Row gap=1.5 align=center width="fill"
+                            Icon (c.closed ? "check" : "circle") size=13
+                            Text ("#" + string(c.number)) tone=mut size=12 fill=true
+                            if c.due != ""
+                                Text c.due size=12 tone=(!c.closed && c.due < ui.today ? "danger" : "mut")
+                        Text c.title size=13.5 nowrap=true
+                        if size(c.labels) > 0
+                            Text c.labels.join(", ") size=12 tone=mut nowrap=true
+        if size(board_of) > 0
+            Note "Drag a card to another column, or move it with Option and an arrow key. The column of a card does not change whether the issue is open."
+    elif part == "milestones"
+        Row gap=2 justify=end
+            Button "New milestone" icon="plus" tone=primary size=sm
+                on click
+                    set m_sid = ""
+                    set m_title = ""
+                    set m_desc = ""
+                    set m_due = ""
+                    set m_state = "open"
+                    set m_open = true
+        LoadError of=miles title="Could not load the milestones" method="blood_foundry.issues.milestone_list" retry=true
+            on retry: reload miles
+        if miles.?value.hasValue() && size(miles.?value.orValue([])) == 0
+            EmptyState "There are no milestones" icon="calendar" sub="A milestone is a day by which some issues must be done."
+        for m in miles.?value.orValue([]) key m.sid max 200
+            Card
+                Row gap=3 align=center wrap=true
+                    Column gap=1 fill=true
+                        Link m.title
+                            on click: go issues(repo=repo, project=proj, f_mile=m.sid)
+                        Text (string(m.state) == "closed" ? "Closed" : m.?due_date.orValue(0) == 0 ? "No day is set" : (day_of(m.?due_date.orValue(0)) < ui.today ? "Late: was due " : "Due ") + day_of(m.?due_date.orValue(0))) size=12.5 tone=(string(m.state) != "closed" && m.?due_date.orValue(0) > 0 && day_of(m.?due_date.orValue(0)) < ui.today ? "danger" : "mut")
+                        if m.description != ""
+                            Text m.description tone=mut
+                    Column gap=1 width="260px"
+                        ProgressBar (size(all.filter(i, i.milestone_sid == m.sid)) == 0 ? 0 : size(all.filter(i, i.milestone_sid == m.sid && string(i.status) == "closed")) * 100 / size(all.filter(i, i.milestone_sid == m.sid)))
+                        Text (string(size(all.filter(i, i.milestone_sid == m.sid && string(i.status) != "closed"))) + " open, " + string(size(all.filter(i, i.milestone_sid == m.sid && string(i.status) == "closed"))) + " closed") size=12.5 tone=mut
+                    Button "Edit" size=sm
+                        on click
+                            set m_sid = m.sid
+                            set m_title = m.title
+                            set m_desc = m.description
+                            set m_due = day_of(m.?due_date.orValue(0))
+                            set m_state = string(m.state)
+                            set m_open = true
+                    Button (string(m.state) == "closed" ? "Reopen" : "Close") size=sm disabled=turn_mile.running
+                        on click: turn_mile(m=m)
+                    IconButton "trash" label=("Delete milestone " + m.title)
+                        on click: drop_mile(sid=m.sid, title=m.title)
+    else
+        Row gap=2 justify=end
+            Button "New label" icon="plus" tone=primary size=sm
+                on click
+                    set l_sid = ""
+                    set l_name = ""
+                    set l_desc = ""
+                    set l_color = "#1d76db"
+                    set l_open = true
+        LoadError of=labels title="Could not load the labels" method="blood_foundry.issues.label_list" retry=true
+            on retry: reload labels
+        if labels.?value.hasValue()
+            Table labels.?value.orValue([]) as l key=l.sid search=false page_size=100
+                Col "Label" by=l.name
+                    Row gap=2 align=center
+                        Box width=12 height=12 radius=6 bg=(l.color != "" ? l.color : "default")
+                        Text l.name weight=medium
+                Col "About" by=l.description
+                    Text l.description tone=mut
+                Col "Issues" width="90px" align=right
+                    Text string(size(all.filter(i, l.name in i.labels))) tone=mut
+                Col "" width="150px" align=right sort=false
+                    Row gap=1 justify=end
+                        Button "Edit" size=sm
+                            on click
+                                set l_sid = l.sid
+                                set l_name = l.name
+                                set l_desc = l.description
+                                set l_color = l.color
+                                set l_open = true
+                        IconButton "trash" label=("Delete label " + l.name)
+                            on click: drop_label(sid=l.sid, name=l.name)
+                empty
+                    EmptyState "There are no labels" icon="tag" sub="A label is a word that several issues share, such as “design”."
+    Modal (m_sid == "" ? "New milestone" : "Change the milestone") open=m_open width=520
+        on close: set m_open = false
+        Field "Title"
+            TextInput value<=>m_title placeholder="First version" focus=true
+        Field "What must be done (not needed)"
+            TextArea value<=>m_desc rows=3 label="Description"
+        Field "Due (not needed)"
+            Row gap=1.5 align=center
+                DateInput value<=>m_due width="160px"
+                if m_due != ""
+                    Button "No day" size=sm
+                        on click: set m_due = ""
+        slot actions
+            Button "Cancel"
+                on click: set m_open = false
+            Button "Save" tone=primary disabled=(m_title.trim() == "" || save_mile.running)
+                on click: save_mile()
+    Modal (l_sid == "" ? "New label" : "Change the label") open=l_open width=480
+        on close: set l_open = false
+        Field "Name" error=(labels.?value.orValue([]).exists(l, l.name == l_name.trim() && l.sid != l_sid) ? "There is a label with this name already." : "") hint=(l_sid != "" ? "Issues that have the old name keep it." : "")
+            TextInput value<=>l_name placeholder="design" focus=true
+        Field "About (not needed)"
+            TextInput value<=>l_desc placeholder="What it is for"
+        Field "Color"
+            ColorInput value<=>l_color colors=colors
+        slot actions
+            Button "Cancel"
+                on click: set l_open = false
+            Button "Save" tone=primary disabled=(l_name.trim() == "" || labels.?value.orValue([]).exists(l, l.name == l_name.trim() && l.sid != l_sid) || save_label.running)
+                on click: save_label()

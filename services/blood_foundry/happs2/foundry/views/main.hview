@@ -15,6 +15,12 @@ state c_name: string = ""
 state c_desc: string = ""
 # The repository Delete asks about ("" = none).
 state deleting: string = ""
+# One that is there already: "file" (an exported file), "disk" (a path on this Hero) or "" (closed).
+state bring: string = ""
+state b_name: string = ""
+state b_path: string = ""
+state b_file: {name: string, mime: string, size: int, data: string} = {name="", mime="", size=0, data=""}
+state order: string = "name" keep
 # Descriptions, found one repository after the other: the names answered so far and their text.
 state desc_k: [string] = []
 state desc_t: [string] = []
@@ -23,7 +29,8 @@ state describing: bool = false
 query repos = blood_foundry.server.server_list_repositories()
     refresh every 30s
 
-let rows = repos.?value.orValue([])
+let every_one = repos.?value.orValue([])
+let rows = order == "used" ? every_one.sortBy(r, 0 - r.last_accessed_secs) : order == "changed" ? every_one.sortBy(r, 0 - r.?last_change_unix.orValue(0)) : every_one.sortBy(r, r.name.lowerAscii())
 let names = rows.map(r, r.name).sort()
 fn nth(l: [string], i: int) -> string = l.slice(i, i + 1).first().orValue("")
 # A repository's description once it was read; "" until then or when it has none.
@@ -56,6 +63,31 @@ action create = call blood_foundry.server.server_create_repository(req={name=c_n
         go repo(repo=result.name)
     on err: toast danger ("Could not make the repository: " + err.message)
 
+action import_file = call blood_foundry.repo.repo_import(req=json.decode(json.encode({file=b_file.data}.merge(b_name.trim() == "" ? {} : {repo_name=b_name.trim()}))))
+    on ok
+        set bring = ""
+        set b_file = {name="", mime="", size=0, data=""}
+        toast success ("Imported " + result.repo_name)
+        reload repos
+        go repo(repo=result.repo_name)
+    on err: toast danger ("Could not import the file: " + err.message)
+
+action register = call blood_foundry.server.server_register_repository(req={path=b_path.trim(), name=b_name.trim(), read_write=true})
+    on ok
+        set bring = ""
+        toast success (result.name + " is in the list")
+        reload repos
+    on err: toast danger ("Could not register it: " + err.message)
+
+action discover = call blood_foundry.server.server_discover_repositories()
+    on ok
+        toast success (result.newly_registered == 0 ? "No repository was missing from the list" : string(result.newly_registered) + (result.newly_registered == 1 ? " repository" : " repositories") + " found and added")
+        reload repos
+    on err: toast danger ("Could not look on the disk: " + err.message)
+
+command read_again "Read the list again" keys="Mod+R"
+    reload repos
+
 action remove(n: string) = call blood_foundry.server.server_delete_repository(repo_name=n)
     on ok
         set deleting = ""
@@ -77,6 +109,21 @@ FoundryFrame "repos" crumb="Repositories"
     PageHead "Repositories" sub=((repos.?value.hasValue() ? string(size(rows)) + (size(rows) == 1 ? " repository" : " repositories") + " · " : "") + "Browse, find and manage the repositories on this Hero.")
         Button "New repository" icon="plus" tone=primary
             on click: set creating = true
+        MenuButton "Bring one in" title="A repository that exists already"
+            menu
+                MenuItem "Import a file…"
+                    on click
+                        set b_name = ""
+                        set b_file = {name="", mime="", size=0, data=""}
+                        set bring = "file"
+                MenuItem "Register one on this disk…"
+                    on click
+                        set b_name = ""
+                        set b_path = ""
+                        set bring = "disk"
+                MenuItem "Look for all on the disk"
+                    on click: discover()
+        Select options=["name", "used", "changed"] labels=["By name", "Last used first", "Last changed first"] value<=>order width="170px"
         IconButton "refresh" label="Read the list again"
             on click: reload repos
     LoadError of=repos title="Could not load your repositories" method="blood_foundry.server.server_list_repositories" retry=true
@@ -128,3 +175,26 @@ FoundryFrame "repos" crumb="Repositories"
     Confirm open=(deleting != "") title=("Delete " + deleting + "?") effect="The repository, every file in it and its whole history are deleted from this Hero. Copies other Heroes keep stay theirs. This cannot be undone." object=[["Repository", deleting]] verb="Delete repository" type=deleting
         on confirm: remove(n=deleting)
         on cancel: set deleting = ""
+    Modal (bring == "file" ? "Import a file" : "Register a repository") open=(bring != "") width=560
+        on close: set bring = ""
+        if bring == "file"
+            Note "A file that a Foundry made with Export to one file. All of it is checked before anything is written."
+            FilePicker (b_file.name == "" ? "Choose the file" : "Choose another")
+                on files: if size(files) > 0: set b_file = files[0]
+            if b_file.name != ""
+                Text b_file.name weight=medium
+        else
+            Note "One that is on the disk of this Hero and not in the list."
+            Field "Path"
+                TextInput value<=>b_path placeholder="/path/to/db.foundry" mono=true focus=true
+        Field "Name (not needed)" hint="Empty: the name it has." error=(b_name.trim() != "" && !b_name.trim().matches("^[A-Za-z0-9_-]{1,64}$") ? "Use only letters, digits, _ and -." : "")
+            TextInput value<=>b_name placeholder="my_notes"
+        slot actions
+            Button "Cancel"
+                on click: set bring = ""
+            Button (bring == "file" ? "Import" : "Register") tone=primary disabled=((bring == "file" ? b_file.name == "" : b_path.trim() == "") || (b_name.trim() != "" && !b_name.trim().matches("^[A-Za-z0-9_-]{1,64}$")) || import_file.running || register.running)
+                on click
+                    if bring == "file"
+                        import_file()
+                    else
+                        register()

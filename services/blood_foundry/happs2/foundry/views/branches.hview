@@ -31,6 +31,13 @@ state m_seen: string = ""
 state m_conflicts: bool = false
 state m_files: [{path: string, status: string, conflict: bool}] = []
 state m_done: string = ""
+state m_base: string = ""
+state m_tip: string = ""
+state m_hashes: [string] = []
+state m_ahead: [{hash: string, message: string, author: string, timestamp: string}] = []
+# Who made the last commit of every branch and tag, and when: read one after the other.
+state told: [{key: string, hash: string, at: string, by: string}] = []
+state telling: string = ""
 
 query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
     when repo != ""
@@ -42,7 +49,47 @@ query tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
 let names = branches.?value.orValue([])
 let default_branch = settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : "trunk"
 fn good(n: string) -> bool = n.trim().matches("^[A-Za-z0-9._/-]{1,100}$") && !n.contains("..")
-let pair = m_from + ">" + m_into
+# With another choice for the files that changed on both sides the preview is another one.
+let pair = m_from + ">" + m_into + ">" + m_policy
+fn iso(t: string) -> string = t.size() >= 19 ? t.substring(0, 19) + "Z" : ""
+fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
+fn who(a: string, me: string) -> string = me != "" && a.lowerAscii().startsWith(me) ? "You" : a.size() > 16 ? "Someone (" + a.substring(0, 4).upperAscii() + "…" + a.split("@").first().orValue(a).substring(size(a.split("@").first().orValue(a)) - 4).upperAscii() + ")" : a
+fn of(l: [{key: string, hash: string, at: string, by: string}], k: string) -> {key: string, hash: string, at: string, by: string} = l.filter(x, x.key == k).first().orValue({key=k, hash="", at="", by=""})
+let to_tell = (names.slice(0, 100).map(b, "b:" + b) + tags.?value.orValue([]).slice(0, 100).map(t, "t:" + t))
+
+action tell_next(list: [string]) = local
+    do
+        if size(list) > 0
+            if list[0].startsWith("b:")
+                tell_branch(list=list, n=list[0].substring(2))
+            else
+                tell_tag(list=list, n=list[0].substring(2))
+
+action tell_branch(list: [string], n: string) = call blood_foundry.repo.repo_get_branch(req={repo_name=repo, name=n})
+    on ok
+        set told = told + [{key="b:" + n, hash=result.tip, at=result.created, by=result.author}]
+        tell_next(list=list.slice(1))
+    on err: tell_next(list=list.slice(1))
+
+action tell_tag(list: [string], n: string) = call blood_foundry.repo.repo_get_tag(req={repo_name=repo, name=n})
+    on ok
+        set told = told + [{key="t:" + n, hash=result.commit, at=result.created, by=result.author}]
+        tell_next(list=list.slice(1))
+    on err: tell_next(list=list.slice(1))
+
+every 1s
+    if branches.?value.hasValue() && tags.?value.hasValue() && telling != repo + to_tell.join(",") && !tell_branch.running && !tell_tag.running
+        set telling = repo + to_tell.join(",")
+        set told = []
+        tell_next(list=to_tell)
+
+# What `from` has that `into` has not, the newest first, of the last 1000 of each.
+action ahead_into = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=m_into, limit=1000})
+    on ok
+        set m_hashes = result.map(c, c.hash)
+        ahead_from()
+action ahead_from = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=m_from, limit=1000})
+    on ok: set m_ahead = result.filter(c, !(c.hash in m_hashes)).map(c, {hash=c.hash, message=c.message, author=c.author, timestamp=c.timestamp})
 let previewed = m_seen == pair && m_seen != ""
 
 action make_branch = call blood_foundry.repo.repo_create_branch(req={repo_name=repo, name=b_name.trim(), from_branch=b_from})
@@ -80,11 +127,15 @@ action drop_tag(n: string) = call blood_foundry.repo.repo_delete_tag(req={repo_n
         toast danger ("Could not delete " + n + ": " + err.message)
 
 # Preview: what a merge would do, nothing written.
-action preview = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=m_from, into=m_into, dry_run=true, policy="fail", message=""})
+action preview = call blood_foundry.repo.repo_merge_branches(req={repo_name=repo, from=m_from, into=m_into, dry_run=true, policy=(m_policy == "ours" ? "ours" : m_policy == "theirs" ? "theirs" : m_policy == "markers" ? "markers" : "fail"), message=""})
     on ok
         set m_seen = pair
         set m_done = ""
         set m_conflicts = result.has_conflicts
+        set m_base = result.base
+        set m_tip = result.source_tip
+        set m_ahead = []
+        ahead_into()
         set m_files = result.files.map(f, {path=f.path, status=string(f.status), conflict=f.conflict})
     on err: toast danger ("Could not preview the merge: " + err.message)
 
@@ -121,12 +172,23 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                                 on click: go repo(repo=repo, branch=b)
                             if b == default_branch
                                 Pill "default"
-                    Col "" width="160px" sort=false align=right
-                        Row gap=1 justify=end
-                            Button "History" size=sm
-                                on click: go commits(repo=repo, branch=b)
-                            Button "Delete" size=sm tone=danger disabled=(b == default_branch)
-                                on click: set del_branch = b
+                    Col "Last commit" width="150px" by=of(told, "b:" + b).at
+                        Column gap=0
+                            if of(told, "b:" + b).at != ""
+                                Time iso=iso(of(told, "b:" + b).at)
+                            Text who(of(told, "b:" + b).by, ui.person.lowerAscii()) size=12 tone=mut nowrap=true title=of(told, "b:" + b).hash
+                    Col "" width="64px" sort=false align=right
+                        MenuButton "•••" size=sm title=("What to do with " + b)
+                            menu
+                                MenuItem "History"
+                                    on click: go commits(repo=repo, branch=b)
+                                MenuItem ("Compare with " + default_branch) disabled=(b == default_branch)
+                                    on click
+                                        set m_from = b
+                                        set m_into = default_branch
+                                        preview()
+                                MenuItem "Delete…" tone=danger disabled=(b == default_branch)
+                                    on click: set del_branch = b
                     empty
                         EmptyState "No branches" icon="layers" loading=branches.loading
         Card "Tags"
@@ -143,7 +205,13 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                     Col "Tag" by=t
                         Row gap=2 align=center
                             Icon "tag" size=14
-                            Text t
+                            Link t
+                                on click: go repo(repo=repo, commit=of(told, "t:" + t).hash, of_tag=t)
+                    Col "Commit" width="150px" by=of(told, "t:" + t).at
+                        Column gap=0
+                            if of(told, "t:" + t).at != ""
+                                Time iso=iso(of(told, "t:" + t).at)
+                            Text short(of(told, "t:" + t).hash) size=12 tone=mut mono=true
                     Col "" width="90px" sort=false align=right
                         Button "Delete" size=sm tone=danger
                             on click: set del_tag = t
@@ -176,6 +244,20 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Branches")
                 Alert ("Merged. The merge commit is " + m_done.substring(0, m_done.size() > 10 ? 10 : m_done.size()) + ".") tone=success
             if previewed
                 Alert (m_conflicts ? "Some files changed on both sides." : size(m_files) == 0 ? "Nothing to merge: the target already has every change." : "Clean: every file merges by itself.") tone=(m_conflicts ? "warning" : "success")
+                if size(m_ahead) > 0
+                    Row gap=2 align=center
+                        Text (string(size(m_ahead)) + (size(m_ahead) == 1 ? " commit" : " commits") + " of " + m_from + " that " + m_into + " has not") weight=medium
+                        El style="flex:1"
+                        Button "All changed lines" size=sm
+                            on click: go commits(repo=repo, branch=m_from, commit=m_tip, base=m_base, pair=(m_into + " to " + m_from))
+                    Table m_ahead as c key=c.hash search=false page_size=20
+                        on select: go commits(repo=repo, branch=m_from, commit=key)
+                        Col "Message" by=c.message
+                            Text c.message.split("\n").first().orValue("")
+                        Col "Author" width="160px" by=c.author
+                            Text who(c.author, ui.person.lowerAscii()) size=12 tone=mut
+                        Col "Committed" width="140px" by=c.timestamp align=right
+                            Time iso=iso(c.timestamp)
                 if size(m_files) > 0
                     Table m_files as f key=f.path search=false page_size=50
                         Col "File" by=f.path

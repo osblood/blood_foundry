@@ -1,9 +1,10 @@
 # The top of every repository screen, as the web Foundry draws it: the repository's name and
 # description, whether you may change it, how many branches and tags it has, and the tabs
-# Code, Issues, Commits, Branches, Sync and Settings. `tab` is the screen showing.
+# Code, Issues, Commits, Branches, Sync, Access and Settings. `tab` is the screen showing.
 
 use blood_foundry.server
 use blood_foundry.repo
+use blood_foundry.issues
 
 # One tab of the strip: an outline icon and a word, underlined when it is the open one.
 component RepoTab(label: string, icon: string, on: bool = false)
@@ -22,6 +23,14 @@ component RepoHead(repo: string, tab: string, branch: string = "")
         when repo != ""
     query head_tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
         when repo != ""
+    query head_users = blood_foundry.repo.repo_get_users(repo_name=repo)
+        when repo != ""
+    query head_projects = blood_foundry.issues.project_list()
+        when repo != ""
+    let head_project = head_projects.?value.orValue([]).filter(p, p.foundry == repo).map(p, p.id).first().orValue("")
+    query head_issues = blood_foundry.issues.issue_list(req={project=head_project})
+        when head_project != ""
+    let open_n = size(head_issues.?value.orValue([]).filter(i, string(i.status) != "closed"))
     let me = head_repos.?value.orValue([]).filter(r, r.name == repo)
     let known = !head_repos.?value.hasValue() || size(me) > 0
     let rw = me.exists(r, r.read_write)
@@ -33,6 +42,8 @@ component RepoHead(repo: string, tab: string, branch: string = "")
         PageHead (repo != "" ? repo : "Repository") sub=(desc != "" ? desc : head_settings.?value.hasValue() ? "No description yet." : "")
             if size(me) > 0
                 Pill (rw ? "Can change" : "Read only") tone=(rw ? "success" : "neutral")
+            if head_users.?value.hasValue()
+                Pill (head_users.?value.?public_read.orValue(false) ? "Public" : "Private") tone=(head_users.?value.?public_read.orValue(false) ? "warning" : "neutral")
             if shared_by != ""
                 Pill ("Shared by " + shared_by) tone=info
             if head_branches.?value.hasValue()
@@ -52,7 +63,7 @@ component RepoHead(repo: string, tab: string, branch: string = "")
             El class="hcu-tabs" role="tablist" style="flex-wrap:wrap"
                 RepoTab "Code" icon="code" on=(tab == "code")
                     on click: go repo(repo=repo, branch=branch)
-                RepoTab "Issues" icon="tasks" on=(tab == "issues")
+                RepoTab (open_n > 0 ? "Issues " + string(open_n) : "Issues") icon="tasks" on=(tab == "issues")
                     on click: go issues(repo=repo)
                 RepoTab "Commits" icon="history" on=(tab == "commits")
                     on click: go commits(repo=repo, branch=branch)
@@ -60,6 +71,8 @@ component RepoHead(repo: string, tab: string, branch: string = "")
                     on click: go branches(repo=repo)
                 RepoTab "Sync and sharing" icon="refresh" on=(tab == "sync")
                     on click: go sync(repo=repo)
+                RepoTab "Access" icon="contacts" on=(tab == "access")
+                    on click: go access(repo=repo)
                 RepoTab "Trash" icon="trash" on=(tab == "trash")
                     on click: go trash(repo=repo)
                 RepoTab "Settings" icon="settings" on=(tab == "settings")

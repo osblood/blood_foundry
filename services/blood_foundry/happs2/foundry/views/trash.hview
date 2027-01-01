@@ -21,6 +21,13 @@ action restore_one(tname: string) = call blood_foundry.repo.repo_trash_restore(r
         reload listing
     on err: toast danger ("Could not restore: " + err.message)
 
+action restore_all = call blood_foundry.repo.repo_trash_restore(req={repo_name=repo, branch="trunk", trash_names=items.map(t, t.trash_name), on_clash="keep_both"})
+    confirm {title="Restore everything?", effect="All that is in the Trash goes back to where it was. Where that name is taken by now, it comes beside it with another name.", verb="Restore all", tone="primary"}
+    on ok
+        toast success "Restored everything from Trash"
+        reload listing
+    on err: toast danger ("Could not restore: " + err.message)
+
 action delete_one(tname: string, path: string) = call blood_foundry.repo.repo_trash_empty(req={repo_name=repo, branch="trunk", trash_names=[tname]})
     confirm {title="Delete “" + path + "” for good?", effect="Deletes this item for good. This cannot be undone.", verb="Delete"}
     on ok
@@ -43,6 +50,8 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Trash")
         IconButton "refresh" label="Refresh Trash"
             on click: reload listing
         if size(items) > 0
+            Button "Restore all" icon="undo" size=sm disabled=restore_all.running
+                on click: restore_all()
             Button "Empty Trash" icon="trash" tone=danger size=sm disabled=empty_all.running
                 on click: empty_all()
     LoadError of=listing title="Could not load the Trash" method="blood_foundry.repo.repo_trash_list" retry=true

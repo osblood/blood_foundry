@@ -3,8 +3,9 @@
 # your own other Heroes, people it is shared with (waiting until they say yes), the owner of
 # a copy shared with you, Heroes set by hand, and Heroes the repository names itself
 # (.foundry/replication.toml); each with how its last sync went. Below: the people it is
-# shared with and what they may do, and web sync. This screen only shows: sharing and
-# syncing with a Hero are started and stopped in Files, where your contacts are.
+# shared with and what they may do, and web sync. Sharing with a contact is done in Files, which
+# also sends the invitation. Here it goes by key: a person, a Foundry known to this Hero only,
+# or one the repository itself names, so that every copy knows it.
 view sync "Sync and sharing"
 
 import "widgets/frame"
@@ -15,6 +16,16 @@ use blood_foundry.repo
 use blood_foundry.websync
 
 state repo: string = "" route
+# Share by key: the Hero, and the person when that Hero is new here.
+state s_open: bool = false
+state s_hero: string = ""
+state s_person: string = ""
+# Add a Foundry to sync with: "peer" (known here only), "target" (named by the repository) or "" (closed).
+state a_kind: string = ""
+state a_name: string = ""
+state a_fp: string = ""
+state a_hero: string = ""
+state a_mode: string = "both"
 # The web sync dialog: what is offered, to whom, and whether they may change it.
 state w_open: bool = false
 state w_anyone: bool = false
@@ -79,6 +90,58 @@ action stop_web = call blood_foundry.websync.websync_config_delete(repo_name=rep
         reload web
     on err: toast danger ("Could not turn web sync off: " + err.message)
 
+action share = call blood_foundry.repo.repo_share_grant(req=json.decode(json.encode({repo_name=repo, to_router_key=s_hero.trim().lowerAscii()}.merge(s_person.trim() == "" ? {} : {to_person=s_person.trim()}))))
+    on ok
+        set s_open = false
+        toast success "It is shared. They can join it now."
+        reload shares
+    on err: toast danger ("Could not share it: " + err.message)
+
+action share_edit(who: string, yes: bool) = call blood_foundry.repo.repo_share_set_edit(req={repo_name=repo, person=who, can_edit=yes})
+    on ok: reload shares
+    on err
+        toast danger ("Could not change what they may do: " + err.message)
+        reload shares
+
+action share_stop(who: string) = call blood_foundry.repo.repo_share_revoke(req={repo_name=repo, person=who})
+    confirm {title="Stop sharing with " + person(who) + "?", effect="Their copy stays with them, but it gets no changes any more and sends none.", object=[["Repository", repo], ["Person", who]], verb="Stop sharing"}
+    on ok
+        toast success "Stopped sharing"
+        reload shares
+        reload peers
+    on err: toast danger ("Could not stop sharing: " + err.message)
+
+# Both lists are replaced whole, so each is read just before it is written.
+action put_peers(list: [SyncPeer]) = call blood_foundry.repo.repo_set_sync_peers(req={repo_name=repo, peers=list})
+    on ok
+        set a_kind = ""
+        reload peers
+    on err: toast danger ("Could not change with whom it syncs: " + err.message)
+
+action add_peer = call blood_foundry.repo.repo_get_sync_peers(repo_name=repo)
+    on ok: put_peers(list=result.peers.filter(p, p.fingerprint.lowerAscii() != a_fp.trim().lowerAscii()) + [{fingerprint=a_fp.trim().lowerAscii(), mycelium_pubkey=a_hero.trim().lowerAscii(), name=a_name.trim(), mode=a_mode}])
+    on err: toast danger ("Could not read with whom it syncs: " + err.message)
+
+action drop_peer(fp: string) = call blood_foundry.repo.repo_get_sync_peers(repo_name=repo)
+    confirm {title="Stop syncing with this Foundry?", effect="It keeps what it has. Only this Hero forgets it.", verb="Stop"}
+    on ok: put_peers(list=result.peers.filter(p, p.fingerprint != fp))
+    on err: toast danger ("Could not read with whom it syncs: " + err.message)
+
+action put_targets(list: [ReplicationTarget]) = call blood_foundry.repo.repo_set_replication_targets(req={repo_name=repo, targets=list})
+    on ok
+        set a_kind = ""
+        reload targets
+    on err: toast danger ("Could not change the Foundries the repository names: " + err.message)
+
+action add_target = call blood_foundry.repo.repo_get_replication_targets(repo_name=repo)
+    on ok: put_targets(list=result.targets + [{name=a_name.trim(), foundry_fingerprint=a_fp.trim().lowerAscii(), mycelium_pubkey=a_hero.trim().lowerAscii(), mode=a_mode}])
+    on err: toast danger ("Could not read the Foundries the repository names: " + err.message)
+
+action drop_target(name: string) = call blood_foundry.repo.repo_get_replication_targets(repo_name=repo)
+    confirm {title="Take " + name + " out of the repository?", effect="No copy of this repository syncs with it on its own any more. It keeps what it has.", verb="Take out"}
+    on ok: put_targets(list=result.targets.filter(t, t.name != name))
+    on err: toast danger ("Could not read the Foundries the repository names: " + err.message)
+
 FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
     RepoHead repo=repo tab="sync"
     Card "Syncs with"
@@ -101,6 +164,13 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                     Pill state_word(r.waiting, best(hs.filter(h, h.fp in r.fps).map(h, h.st))) tone=(r.waiting ? "warning" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["validated", "stale-head"] ? "success" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["unreachable", "transport-off", "refused"] ? "danger" : best(hs.filter(h, h.fp in r.fps).map(h, h.st)) in ["", "unobserved"] ? "neutral" : "warning")
                 Col "Last tried" width="150px" align=right by=hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")
                     Text when_word(hs.filter(h, h.fp in r.fps).map(h, h.at).first().orValue("")) tone=mut size=12
+                Col "" width="64px" sort=false align=right
+                    if r.kind == "Set by hand"
+                        IconButton "trash" label=("Stop syncing with " + r.who)
+                            on click: drop_peer(fp=r.key)
+                    elif r.kind == "Named by the repository"
+                        IconButton "trash" label=("Take " + r.who + " out of the repository")
+                            on click: drop_target(name=r.who)
                 empty
                     EmptyState "Not syncing with anyone yet" icon="refresh" loading=peers.loading sub=(is_system ? "" : "Share it from Files to sync it with one of your other Heroes, or with someone else.")
         if !is_system && !shared_to_me
@@ -108,19 +178,42 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                 Note "To sync it with one of your Heroes, or share it with someone, open the folder in Files and choose Share."
                 Button "Open Files" icon="files" size=sm
                     on click: launch "hero.files"
+                for k in [["peer", "Add a Foundry, here only"], ["target", "Add one for every copy"]] key k[0] max 2
+                    Button k[1] icon="plus" size=sm
+                        on click
+                            set a_name = ""
+                            set a_fp = ""
+                            set a_hero = ""
+                            set a_mode = "both"
+                            set a_kind = k[0]
     Card "Shared with"
+        slot actions
+            if !is_system && !shared_to_me
+                Button "Share by key" icon="plus" size=sm
+                    on click
+                        set s_hero = ""
+                        set s_person = ""
+                        set s_open = true
         LoadError of=shares title="Could not read who it is shared with" method="blood_foundry.repo.repo_share_list" retry=true
             on retry: reload shares
         if repo != "" && (shares.?value.hasValue() || !has(shares.error))
             Table shares.?value.orValue([]) as g key=(g.person + g.granted_at) search=false page_size=50
                 Col "Person" by=g.person
                     Text person(g.person)
-                Col "May" width="110px" filter=true by=(g.can_edit ? "Change" : "View")
-                    Pill (g.can_edit ? "Can edit" : "Can view") tone=(g.can_edit ? "info" : "neutral")
+                Col "May" width="150px" filter=true by=(g.can_edit ? "Change" : "View")
+                    if g.revoked_at != ""
+                        Text "Nothing" tone=mut
+                    else
+                        Select options=["view", "edit"] labels=["Can view", "Can edit"] value=(g.can_edit ? "edit" : "view") width="130px"
+                            on change: if (value == "edit") != g.can_edit: share_edit(who=g.person, yes=(value == "edit"))
                 Col "State" width="200px" filter=true by=(g.revoked_at != "" ? "Stopped" : size(g.heroes) == 0 ? "Waiting" : "In")
                     Text (g.revoked_at != "" ? "Stopped " + when_word(g.revoked_at) : size(g.heroes) == 0 ? "Waiting for them to say yes" : "Joined with " + string(size(g.heroes)) + (size(g.heroes) == 1 ? " Hero" : " Heroes")) tone=mut
                 Col "Since" width="150px" align=right by=g.granted_at
                     Text when_word(g.granted_at) tone=mut size=12
+                Col "" width="140px" sort=false align=right
+                    if g.revoked_at == ""
+                        Button "Stop sharing" size=sm tone=danger disabled=share_stop.running
+                            on click: share_stop(who=g.person)
                 empty
                     EmptyState "Not shared with anyone" icon="contacts" loading=shares.loading
     Card "Web sync"
@@ -150,6 +243,38 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Sync")
                     Note "Web sync is off: no part of this repository is offered for file-by-file sync."
                 else
                     KeyValue [["Mode", string(w.mode) == "read_write" ? "Read and write" : "Read only"], ["Branches", size(w.allowed_branches) == 0 ? "The default branch" : w.allowed_branches.join(", ")], ["Included", size(w.includes) == 0 ? "Everything" : w.includes.join("  ")], ["Left out", size(w.excludes) == 0 ? "Nothing" : w.excludes.join("  ")], ["Anyone may read", w.public_read ? "Yes" : "No"], ["Who may read", string(size(w.read_persons) + size(w.read_pubkeys))], ["Who may write", string(size(w.write_persons) + size(w.write_pubkeys))]]
+    Modal "Share by key" open=s_open width=560
+        on close: set s_open = false
+        Note "They get no message from here: tell them yourself. From Files a contact gets an invitation."
+        Field "Key of their Hero" error=(s_hero.trim() != "" && !key_ok(s_hero.trim()) ? "This is not a key of 64 characters, 0-9 and a-f." : "")
+            TextInput value<=>s_hero placeholder="64 characters" mono=true focus=true
+        Field "Key of the person (only when that Hero is new here)" error=(s_person.trim() != "" && !s_person.trim().matches("^[0-9a-fA-F]{40}$") ? "This is not a key of 40 characters, 0-9 and a-f." : "")
+            TextInput value<=>s_person placeholder="40 characters" mono=true
+        slot actions
+            Button "Cancel"
+                on click: set s_open = false
+            Button "Share" tone=primary disabled=(!key_ok(s_hero.trim()) || (s_person.trim() != "" && !s_person.trim().matches("^[0-9a-fA-F]{40}$")) || share.running)
+                on click: share()
+    Modal (a_kind == "target" ? "A Foundry for every copy" : "A Foundry, known here only") open=(a_kind != "") width=560
+        on close: set a_kind = ""
+        Note (a_kind == "target" ? "It is written in the repository itself (.foundry/replication.toml), so every copy syncs with it. Then those decide, in place of the ones set by hand." : "Only this Hero knows it; other copies are not told.")
+        Field "Name" error=(a_kind == "target" && targets.?value.?targets.orValue([]).exists(t, t.name == a_name.trim()) ? "There is one with this name already." : "")
+            TextInput value<=>a_name placeholder="office" focus=true
+        Field "Fingerprint of the Foundry" hint="On its page Fleet and storage." error=(a_fp.trim() != "" && !key_ok(a_fp.trim()) ? "This is not a fingerprint of 64 characters, 0-9 and a-f." : "")
+            TextInput value<=>a_fp placeholder="64 characters" mono=true
+        Field "Key of that Hero" error=(a_hero.trim() != "" && !key_ok(a_hero.trim()) ? "This is not a key of 64 characters, 0-9 and a-f." : "")
+            TextInput value<=>a_hero placeholder="64 characters" mono=true
+        Field "Direction"
+            Select options=["both", "push", "pull"] labels=["Both ways", "Only send", "Only receive"] value<=>a_mode width="200px"
+        slot actions
+            Button "Cancel"
+                on click: set a_kind = ""
+            Button "Add" tone=primary disabled=(a_name.trim() == "" || !key_ok(a_fp.trim()) || !key_ok(a_hero.trim()) || (a_kind == "target" && targets.?value.?targets.orValue([]).exists(t, t.name == a_name.trim())) || put_peers.running || put_targets.running)
+                on click
+                    if a_kind == "target"
+                        add_target()
+                    else
+                        add_peer()
     Modal "Web sync" open=w_open width=560
         on close: set w_open = false
         Switch "Anyone who knows this Hero may read it" value<=>w_anyone

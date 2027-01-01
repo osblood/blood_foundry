@@ -1,0 +1,9 @@
+# What is planned in a repository: its issues as a list, on a board, by milestone, and the labels they can have.
+
+component PlanTabs(repo: string, project: string, on: string)
+    Row gap=1.5 align=center wrap=true
+        Chip "Issues" on=(on == "issues")
+            on click: go issues(repo=repo, project=project)
+        for p in [["board", "Board"], ["milestones", "Milestones"], ["labels", "Labels"]] key p[0] max 3
+            Chip p[1] on=(on == p[0])
+                on click: go plan(repo=repo, project=project, part=p[0])

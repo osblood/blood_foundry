@@ -13,10 +13,18 @@ state repo: string = "" route
 state branch: string = "" route
 # The commit open ("" = the list).
 state commit: string = "" route
+# Compared with this commit ("" = with the one before it), and what the two are called.
+state base: string = "" route
+state pair: string = "" route
 # How many commits the list reads.
 state limit: int = 50
 # The diff's layout: "unified" or "split".
 state mode: string = "unified"
+# The files whose lines are folded away.
+state shut: [string] = []
+# New tag at the open commit.
+state t_open: bool = false
+state t_name: string = ""
 
 query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
     when repo != ""
@@ -27,7 +35,14 @@ query branches = blood_foundry.repo.repo_list_branches(repo_name=repo)
 query log = blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=at, limit=limit})
     when repo != "" && commit == "" && at != ""
     refresh every 30s
-query diff = blood_foundry.repo.repo_get_commit_diff(req={repo_name=repo, hash=commit})
+query diff_one = blood_foundry.repo.repo_get_commit_diff(req={repo_name=repo, hash=commit})
+    when repo != "" && commit != "" && base == ""
+query diff_two = blood_foundry.repo.repo_get_commit_diff(req={repo_name=repo, hash=commit, base_hash=base})
+    when repo != "" && commit != "" && base != ""
+let diff = base == "" ? diff_one : diff_two
+query proof = blood_foundry.repo.repo_verify_commit(req={repo_name=repo, commit=commit})
+    when repo != "" && commit != "" && base == ""
+query tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
     when repo != "" && commit != ""
 
 fn short(h: string) -> string = h.size() > 10 ? h.substring(0, 10) : h
@@ -46,6 +61,25 @@ fn status_word(s: string) -> string = s == "added" ? "Added" : s == "deleted" ? 
 fn ext_of(p: string) -> string = p.contains(".") ? p.substring(p.lastIndexOf(".") + 1).lowerAscii() : ""
 fn lang_of(p: string) -> string = ext_of(p) == "rs" ? "rust" : ext_of(p) in ["md", "markdown"] ? "markdown" : ext_of(p) == "toml" ? "toml" : ext_of(p) == "json" ? "json" : ext_of(p) == "hview" ? "hview" : ext_of(p) == "hflow" ? "hflow" : ext_of(p) == "oschema" ? "oschema" : "plain"
 fn plural(n: int, one: string, many: string) -> string = string(n) + " " + (n == 1 ? one : many)
+fn size_of(b: int) -> string = b < 1024 ? string(b) + " B" : b < 1048576 ? string(b / 1024) + "." + string(b * 10 / 1024 % 10) + " KB" : string(b / 1048576) + "." + string(b * 10 / 1048576 % 10) + " MB"
+fn good(n: string) -> bool = n.trim().matches("^[A-Za-z0-9._/-]{1,100}$") && !n.contains("..")
+let proven = proof.?value.?signature_found.orValue(false) && proof.?value.?cryptographically_valid.orValue(false) && proof.?value.?policy_accepted.orValue(false) && proof.?value.?author_bound.orValue(false)
+
+action make_tag = call blood_foundry.repo.repo_create_tag(req={repo_name=repo, name=t_name.trim(), at_branch="", at_commit=commit})
+    on ok
+        set t_open = false
+        toast success ("Made the tag " + result.name)
+        reload tags
+    on err: toast danger ("Could not make the tag: " + err.message)
+
+command read_again "Read it again" keys="Mod+R"
+    if commit == ""
+        reload log
+    elif base == ""
+        reload diff_one
+    else
+        reload diff_two
+
 let commits = log.?value.orValue([])
 
 FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
@@ -84,26 +118,44 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                     on click: set limit = limit + 100
     else
         Row gap=2 align=center wrap=true
-            Button "All commits" icon="chevron-left" size=sm
-                on click: set commit = ""
+            Button (base == "" ? "All commits" : "Back to the branches") icon="chevron-left" size=sm
+                on click
+                    if base != ""
+                        go branches(repo=repo)
+                    else
+                        set commit = ""
             Text "/" tone=faint
-            Text short(commit) mono=true
+            Text (base == "" ? short(commit) : pair != "" ? pair : short(base) + " to " + short(commit)) mono=true
             El style="flex:1"
             IconButton "refresh" label="Read the commit again"
-                on click: reload diff
+                on click
+                    if base == ""
+                        reload diff_one
+                    else
+                        reload diff_two
         match diff
             loading
                 Skeleton rows=8
             err e
                 LoadError error=e method="blood_foundry.repo.repo_get_commit_diff" title="Could not open this commit" retry=true
-                    on retry: reload diff
+                    on retry
+                        if base == ""
+                            reload diff_one
+                        else
+                            reload diff_two
             ok d
+                if base != ""
+                    Note "All that changed between the two, added up. Below is the last commit of it."
                 Card
                     Row gap=2 align=start wrap=true
                         Heading first_line(d.message) size=18
                         El style="flex:1"
+                        Button "Tag this commit" icon="tag" size=sm
+                            on click
+                                set t_name = ""
+                                set t_open = true
                         Button "Browse the files" icon="files" size=sm
-                            on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at))
+                            on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at), commit=d.hash)
                     if plain(d.message).contains("\n")
                         Text plain(d.message).substring(plain(d.message).indexOf("\n") + 1).trim() tone=mut
                     if trailer(d.message, "Forge-Commit") != ""
@@ -120,6 +172,14 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                         Time iso=iso(d.timestamp)
                         if d.branch != ""
                             Pill d.branch
+                        if proof.?value.hasValue() && base == ""
+                            if proven
+                                Pill "Verified" tone=success
+                            elif proof.?value.?signature_found.orValue(false)
+                                Pill "Signature not proven" tone=warning
+                                Text proof.?value.?detail.orValue("") size=12 tone=mut
+                            else
+                                Text "Not signed" size=12 tone=mut
                         El style="flex:1"
                         if size(d.parents) == 0
                             Text "First commit" tone=mut size=12
@@ -148,11 +208,15 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                             El style="flex:1"
                             Text ("+" + string(f.additions)) tone=ok size=12
                             Text ("-" + string(f.deletions)) tone=danger size=12
+                            Button (f.path in shut ? "Show" : "Fold") size=sm
+                                on click: set shut = (f.path in shut ? shut.filter(x, x != f.path) : shut + [f.path])
                             if string(f.status) != "deleted"
                                 Button "View file" size=sm
-                                    on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at), file=f.path)
-                        if f.is_binary
-                            Note "A file that is not text: what changed in it cannot be shown line by line."
+                                    on click: go repo(repo=repo, branch=(d.branch != "" ? d.branch : at), commit=d.hash, file=f.path)
+                        if f.path in shut
+                            Note "Its lines are folded away."
+                        elif f.is_binary
+                            Note ("A file that is not text: what changed in it cannot be shown line by line. It was " + (f.old_size == 0 ? "not there" : size_of(f.old_size)) + " and is now " + (string(f.status) == "deleted" ? "gone" : size_of(f.new_size)) + ".")
                         elif size(f.hunks) == 0
                             Note (f.truncated ? "This change is too large to show here." : string(f.status) == "renamed" ? "Only the name changed." : "No lines changed.")
                         else
@@ -161,3 +225,12 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Commits")
                                 Note "Only the first part of this change is shown: it is too large to show whole."
                 if size(d.files) == 0
                     EmptyState "This commit changed no files" icon="check"
+    Modal "Tag this commit" open=t_open width=460
+        on close: set t_open = false
+        Field "Tag name" hint=("At commit " + short(commit) + ".") error=(t_name.trim() != "" && !good(t_name) ? "Use letters, digits and . _ / - only." : t_name.trim() in tags.?value.orValue([]) ? "There is a tag with this name already." : "")
+            TextInput value<=>t_name placeholder="v1.0" focus=true
+        slot actions
+            Button "Cancel"
+                on click: set t_open = false
+            Button "Make the tag" tone=primary disabled=(!good(t_name) || t_name.trim() in tags.?value.orValue([]) || make_tag.running)
+                on click: make_tag()

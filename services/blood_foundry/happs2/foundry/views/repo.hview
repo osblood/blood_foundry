@@ -3,7 +3,9 @@
 # folder: folders first, then files, each with its size and when it changed. The README of the
 # folder is shown laid out under the list. A file opens on its own page: Markdown laid out
 # (its source one click away), any other text as code with line numbers.
-# Find looks for files by name in the whole branch.
+# Find looks for files by name in the whole branch. A file can be written and changed on any
+# branch, with a message for its commit; nobody's newer text is overwritten before one chooses.
+# With a commit (or a tag) the page shows the files as they were then, and changes nothing.
 view repo "Repository"
 
 import "widgets/frame"
@@ -11,12 +13,18 @@ import "widgets/repo_head"
 import "widgets/publish"
 
 use blood_foundry.repo
+use blood_foundry.server
 use blood_code.publish
 
 state repo: string = "" route
 state branch: string = "" route
 state dir: string = "" route
 state file: string = "" route
+# The files as they were at this commit ("" = now), and what it is called when it came from a tag.
+state commit: string = "" route
+state of_tag: string = "" route
+# Files whose name starts with a dot show too.
+state hid: bool = false keep
 # A Markdown file shows its source instead of the laid-out text.
 state md_source: bool = false
 # Find a file by name: the words typed.
@@ -24,7 +32,34 @@ state q: string = ""
 # Upload dialog and drag-and-drop upload queue.
 state uploading: bool = false
 state pub_open: bool = false
+# What is left to upload, and the one of it that is there already ("" = nothing is asked).
 state held: [{name: string, mime: string, size: int, data: string}] = []
+state taken: string = ""
+state sent: int = 0
+# A new folder, or a file that is renamed, moved or copied: which of them ("" = closed), the file, the name typed.
+state ask: string = ""
+state ask_of: string = ""
+state ask_name: string = ""
+# Writing: a new file or the one that is open. The name typed for a new one, the text, the text and the
+# hash it was opened with, the message of its commit, and what is asked before something is lost.
+state writing: bool = false
+state e_new: bool = false
+state e_name: string = ""
+state e_path: string = ""
+state e_text: string = ""
+state e_was: string = ""
+state e_hash: string = ""
+state e_why: string = ""
+state e_show: bool = false
+state e_clash: bool = false
+state e_leave: bool = false
+state e_empty: bool = false
+# All files of the branch, added up once: for which repository and branch, how many, their bytes, and the bytes of each language.
+state sum_of: string = ""
+state sum_n: int = 0
+state sum_b: int = 0
+state sum_c: int = 0
+state sum_l: [{label: string, n: int}] = []
 
 query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
     when repo != ""
@@ -32,23 +67,39 @@ query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
 let at = branch != "" ? branch : settings.?value.?default_branch.orValue("") != "" ? settings.?value.?default_branch.orValue("") : settings.loading ? "" : "trunk"
 query branches = blood_foundry.repo.repo_list_branches(repo_name=repo)
     when repo != ""
+query tags = blood_foundry.repo.repo_list_tags(repo_name=repo)
+    when repo != ""
+query repos = blood_foundry.server.server_list_repositories()
+let rw = repos.?value.orValue([]).exists(r, r.name == repo && r.read_write) && commit == ""
 query tip = blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=at, limit=1})
     when repo != "" && at != ""
 query entries = blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=dir})
-    when repo != "" && file == "" && at != ""
+    when repo != "" && file == "" && at != "" && commit == ""
     refresh every 30s
+query then = blood_foundry.repo.repo_list_files_at_commit(req={repo_name=repo, commit=commit, directory=dir})
+    when repo != "" && file == "" && commit != ""
 query content = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=file})
-    when repo != "" && file != "" && at != ""
+    when repo != "" && file != "" && at != "" && commit == ""
+query content_then = blood_foundry.repo.repo_read_file_at_commit(req={repo_name=repo, commit=commit, path=file})
+    when repo != "" && file != "" && commit != ""
 let found_q = q.trim()
 query found = blood_foundry.repo.repo_find_files(req={repo_name=repo, branch=at, pattern=("*" + found_q + "*"), max_depth=0, directory=""})
     when repo != "" && size(found_q) >= 2 && at != ""
     debounce 300ms
 
-let items = entries.?value.orValue([]).filter(e, e.name != ".gitkeep" && !e.name.startsWith(".foundry"))
+let list = commit == "" ? entries : then
+let page = commit == "" ? content : content_then
+let under = dir == "" ? "" : dir + "/"
+let all_items = list.?value.orValue([]).filter(e, e.name != ".gitkeep" && !e.name.startsWith(".foundry"))
+let items = all_items.filter(e, hid || !e.name.startsWith("."))
+let away = size(all_items) - size(all_items.filter(e, !e.name.startsWith(".")))
 let rows = items.filter(e, e.is_dir) + items.filter(e, !e.is_dir)
 let readme_name = items.filter(e, !e.is_dir && e.name.lowerAscii().matches("^readme([.](md|markdown|txt))?$")).map(e, e.path).first().orValue("")
-query readme = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=readme_name})
-    when repo != "" && file == "" && readme_name != "" && at != ""
+query readme_now = blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=readme_name})
+    when repo != "" && file == "" && readme_name != "" && at != "" && commit == ""
+query readme_then = blood_foundry.repo.repo_read_file_at_commit(req={repo_name=repo, commit=commit, path=readme_name})
+    when repo != "" && file == "" && readme_name != "" && commit != ""
+let readme = commit == "" ? readme_now : readme_then
 let dir_parts = dir.split("/").filter(x, x != "")
 let file_parts = file.split("/").filter(x, x != "")
 let crumbs = [repo] + (file != "" ? file_parts : dir_parts)
@@ -69,37 +120,240 @@ fn plain(m: string) -> string = m.split("\n").filter(l, trailer(m, "Forge-Commit
 # The ISO-ish time Foundry gives ("2026-12-16T09:20:00.987") as a Time widget reads it.
 fn iso(t: string) -> string = t.size() >= 19 ? t.substring(0, 19) + "Z" : ""
 let is_md = ext_of(file) in ["md", "markdown"]
-let lang = ext_of(file) == "rs" ? "rust" : ext_of(file) == "py" ? "python" : ext_of(file) in ["js", "mjs"] ? "javascript" : ext_of(file) == "ts" ? "typescript" : ext_of(file) in ["sh", "bash", "zsh"] ? "bash" : ext_of(file)
-let text = content.?value.?content.orValue("")
-let binary = content.?value.hasValue() && string(content.?value.?encoding.orValue("utf-8")) == "binary"
+fn lang_of(p: string) -> string = ext_of(p) == "rs" ? "rust" : ext_of(p) == "py" ? "python" : ext_of(p) in ["js", "mjs"] ? "javascript" : ext_of(p) == "ts" ? "typescript" : ext_of(p) in ["sh", "bash", "zsh"] ? "bash" : ext_of(p) in ["md", "markdown"] ? "markdown" : ext_of(p)
+let text = page.?value.?content.orValue("")
+let binary = page.?value.hasValue() && string(page.?value.?encoding.orValue("utf-8")) == "binary"
 
-action put_file(name: string, data: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=(dir == "" ? name : dir + "/" + name), content=data, encoding="base64"})
-    on ok
-        toast success ("Uploaded " + name)
-        reload entries
-        reload tip
-    on err: toast danger ("Could not upload " + name + ": " + err.message)
+let edited = writing && e_text != e_was
+let e_full = e_new ? under + e_name.trim() : e_path
+fn hash_of(l: [FileEntry], p: string) -> string = l.filter(e, e.path == p).map(e, e.hash).first().orValue("")
+fn bad_path(p: string) -> bool = p.trim() == "" || p.trim().startsWith("/") || p.trim().endsWith("/") || ("/" + p.trim() + "/").contains("/../") || ("/" + p.trim() + "/").contains("//")
+fn copy_name(p: string) -> string = ext_of(p) == "" || base(p).startsWith(".") ? p + "-copy" : p.substring(0, p.lastIndexOf(".")) + "-copy" + p.substring(p.lastIndexOf("."))
+# What a language is called; "" is no code.
+fn language(x: string) -> string = x in ["blood"] ? "Blood" : x == "rs" ? "Rust" : x in ["md", "markdown"] ? "Markdown" : x in ["toml", "otoml"] ? "TOML" : x == "hview" ? "hview" : x == "hflow" ? "hflow" : x == "oschema" ? "OSchema" : x == "py" ? "Python" : x in ["js", "mjs", "jsx"] ? "JavaScript" : x in ["ts", "tsx"] ? "TypeScript" : x in ["sh", "bash", "zsh"] ? "Shell" : x in ["html", "htm"] ? "HTML" : x in ["css", "scss"] ? "CSS" : x == "json" ? "JSON" : x in ["yaml", "yml"] ? "YAML" : x == "go" ? "Go" : x in ["c", "h"] ? "C" : x in ["cpp", "cc", "hpp"] ? "C++" : x == "java" ? "Java" : x == "swift" ? "Swift" : x == "sql" ? "SQL" : x == "v" ? "V" : ""
+fn bytes_of(l: [{b: int}]) -> int = size(l) == 0 ? 0 : math.sum(l.map(f, f.b))
 
-action put_drop(name: string, data: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=(dir == "" ? name : dir + "/" + name), content=data, encoding="base64"})
+action add_up = call blood_foundry.repo.repo_find_files(req={repo_name=repo, branch=at, pattern="*", max_depth=0, directory=""})
     on ok
-        if size(held) > 1
-            put_drop(name=held.slice(1, size(held)).map(f, f.name).first().orValue(""), data=held.slice(1, size(held)).map(f, f.data).first().orValue(""))
-            set held = held.slice(1, size(held))
+        set sum_n = size(result.files)
+        set sum_b = bytes_of(result.files.map(f, {b=f.size}))
+        set sum_l = result.files.filter(f, !f.path.startsWith(".")).map(f, {l=language(ext_of(f.path)), b=f.size}).filter(f, f.l != "").map(f, f.l).distinct().map(l, {label=l, n=bytes_of(result.files.filter(f, !f.path.startsWith(".") && language(ext_of(f.path)) == l).map(f, {b=f.size}))}).sortBy(l, 0 - l.n).slice(0, 8)
+    on err
+        set sum_n = 0
+        set sum_l = []
+
+action count_up = call blood_foundry.repo.repo_list_commits(req={repo_name=repo, branch=at, limit=1000})
+    on ok: set sum_c = size(result)
+    on err: set sum_c = 0
+
+command read_again "Read the files again" keys="Mod+R"
+    reload entries
+    reload tip
+    if file != "" && commit == "": reload content
+
+every 1s
+    if repo != "" && at != "" && sum_of != repo + "|" + at && !add_up.running
+        set sum_of = repo + "|" + at
+        add_up()
+        count_up()
+
+# ---- upload: one file after the other. One that is there already is not replaced before a person says so.
+action put_next(f: {name: string, mime: string, size: int, data: string}, hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=under + f.name, content=f.data, encoding="base64", expected_hash=hash, allow_empty=true})
+    on ok
+        set taken = ""
+        set held = held.slice(1)
+        set sent = sent + 1
+        if size(held) > 0
+            put_next(f=held[0], hash="")
         else
-            set held = []
-            toast success ("Uploaded " + name)
+            toast success (sent == 1 ? "Uploaded " + f.name : "Uploaded " + string(sent) + " files")
+            set uploading = false
+            set sum_of = ""
             reload entries
             reload tip
     on err
-        set held = []
-        toast danger ("Could not upload " + name + ": " + err.message)
+        if err.message.contains("path_exists") || err.message.contains("write_conflict")
+            set taken = f.name
+        else
+            set held = []
+            set taken = ""
+            reload entries
+            toast danger ("Could not upload " + f.name + ": " + err.message)
 
-action trash_current = call blood_foundry.repo.repo_trash_file(req={repo_name=repo, branch="trunk", path=file})
-    confirm {title="Move “" + base(file) + "” to Trash?", effect="Moves the file to this repository's Trash, where it can be restored.", verb="Move to Trash"}
+# Over the one that is there now: when yet another came in between, it is asked again.
+action put_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=dir})
+    on ok: if size(held) > 0: put_next(f=held[0], hash=hash_of(result, under + held[0].name))
+    on err: toast danger ("Could not replace " + taken + ": " + err.message)
+
+action put_skip = local
+    do
+        set taken = ""
+        set held = held.slice(1)
+        if size(held) > 0
+            put_next(f=held[0], hash="")
+        else
+            reload entries
+
+action upload(files: [{name: string, mime: string, size: int, data: string}]) = local
+    do
+        if size(held) == 0 && size(files) > 0
+            set sent = 0
+            set held = files
+            put_next(f=files[0], hash="")
+
+# ---- download: the bytes come through Foundry, at most 25 MiB in one answer.
+action get_now(p: string) = call blood_foundry.repo.repo_read_file_b64(req={repo_name=repo, revision=at, path=p})
+    on ok: save {name=base(p), data=result.content}
+    on err: toast danger ("Could not download " + base(p) + ": " + err.message)
+
+action get_then(p: string) = call blood_foundry.repo.repo_read_file_at_commit_b64(req={repo_name=repo, commit=commit, path=p})
+    on ok: save {name=base(p), data=result.content}
+    on err: toast danger ("Could not download " + base(p) + ": " + err.message)
+
+action download(p: string, n: int) = local
+    do
+        if n > 26214400
+            toast danger (base(p) + " is " + size_of(n) + ". The most that can be downloaded here is 25 MB.")
+        elif commit == ""
+            get_now(p=p)
+        else
+            get_then(p=p)
+
+# ---- writing
+# The hash first, then the text: a change in between makes the hash the old one, so Save is refused and nothing is lost.
+action edit_read(p: string) = call blood_foundry.repo.repo_read_file(req={repo_name=repo, branch=at, path=p})
     on ok
-        toast success ("Moved " + base(file) + " to Trash")
-        set dir = parent(file)
+        if has(result.content)
+            set e_path = p
+            set e_new = false
+            set e_text = result.content
+            set e_was = result.content
+            set e_why = ""
+            set e_show = false
+            set e_clash = false
+            set writing = true
+        else
+            toast danger (base(p) + " cannot be edited here: it is not text, or too large.")
+    on err: toast danger ("Could not open " + base(p) + " to edit it: " + err.message)
+
+action edit_start(p: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
+    on ok
+        set e_hash = hash_of(result, p)
+        edit_read(p=p)
+    on err: toast danger ("Could not open " + base(p) + " to edit it: " + err.message)
+
+action write_new = local
+    do
+        set e_new = true
+        set e_name = ""
+        set e_path = ""
+        set e_text = ""
+        set e_was = ""
+        set e_hash = ""
+        set e_why = ""
+        set e_show = false
+        set e_clash = false
+        set writing = true
+
+action wrote(p: string) = local
+    do
+        set writing = false
+        set e_clash = false
+        set e_was = e_text
+        set file = p
+        set sum_of = ""
+        toast success ("Saved " + base(p))
+        reload content
+        reload tip
+
+action write_plain(p: string, hash: string) = call blood_foundry.repo.repo_write_file(req={repo_name=repo, branch=at, path=p, content=e_text, encoding="utf-8", expected_hash=hash, allow_empty=true})
+    on ok: wrote(p=p)
+    on err
+        if err.message.contains("write_conflict") || err.message.contains("path_exists")
+            set e_clash = true
+        else
+            toast danger ("Not saved. Your text is still here. " + err.message)
+
+action write_why(p: string) = call blood_foundry.repo.repo_create_commit(req={repo_name=repo, branch=at, message=e_why.trim(), files={p: e_text}})
+    on ok: wrote(p=p)
+    on err: toast danger ("Not saved. Your text is still here. " + err.message)
+
+# A commit with a message does not look at the hash itself: here it is looked at just before.
+action look_then(p: string, hash: string) = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(p)})
+    on ok
+        if hash_of(result, p) == hash
+            write_why(p=p)
+        else
+            set e_clash = true
+    on err
+        # A new folder comes with its first file.
+        if e_new
+            write_why(p=p)
+        else
+            toast danger ("Not saved. Your text is still here. " + err.message)
+
+action write(hash: string) = local
+    do
+        if e_why.trim() == ""
+            write_plain(p=e_full, hash=hash)
+        else
+            look_then(p=e_full, hash=hash)
+
+action write_over = call blood_foundry.repo.repo_list_files(req={repo_name=repo, branch=at, directory=parent(e_full)})
+    on ok: write(hash=hash_of(result, e_full))
+    on err: toast danger ("Not saved. Your text is still here. " + err.message)
+
+action save_it = local
+    do
+        if writing && !(e_new && bad_path(e_name)) && !write_plain.running && !write_why.running && !look_then.running
+            if e_text == "" && e_was != ""
+                set e_empty = true
+            else
+                write(hash=e_hash)
+
+command save_key "Save the file" keys="Mod+S"
+    save_it()
+
+# ---- folders, names, tags
+action make_folder = call blood_foundry.repo.repo_create_directory(req={repo_name=repo, branch=at, path=under + ask_name.trim()})
+    on ok
+        set ask = ""
+        set dir = under + ask_name.trim()
+        reload tip
+    on err: toast danger ("Could not make the folder: " + err.message)
+
+action move_it = call blood_foundry.repo.repo_move_file(req={repo_name=repo, branch=at, source=ask_of, destination=ask_name.trim(), if_absent=true})
+    on ok
+        set ask = ""
+        if file == ask_of: set file = result.destination
+        toast success ("Moved to " + result.destination)
+        reload entries
+        reload tip
+    on err: toast danger (err.message.contains("path_exists") ? ask_name.trim() + " is there already. Nothing was replaced." : "Could not move it: " + err.message)
+
+action copy_it = call blood_foundry.repo.repo_copy_file(req={repo_name=repo, branch=at, source=ask_of, destination=ask_name.trim(), if_absent=true})
+    on ok
+        set ask = ""
+        toast success ("Copied to " + result.destination)
+        reload entries
+        reload tip
+    on err: toast danger (err.message.contains("path_exists") ? ask_name.trim() + " is there already. Nothing was replaced." : "Could not copy it: " + err.message)
+
+action open_tag(t: string) = call blood_foundry.repo.repo_get_tag(req={repo_name=repo, name=t})
+    on ok
+        set commit = result.commit
+        set of_tag = t
+        set dir = ""
         set file = ""
+    on err: toast danger ("Could not open the tag: " + err.message)
+
+action trash_it(p: string) = call blood_foundry.repo.repo_trash_file(req={repo_name=repo, branch="trunk", path=p})
+    confirm {title="Move “" + base(p) + "” to Trash?", effect="It moves to this repository's Trash, a folder with all that is in it. It can be restored there.", verb="Move to Trash"}
+    on ok
+        toast success ("Moved " + base(p) + " to Trash")
+        if file == p: set dir = parent(p)
+        if file == p: set file = ""
+        set sum_of = ""
         reload entries
         reload tip
     on err: toast danger ("Could not move to Trash: " + err.message)
@@ -107,30 +361,56 @@ action trash_current = call blood_foundry.repo.repo_trash_file(req={repo_name=re
 FoundryFrame "repo" repo=repo crumb=repo
     RepoHead repo=repo tab="code" branch=at
     Row gap=2 align=center wrap=true
-        Select options=branches.?value.orValue([at]) value=at width="180px"
-            on change
-                set branch = value
-                set dir = ""
-                set file = ""
-        Breadcrumbs crumbs
-            on navigate
-                if index == 0
-                    set dir = ""
-                    set file = ""
-                elif file != ""
-                    set dir = file_parts.slice(0, index).join("/")
-                    set file = ""
-                else
-                    set dir = dir_parts.slice(0, index).join("/")
-        El style="flex:1"
-        if file == ""
-            Button "Publish…" icon="compass" size=sm
-                on click: set pub_open = true
-            Button "Upload" icon="upload" size=sm
-                on click: set uploading = true
-        TextInput value<=>q placeholder="Find a file by name…" clear=true width="240px"
+        if !writing
+            Select options=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "tag:" + t) + (commit != "" && of_tag == "" ? ["at:" + commit] : [])) labels=(branches.?value.orValue([at]) + tags.?value.orValue([]).map(t, "Tag " + t) + (commit != "" && of_tag == "" ? ["Commit " + short(commit)] : [])) value=(commit == "" ? at : of_tag != "" ? "tag:" + of_tag : "at:" + commit) width="200px"
+                on change
+                    if value.startsWith("tag:")
+                        open_tag(t=value.substring(4))
+                    elif !value.startsWith("at:")
+                        set branch = value
+                        set commit = ""
+                        set of_tag = ""
+                        set dir = ""
+                        set file = ""
+        if !writing
+            Breadcrumbs crumbs
+                on navigate
+                    if index == 0
+                        set dir = ""
+                        set file = ""
+                    elif file != ""
+                        set dir = file_parts.slice(0, index).join("/")
+                        set file = ""
+                    else
+                        set dir = dir_parts.slice(0, index).join("/")
+            El style="flex:1"
+            if file == "" && away > 0
+                Button (hid ? "Hide " + string(away) + " hidden" : "Show " + string(away) + " hidden") size=sm tone=quiet
+                    on click: set hid = !hid
+            if file == "" && commit == ""
+                Button "Publish…" icon="compass" size=sm
+                    on click: set pub_open = true
+            if file == "" && rw
+                Button "New file" icon="plus" size=sm
+                    on click: write_new()
+                Button "New folder" icon="plus" size=sm
+                    on click
+                        set ask_name = ""
+                        set ask = "folder"
+                Button "Upload" icon="upload" size=sm
+                    on click: set uploading = true
+            TextInput value<=>q placeholder="Find a file by name…" clear=true width="240px"
     # The last change on this branch, as GitHub's bar above the files.
-    for c in tip.?value.orValue([]) key c.hash max 1
+    if commit != ""
+        Alert ("You see the files as they were at " + (of_tag != "" ? "the tag " + of_tag : "the commit " + short(commit)) + ". Nothing can be changed here.")
+            Row gap=2
+                Button "Show the commit" size=sm
+                    on click: go commits(repo=repo, branch=at, commit=commit)
+                Button "Back to now" size=sm
+                    on click
+                        set commit = ""
+                        set of_tag = ""
+    for c in (writing || commit != "" ? [] : tip.?value.orValue([])) key c.hash max 1
         Box surface=sunken padding=3
             Row gap=3 align=center wrap=true
                 Icon "history" size=15
@@ -140,7 +420,7 @@ FoundryFrame "repo" repo=repo crumb=repo
                 El style="flex:1"
                 Text short(c.hash) mono=true size=12 tone=mut
                 Time iso=iso(c.timestamp)
-    if size(found_q) >= 2
+    if size(found_q) >= 2 && !writing
         Card ("Files matching “" + found_q + "”")
             slot actions
                 Button "Close" size=sm
@@ -161,7 +441,43 @@ FoundryFrame "repo" repo=repo crumb=repo
                             Text size_of(f.size) tone=mut
                         empty
                             EmptyState ("No file name contains “" + found_q + "”") icon="search"
-    if file != ""
+    if writing
+        Card
+            Row gap=2 align=center wrap=true
+                if e_new
+                    Text under tone=mut
+                    TextInput value<=>e_name placeholder="name.md" label="Name of the file" width="280px"
+                else
+                    Icon "edit" size=16
+                    Text e_path weight=bold
+                El style="flex:1"
+                if ext_of(e_full) in ["md", "markdown"]
+                    Segmented options=["write", "preview"] labels=["Write", "Preview"] value=(e_show ? "preview" : "write")
+                        on change: set e_show = (value == "preview")
+                Button "Cancel" size=sm
+                    on click
+                        if edited
+                            set e_leave = true
+                        else
+                            set writing = false
+                Button "Save" size=sm tone=primary busy=(write_plain.running || look_then.running || write_why.running) busylabel="Saving…" disabled=(e_new && bad_path(e_name))
+                    on click: save_it()
+            if e_new && e_name.trim() != "" && bad_path(e_name)
+                Text "A name has no / at its start or end, and no “..” in it. With a / in the middle the file comes in that folder." tone=danger size=12
+            TextInput value<=>e_why placeholder=("What changed, for the history of " + at + " (not needed)") label="Message of the commit" width="fill"
+            if e_clash
+                Alert (e_new ? "Nothing was replaced. Take another name, or write yours over it." : "Your text is still here. Choose which one stays.") title=(base(e_full) + (e_new ? " is there already" : " was changed by someone else since you opened it")) tone=warning
+                    Row gap=2
+                        if !e_new
+                            Button "Take their version" size=sm disabled=edit_start.running
+                                on click: edit_start(p=e_path)
+                        Button "Write mine over it" size=sm tone=danger disabled=(write_over.running || write_plain.running || look_then.running || write_why.running)
+                            on click: write_over()
+            if e_show && ext_of(e_full) in ["md", "markdown"]
+                Markdown e_text
+            else
+                CodeEditor value<=>e_text lang=lang_of(e_full) rows=24
+    elif file != ""
         # One file, on its own page.
         Card
             Row gap=2 align=center wrap=true
@@ -171,22 +487,46 @@ FoundryFrame "repo" repo=repo crumb=repo
                         set file = ""
                 Icon (is_md ? "notes" : "doc") size=16
                 Text base(file) weight=bold
-                Text size_of(content.?value.?size.orValue(0)) tone=mut size=12
+                Text size_of(page.?value.?size.orValue(0)) tone=mut size=12
                 El style="flex:1"
                 if is_md && !binary
                     Segmented options=["preview", "source"] labels=["Preview", "Source"] value=(md_source ? "source" : "preview")
                         on change: set md_source = (value == "source")
                 CopyButton file label="Copy path" what="the file's path" size=sm
-                if at == "trunk"
-                    Button "Move to Trash" icon="trash" size=sm tone=danger disabled=trash_current.running
-                        on click: trash_current()
+                if !binary
+                    CopyButton text label="Copy text" what="the text" size=sm
+                Button "Download" icon="download" size=sm disabled=(get_now.running || get_then.running)
+                    on click: download(p=file, n=page.?value.?size.orValue(0))
+                if rw
+                    if !binary && page.?value.hasValue()
+                        Button "Edit" icon="edit" size=sm disabled=(edit_start.running || edit_read.running)
+                            on click: edit_start(p=file)
+                    MenuButton "More" size=sm title="What to do with this file"
+                        menu
+                            MenuItem "Rename or move…"
+                                on click
+                                    set ask_of = file
+                                    set ask_name = file
+                                    set ask = "move"
+                            MenuItem "Duplicate…"
+                                on click
+                                    set ask_of = file
+                                    set ask_name = copy_name(file)
+                                    set ask = "copy"
+                            if at == "trunk"
+                                MenuItem "Move to Trash" tone=danger
+                                    on click: trash_it(p=file)
             Divider
-            match content
+            match page
                 loading
                     Skeleton rows=8
                 err e
                     LoadError error=e method="blood_foundry.repo.repo_read_file" title="Could not open this file" retry=true
-                        on retry: reload content
+                        on retry
+                            if commit == ""
+                                reload content
+                            else
+                                reload content_then
                 ok _
                     if binary
                         EmptyState "This file cannot be shown here" icon="doc" sub="It is not text: a picture, a document or another kind of file. Files opens it with the app made for it."
@@ -195,12 +535,16 @@ FoundryFrame "repo" repo=repo crumb=repo
                     elif is_md && !md_source
                         Markdown text
                     else
-                        CodeEditor value=text readonly=true lang=lang height="70vh"
+                        CodeEditor value=text readonly=true lang=lang_of(file) rows=30
     else
         Card
-            LoadError of=entries title="Could not load this folder" method="blood_foundry.repo.repo_list_files" retry=true
-                on retry: reload entries
-            if repo != "" && (entries.?value.hasValue() || !has(entries.error))
+            LoadError of=list title="Could not load this folder" method="blood_foundry.repo.repo_list_files" retry=true
+                on retry
+                    if commit == ""
+                        reload entries
+                    else
+                        reload then
+            if repo != "" && (list.?value.hasValue() || !has(list.error))
                 Table rows as e key=e.path search=false page_size=200 placeholder="Find in this folder…"
                     on select
                         if rows.exists(x, x.path == key && x.is_dir)
@@ -218,13 +562,39 @@ FoundryFrame "repo" repo=repo crumb=repo
                     Col "Last change" width="140px" by=e.?modified.orValue(0) align=right
                         if !e.is_dir && e.?modified.orValue(0) > 0
                             Time at=e.?modified.orValue(0)
+                    Col "" width="64px"
+                        if !e.is_dir || (rw && at == "trunk")
+                            MenuButton "•••" size=sm title=("What to do with " + e.name)
+                                menu
+                                    if !e.is_dir
+                                        MenuItem "Download"
+                                            on click: download(p=e.path, n=e.size)
+                                    if rw && !e.is_dir
+                                        MenuItem "Rename or move…"
+                                            on click
+                                                set ask_of = e.path
+                                                set ask_name = e.path
+                                                set ask = "move"
+                                        MenuItem "Duplicate…"
+                                            on click
+                                                set ask_of = e.path
+                                                set ask_name = copy_name(e.path)
+                                                set ask = "copy"
+                                    if rw && at == "trunk"
+                                        MenuItem "Move to Trash" tone=danger
+                                            on click: trash_it(p=e.path)
                     empty
-                        EmptyState (dir == "" ? "This repository is empty" : "This folder is empty") icon="files" loading=entries.loading sub=(dir == "" ? "Files written to it show up here, with their history under Commits." : "")
-        DropZone (dir == "" ? "Drop files here to upload to " + repo + " (" + at + ")" : "Drop files here to upload to " + dir)
-            on files
-                if size(files) > 0
-                    set held = files
-                    put_drop(name=files.map(f, f.name).first().orValue(""), data=files.map(f, f.data).first().orValue(""))
+                        EmptyState (dir == "" ? "This repository is empty" : "This folder is empty") icon="files" loading=list.loading sub=(dir == "" ? "Files written to it show up here, with their history under Commits." : "")
+        if rw
+            DropZone (dir == "" ? "Drop files here to upload to " + repo + " (" + at + ")" : "Drop files here to upload to " + dir)
+                on files: upload(files=files)
+        if dir == "" && commit == "" && sum_n > 0
+            Card (string(sum_n) + (sum_n == 1 ? " file, " : " files, ") + size_of(sum_b) + (sum_c > 0 ? ", " + string(sum_c) + (sum_c == 1000 ? " commits or more" : sum_c == 1 ? " commit" : " commits") : ""))
+                if size(sum_l) > 0
+                    StackedBar sum_l.map(l, {label=l.label, n=l.n, tone=(["accent", "success", "warning", "info", "danger", "mut", "accent", "success"])[sum_l.map(x, x.label).indexOf(l.label)]}) words=false
+                    Row gap=3 wrap=true
+                        for l in sum_l key l.label max 8
+                            Text (l.label + " " + string(l.n * 100 / math.greatest(1, math.sum(sum_l.map(x, x.n)))) + "%") size=12.5 tone=mut
         # The README of the folder, laid out under the list, as GitHub shows it.
         if readme_name != ""
             Card base(readme_name)
@@ -236,18 +606,58 @@ FoundryFrame "repo" repo=repo crumb=repo
                         Skeleton rows=6
                     err e
                         LoadError error=e title="Could not load the README" method="blood_foundry.repo.repo_read_file" retry=true
-                            on retry: reload readme
+                            on retry
+                                if commit == ""
+                                    reload readme_now
+                                else
+                                    reload readme_then
                     ok r
                         if ext_of(readme_name) in ["md", "markdown"]
                             Markdown r.?content.orValue("")
                         else
                             Code r.?content.orValue("") wrap=true
-    Modal ("Upload to " + (dir == "" ? repo : dir)) open=uploading width=520
+    Modal ("Upload to " + (dir == "" ? repo : dir)) open=(uploading && taken == "") width=520
         on close: set uploading = false
-        Upload text="Choose files" hint=("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ".")
-            on file: put_file(name=file.name, data=file.data)
+        Upload text="Choose files" hint=("Uploads to " + (dir == "" ? "the root of " + repo : dir) + " on branch " + at + ". A file that is there already is only replaced when you say so.")
+            on file: upload(files=[{name=file.name, mime=file.mime, size=file.size, data=file.data}])
+        if size(held) > 0
+            Note ("Uploading " + held[0].name + "…")
         slot actions
             Button "Done" tone=primary
                 on click: set uploading = false
+    Modal ("Replace " + taken + "?") open=(taken != "") width=480
+        on close: put_skip()
+        Text ("There is a " + taken + " already in " + (dir == "" ? repo : dir) + " on " + at + ". The one that is there stays in the history.") tone=mut
+        slot actions
+            Button (size(held) > 1 ? "Skip this one" : "Keep the one that is there")
+                on click: put_skip()
+            Button "Replace it" tone=danger disabled=(put_over.running || put_next.running)
+                on click: put_over()
+    Modal (ask == "folder" ? "New folder" : ask == "move" ? "Rename or move " + base(ask_of) : "Duplicate " + base(ask_of)) open=(ask != "") width=480
+        on close: set ask = ""
+        TextInput value<=>ask_name label=(ask == "folder" ? "Name of the folder" : "New path, with its folder") placeholder=(ask == "folder" ? "docs" : "docs/name.md") width="fill" mono=(ask != "folder")
+        if ask_name.trim() != "" && bad_path(ask_name)
+            Text "A path has no / at its start or end, and no “..” in it." tone=danger size=12
+        slot actions
+            Button "Cancel"
+                on click: set ask = ""
+            Button (ask == "folder" ? "Make it" : ask == "move" ? "Move" : "Duplicate") tone=primary disabled=(bad_path(ask_name) || ask_name.trim() == ask_of || make_folder.running || move_it.running || copy_it.running)
+                on click
+                    if ask == "folder"
+                        make_folder()
+                    elif ask == "move"
+                        move_it()
+                    else
+                        copy_it()
+    Confirm open=e_leave title="Leave without saving?" effect=("What you wrote in " + (e_full == under ? "the new file" : base(e_full)) + " is not saved yet.") verb="Leave it"
+        on cancel: set e_leave = false
+        on confirm
+            set e_leave = false
+            set writing = false
+    Confirm open=e_empty title=("Save " + base(e_path) + " empty?") effect="All its text is gone in this version. The one before stays in the history." verb="Save it empty"
+        on cancel: set e_empty = false
+        on confirm
+            set e_empty = false
+            write(hash=e_hash)
     PublishModal open=pub_open repo=repo rel_path=dir branch=at
         on close: set pub_open = false

@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Uses the happs Files and Foundry from their source, in a window without a screen, on the real blood_foundry.
+What it changes is only in the repositories `test_happs_...` that it makes, and removes.
+
+    happs.py [--pictures FOLDER] [WORD]...     WORD: only the parts with it in their name
+"""
+import argparse, glob, os, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "../../../blood_navigator/examples/test"))
+from screen import Ui, ask, happ
+
+HNAV = os.path.expanduser("~/hero/bin/hnav")
+HAPPS = os.path.abspath(f"{HERE}/../../services/blood_foundry/happs2")
+REPO = "test_happs_one"
+DOWN = os.path.expanduser("~/Downloads/test_happs_down.toml")
+
+
+def repo(method, **more): return ask("blood_foundry", "repo", method, {"req": {"repo_name": REPO, **more}})
+def write(path, text, branch="trunk"): assert repo("repo_write_file", branch=branch, path=path, content=text, encoding="utf-8"), path
+def read(path, branch="trunk"): return (repo("repo_read_file", branch=branch, path=path) or {}).get("content")
+def names(directory="", branch="trunk"): return sorted(e["name"] for e in repo("repo_list_files", branch=branch, directory=directory) or [])
+
+
+def until(what, why, seconds=8):
+    end = time.time() + seconds
+    while not (x := what()):
+        assert time.time() < end, why
+        time.sleep(0.1)
+    return x
+
+
+def fill(s, field, text):
+    """Puts a text in the place of what a field holds."""
+    s.click(field)
+    s.ui("ui_key", keys=["ctrl+a"])
+    s.ui("ui_type", text=text)
+
+
+def files_folder(s):
+    """A folder goes to the trash with all that is in it, and Undo brings it back."""
+    s.click(r'^(\w+)\s+text "papers"', button="right")
+    s.click(r'^(\w+)\s+button "Move to Trash')
+    until(lambda: "papers" not in names(), "the folder is still there")
+    trash = ask("blood_foundry", "repo", "repo_trash_list", {"repo_name": REPO})["items"]
+    assert {t["original_path"] for t in trash} == {"papers/a.txt", "papers/deep/b.txt"}, trash
+    s.picture("trashed")
+    s.click(r'^(\w+)\s+button "Undo"')
+    until(lambda: read("papers/a.txt") == "one\n" and read("papers/deep/b.txt") == "two\n", "Undo did not bring it back")
+
+
+def files_edit(s):
+    """A file that someone else changed is not overwritten before one chooses."""
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor')
+    s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="mine = 1")
+    write("notes.toml", "theirs = 2\n")
+    s.click(r'^(\w+)\s+button "Save"')
+    s.wait(r'was changed by someone else')
+    assert read("notes.toml") == "theirs = 2\n", "the newer version is gone"
+    s.picture("clash")
+    s.click(r'^(\w+)\s+button "Back to files"')
+    s.wait(r'Leave without saving\?')
+    s.click(r'^(\w+)\s+button "Cancel"  ')
+    s.click(r'^(\w+)\s+button "Write mine over it"')
+    until(lambda: read("notes.toml") == "mine = 1", "mine was not written")
+
+
+def files_download(s):
+    """A download has the bytes of the file."""
+    for f in glob.glob(DOWN): os.remove(f)
+    try:
+        s.click(r'^(\w+)\s+button "Download"')
+        until(lambda: os.path.exists(DOWN) and open(DOWN).read() == "a = 1\n", "the file did not come whole")
+    finally:
+        for f in glob.glob(DOWN): os.remove(f)
+
+
+def code_upload(s):
+    """What is there already is replaced only when one says so."""
+    path = f"{HERE}/window.py"
+    write("window.py", "old\n")
+    s.click(r'^(\w+)\s+text field "Path of a file"'); s.ui("ui_type", text=path)
+    s.click(r'^(\w+)\s+button "Add"')
+    s.wait(r'Replace window.py\?')
+    assert read("window.py") == "old\n", "it was replaced without a question"
+    s.picture("asked")
+    s.click(r'^(\w+)\s+button "Replace it"')
+    until(lambda: read("window.py") == open(path).read(), "it was not replaced")
+
+
+def code_edit(s):
+    """On another branch, with a message: in the history with that message, and not on trunk."""
+    s.click(r'^(\w+)\s+button "Edit"')
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_key", keys=["ctrl+a"]); s.ui("ui_type", text="b = 2")
+    s.click(r'^(\w+)\s+text field "What changed'); s.ui("ui_type", text="Give b a value")
+    write("notes.toml", "theirs = 2\n", "side")
+    s.click(r'^(\w+)\s+button "Save"')
+    s.wait(r'was changed by someone else')
+    assert read("notes.toml", "side") == "theirs = 2\n", "the newer version is gone"
+    s.picture("clash")
+    s.click(r'^(\w+)\s+button "Write mine over it"')
+    until(lambda: read("notes.toml", "side") == "b = 2", "mine was not written")
+    assert read("notes.toml") == "a = 1\n", "trunk changed too"
+    assert repo("repo_list_commits", branch="side", limit=1)[0]["message"] == "Give b a value"
+
+
+def code_new(s):
+    """A new file in a new folder, then another name for it, a copy, and the trash."""
+    s.click(r'^(\w+)\s+button "New folder"')
+    s.click(r'^(\w+)\s+text field "docs"'); s.ui("ui_type", text="docs")
+    s.click(r'^(\w+)\s+button "Make it"')
+    s.wait(r'This folder is empty')
+    s.click(r'^(\w+)\s+button "New file"')
+    s.click(r'^(\w+)\s+text field "name.md"'); s.ui("ui_type", text="one.md")
+    s.click(r'^(\w+)\s+.*code editor'); s.ui("ui_type", text="# One")
+    s.picture("writing")
+    s.click(r'^(\w+)\s+button "Save"')
+    until(lambda: read("docs/one.md") == "# One", "the new file is not there")
+    for word, field, name in (("Duplicate…", "Duplicate", "docs/two.md"), ("Rename or move…", "Move", "docs/three.md")):
+        s.click(r'^(\w+)\s+button "What to do with this file"'); s.click(rf'^(\w+)\s+.*"{word}"')
+        fill(s, r'^(\w+)\s+text field "docs/name.md"', name)
+        s.click(rf'^(\w+)\s+button "{field}"')
+        until(lambda: name.split("/")[1] in names("docs"), f"{name} is not there")
+    assert "one.md" not in names("docs"), names("docs")
+    s.picture("moved")
+
+
+def code_then(s):
+    """The files of an old commit are those of then, and cannot be changed."""
+    s.wait(r'You see the files as they were at')
+    s.click(r'^(\w+)\s+text "notes.toml"')
+    s.wait(r'a = 1')
+    s.gone(r'button "Edit"')
+    s.picture("then")
+    s.click(r'^(\w+)\s+button "Back to now"')
+    s.wait(r'a = 9')
+
+
+def code_tag(s):
+    """A tag in the list of branches opens its files."""
+    s.click(r'^(\w+)\s+button "trunk" = "Coll'); s.click(r'^(\w+)\s+.*"Tag old"')
+    s.wait(r'as they were at the tag old')
+    s.click(r'^(\w+)\s+text "notes.toml"'); s.wait(r'a = 1')
+
+
+def code_download(s):
+    files_download(s)
+
+
+def issues(method, **more): return ask("blood_foundry", "issues", method, {"req": {"project": f"{REPO}/{REPO}", **more}})
+
+
+def issues_first(s):
+    """The first issue makes the project, with all that is said of it. Then it is changed, and closed with what was typed."""
+    s.click(r'^(\w+)\s+button "New issue"')
+    s.click(r'^(\w+)\s+text field "A short summary'); s.ui("ui_type", text="The door squeaks")
+    s.click(r'^(\w+)\s+button "Not said"'); s.click(r'^(\w+)\s+.*"Major"')
+    s.click(r'^(\w+)\s+button "Open the issue"')
+    until(lambda: any(p["foundry"] == REPO for p in ask("blood_foundry", "issues", "project_list") or []), "no project was made")
+    one = until(lambda: issues("issue_list"), "no issue was made")[0]
+    assert (one["title"], one.get("priority"), one.get("issue_type")) == ("The door squeaks", "major", None), one
+    issues("label_set", name="house", color="#0e8a16", description="")
+    s.click(r'^(\w+)\s+button "Edit"')
+    fill(s, r'^(\w+)\s+text field "A short summary', "The door is silent")
+    s.click(r'^(\w+)\s+button "Save"')
+    until(lambda: issues("issue_list")[0]["title"] == "The door is silent", "the title is not changed")
+    s.click(r'^(\w+)\s+button "Not planned"'); s.click(r'^(\w+)\s+.*"Next"')
+    until(lambda: issues("issue_list")[0].get("scheduling") == "next", "When is not changed")
+    s.click(r'^(\w+)\s+.*"Write a comment'); s.ui("ui_type", text="Oil helped")
+    s.picture("open")
+    s.click(r'^(\w+)\s+button "Close with comment"')
+    until(lambda: issues("issue_list")[0]["status"] == "closed", "it is not closed")
+    assert [c["body"] for c in issues("comment_list", sid=one["sid"])] == ["Oil helped"], "the comment is lost"
+    s.click(r'^(\w+)\s+button "Delete"')
+    s.click(r'^(\w+)\s+button "Delete issue"')
+    until(lambda: issues("issue_list") == [], "it is not deleted")
+
+
+def issues_plan(s):
+    """Labels, a milestone and a board are made, and a card is moved."""
+    ask("blood_foundry", "issues", "project_create", {"req": {"name": REPO, "description": "", "foundry": REPO}})
+    it = issues("issue_create", title="Paint", body="", labels=[], assignees=[])
+    s.click(r'^(\w+)\s+button "To the issues"'); s.click(r'^(\w+)\s+button "Issues"')
+    s.click(r'^(\w+)\s+\w+ "Labels"')
+    s.click(r'^(\w+)\s+button "New label"'); s.click(r'^(\w+)\s+text field "design"'); s.ui("ui_type", text="house")
+    s.click(r'^(\w+)\s+button "Save"')
+    until(lambda: [x["name"] for x in issues("label_list")] == ["house"], "no label was made")
+    s.picture("labels")
+    s.click(r'^(\w+)\s+\w+ "Milestones"')
+    s.click(r'^(\w+)\s+button "New milestone"'); s.click(r'^(\w+)\s+text field "First version"'); s.ui("ui_type", text="Spring")
+    s.click(r'^(\w+)\s+button "Save"')
+    mile = until(lambda: issues("milestone_list"), "no milestone was made")[0]
+    s.click(r'^(\w+)\s+button "Close"')
+    until(lambda: issues("milestone_list")[0]["state"] == "closed", "the milestone is not closed")
+    assert issues("milestone_list")[0]["title"] == "Spring"
+    issues("issue_update", sid=it["sid"], milestone_sid=mile["sid"])
+    s.click(r'^(\w+)\s+\w+ "Labels"'); s.click(r'^(\w+)\s+\w+ "Milestones"')
+    s.wait(r'1 open, 0 closed', 35)
+    s.picture("milestones")
+    s.click(r'^(\w+)\s+button "Delete milestone Spring"'); s.click(r'^(\w+)\s+button "Delete milestone"')
+    until(lambda: not issues("milestone_list"), "the milestone is still there")
+    assert issues("issue_get", sid=it["sid"])["milestone_sid"] == "", "the issue still names it"
+    s.click(r'^(\w+)\s+\w+ "Board"')
+    s.click(r'^(\w+)\s+button "Make a board"')
+    m = s.wait(r'^\w+\s+button "#1 Paint.*at (\d+),(\d+)')
+    x, y = int(m[1]) + 60, int(m[2]) + 40
+    s.ui("ui_drag", x=x, y=y, to_x=x + 240, to_y=y + 20)
+    until(lambda: issues("issue_get", sid=it["sid"])["board_column"] == "In Progress", "the card did not move")
+    s.picture("board")
+    s.click(r'^(\w+)\s+button "#1 Paint"')
+    s.wait(r'No description provided')
+
+
+def users(): return ask("blood_foundry", "repo", "repo_get_users", {"repo_name": REPO})
+
+
+def access(s):
+    """Everybody can read; a person is added, gets another right, and is taken off."""
+    key = "ab" * 32
+    s.click(r'^(\w+)\s+switch "Everybody can read"')
+    until(lambda: users().get("public_read"), "it is not public")
+    s.click(r'^(\w+)\s+button "Add a person"')
+    s.click(r'^(\w+)\s+text field "Key"'); s.ui("ui_type", text=key)
+    s.click(r'^(\w+)\s+text field "Name"'); s.ui("ui_type", text="Test person")
+    s.click(r'^(\w+)\s+button "Add"')
+    until(lambda: [(u["pubkey"], u["name"]) for u in users()["writers"]] == [(key, "Test person")], "the person is not on the list")
+    assert users().get("public_read"), "the list took the other switch along"
+    s.picture("people")
+    s.click(r'^(\w+)\s+button "Can change" = "Collapsed"'); s.click(r'^(\w+)\s+.*"Can read"(?! = "Coll)')
+    until(lambda: [u["name"] for u in users()["readers"]] == ["Test person"] and not users()["writers"], "the right is not another one")
+    s.click(r'^(\w+)\s+button "Take Test person off the list"'); s.click(r'^(\w+)\s+button "Take off"')
+    until(lambda: not users()["readers"], "the person is still there")
+
+
+def settings(s):
+    """The rule for signatures, one file, out of the list and back, and the file brought in again."""
+    path = [r["path"] for r in ask("blood_foundry", "server", "server_list_repositories") if r["name"] == REPO][0]
+    there = lambda: REPO in [r["name"] for r in ask("blood_foundry", "server", "server_list_repositories")]
+    file = os.path.expanduser(f"~/Downloads/{REPO}.foundry.zst")
+    assert not os.path.exists(file), f"{file} is there already"
+    try:
+        s.wait(r'"Are not signed"'); s.ui("ui_resize", width=1240, height=1500); time.sleep(0.5)
+        s.click(r'^(\w+)\s+button "Are not signed"'); s.click(r'^(\w+)\s+.*"Are signed when it can be done"')
+        until(lambda: ask("blood_foundry", "repo", "repo_get_signing_policy", {"repo_name": REPO})["mode"] == "advisory", "the rule is not changed")
+        s.picture("signatures")
+        s.click(r'^(\w+)\s+button "Export to one file"')
+        until(lambda: os.path.exists(file) and os.path.getsize(file) > 0, "no file came")
+        s.click(r'^(\w+)\s+button "Take out of the list…"'); s.click(r'^(\w+)\s+button "Take it out"')
+        until(lambda: not there(), "it is still in the list")
+        s.click(r'^(\w+)\s+button "A repository that exists already"'); s.click(r'^(\w+)\s+.*"Register one on this disk…"')
+        s.click(r'^(\w+)\s+text field "/path/to/db.foundry"'); s.ui("ui_type", text=path)
+        s.click(r'^(\w+)\s+button "Register"')
+        until(there, "it is not in the list again")
+        s.gone(r'text field "/path/to/db.foundry"')
+        ask("blood_foundry", "server", "server_delete_repository", {"repo_name": REPO})
+        s.click(r'^(\w+)\s+button "A repository that exists already"'); s.click(r'^(\w+)\s+.*"Import a file…"')
+        s.click(r'^(\w+)\s+text field "Path of a file"'); s.ui("ui_type", text=file)
+        s.click(r'^(\w+)\s+button "Choose the file"'); s.wait(r'text "test_happs_one.foundry.zst"')
+        s.picture("import")
+        s.click(r'^(\w+)\s+button "Import"')
+        until(lambda: there() and read("notes.toml") == "a = 1\n", "the file is not imported", 20)
+    finally:
+        if os.path.exists(file): os.remove(file)
+
+
+def branches(s):
+    """What a branch has more, all its lines in one page, and a tag at a commit, whose files open."""
+    write("more.txt", "more\n", "side"); write("more2.txt", "more\n", "side")
+    s.click(r'^(\w+)\s+button "What to do with side"'); s.click(r'^(\w+)\s+.*"Compare with trunk"')
+    s.wait(r'3 commits of side that trunk has not', find="commits of side")
+    s.picture("ahead")
+    s.ui("ui_scroll", x=700, y=500, dy=600)
+    s.click(r'^(\w+)\s+button "All changed lines"')
+    s.wait(r'more2.txt'); s.wait(r'text "more.txt"')
+    s.click(r'^(\w+)\s+button "Fold"'); s.wait(r'Its lines are folded away')
+    s.picture("lines")
+    s.click(r'^(\w+)\s+button "Tag this commit"'); s.click(r'^(\w+)\s+text field "v1.0"'); s.ui("ui_type", text="first")
+    s.click(r'^(\w+)\s+button "Make the tag"')
+    until(lambda: ask("blood_foundry", "repo", "repo_list_tags", {"repo_name": REPO}) == ["first"], "no tag was made")
+    s.click(r'^(\w+)\s+button "Browse the files"')
+    s.wait(r'You see the files as they were at the commit'); s.wait(r'text "more2.txt"')
+    s.picture("files")
+
+
+def sync(s):
+    """The page shows, and refuses a key that is none. Nothing is sent: a Foundry that is added is called at once."""
+    s.click(r'^(\w+)\s+button "Share by key"'); s.click(r'^(\w+)\s+text field "64 characters"'); s.ui("ui_type", text="abc")
+    s.wait(r'This is not a key of 64 characters')
+    s.wait(r'button "Share" \[disabled\]')
+    s.picture("share")
+    s.click(r'^(\w+)\s+button "Cancel"')
+    s.click(r'^(\w+)\s+button "Add one for every copy"'); s.wait(r'every copy syncs with it')
+    s.picture("target")
+
+
+def trash(s):
+    """All of it comes back at once."""
+    for p in ("notes.toml", "papers"): repo("repo_trash_file", branch="trunk", path=p)
+    s.click(r'^(\w+)\s+button "Refresh Trash"')
+    s.click(r'^(\w+)\s+button "Restore all"'); s.click(r'^(\w+)\s+button "Restore all"  at \d+,[3-6]\d\d')
+    until(lambda: read("notes.toml") == "a = 1\n" and read("papers/deep/b.txt") == "two\n", "not all came back")
+
+
+PARTS = {
+    "files_folder": (files_folder, "files", f"main?repo={REPO}"),
+    "files_edit": (files_edit, "files", f"main?repo={REPO}&viewing=notes.toml"),
+    "files_download": (files_download, "files", f"main?repo={REPO}&viewing=test_happs_down.toml"),
+    "code_upload": (code_upload, "foundry", f"repo?repo={REPO}"),
+    "code_edit": (code_edit, "foundry", f"repo?repo={REPO}&branch=side&file=notes.toml"),
+    "code_new": (code_new, "foundry", f"repo?repo={REPO}"),
+    "code_then": (code_then, "foundry", f"repo?repo={REPO}&commit=COMMIT"),
+    "code_tag": (code_tag, "foundry", f"repo?repo={REPO}"),
+    "code_download": (code_download, "foundry", f"repo?repo={REPO}&file=test_happs_down.toml"),
+    "issues_first": (issues_first, "foundry", f"issues?repo={REPO}"),
+    "issues_plan": (issues_plan, "foundry", f"plan?repo={REPO}"),
+    "access": (access, "foundry", f"access?repo={REPO}"),
+    "settings": (settings, "foundry", f"settings?repo={REPO}"),
+    "branches": (branches, "foundry", f"branches?repo={REPO}"),
+    "sync": (sync, "foundry", f"sync?repo={REPO}"),
+    "trash": (trash, "foundry", f"trash?repo={REPO}"),
+}
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__)
+    a.add_argument("--pictures", default="")
+    a.add_argument("words", nargs="*")
+    a = a.parse_args()
+    parts = {n: p for n, p in PARTS.items() if not a.words or any(w in n for w in a.words)}
+    there = {r["name"] for r in ask("blood_foundry", "server", "server_list_repositories")}
+    assert REPO not in there, f"{REPO} is there already: of a run that was stopped. Remove it."
+    bad = 0
+    with Ui() as ui:
+        for name, (use, folder, page) in parts.items():
+            assert ask("blood_foundry", "server", "server_create_repository", {"req": {"name": REPO, "description": "of a test"}}), "no repository"
+            for path, text in (("notes.toml", "a = 1\n"), ("test_happs_down.toml", "a = 1\n"), ("papers/a.txt", "one\n"), ("papers/deep/b.txt", "two\n")): write(path, text)
+            then = repo("repo_list_commits", branch="trunk", limit=1)[0]["hash"]
+            repo("repo_create_branch", name="side", from_branch="trunk") if name in ("code_edit", "branches") else None
+            if name == "code_tag": repo("repo_create_tag", name="old", at_branch="trunk", at_commit="")
+            if name in ("code_then", "code_tag"): write("notes.toml", "a = 9\n")
+            try: happ(ui, HNAV, f"{HAPPS}/{folder}", f"test_{name}", page.replace("COMMIT", then), use, a.pictures); print("ok", name, flush=True)
+            except Exception as e: bad += 1; print("FAILED", name, str(e)[:6000], flush=True)
+            finally: ask("blood_foundry", "server", "server_delete_repository", {"repo_name": REPO})
+    sys.exit(bad > 0)
+
+
+if __name__ == "__main__": main()

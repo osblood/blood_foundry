@@ -40,7 +40,7 @@ action probe(n: string) = call blood_foundry.server.server_probe_remote(name=n)
     on ok
         set probed = n
         set probe_ok = result.reachable
-        set probe_said = result.reachable ? "Answers: " + result.service + " " + result.version : "Does not answer" + (result.error != "" ? ": " + result.error : ".")
+        set probe_said = result.reachable ? "Answers: " + result.service + " " + result.version : "Does not answer."
     on err
         set probed = n
         set probe_ok = false
@@ -85,6 +85,8 @@ FoundryFrame "fleet" crumb="Fleet and storage"
             KeyValue [["Used", size_of(used)], ["Disk", cap > 0 ? size_of(cap) : "Not known"], ["Repositories on disk", string(stats.?value.?fossils_on_disk.orValue(0))], ["Folder", stats.?value.?foundry_dir.orValue("") == "" ? "Not set up" : stats.?value.?foundry_dir.orValue("")]]
             if cap > 0
                 StorageMeter percent=(used * 100 / cap) text=(size_of(used) + " of " + size_of(cap)) capacity=cap
+            if size(stats.?value.?missing_repositories.orValue([])) > 0
+                Alert (stats.?value.?missing_repositories.orValue([]).join(", ")) title="In the list, not on disk" tone=warning
     Card "This Foundry"
         KeyValue [["Service", ping.?value.?service.orValue("")], ["Version", ping.?value.?version.orValue("") + (ping.?value.?build_sha.orValue("") != "" ? " (" + ping.?value.?build_sha.orValue("").substring(0, 8) + ")" : "")], ["Sync identity", ident.?value.?fingerprint.orValue("") == "" ? "None set up" : short(ident.?value.?fingerprint.orValue(""))], ["Network key", ident.?value.?mycelium_pubkey.orValue("") == "" ? "Not reachable yet" : short(ident.?value.?mycelium_pubkey.orValue(""))]]
         if ident.?value.?fingerprint.orValue("") != ""

@@ -1,0 +1,106 @@
+# Access: who may use this repository here. Whether everybody can read it and whether others see
+# its name; and the people with a right of their own. That list is kept inside the repository
+# (.foundry/users.toml). With nobody named, the rules of this Hero hold. Sharing it with a person
+# on another Hero, who then has a copy, is under Sync and sharing.
+view access "Access"
+
+import "widgets/frame"
+import "widgets/repo_head"
+
+use blood_foundry.repo
+
+state repo: string = "" route
+# Add a person: the dialog, the key, the name and the right.
+state p_open: bool = false
+state p_key: string = ""
+state p_name: string = ""
+state p_role: string = "write"
+
+query users = blood_foundry.repo.repo_get_users(repo_name=repo)
+    when repo != ""
+
+fn key_of(u: {pubkey: string, fingerprint: string}) -> string = u.pubkey != "" ? u.pubkey : u.fingerprint
+fn with_role(l: [UserEntry], role: string) -> [{key: string, name: string, role: string}] = l.map(u, {key=key_of(u), name=u.name, role=role})
+fn role_word(r: string) -> string = r == "admin" ? "Admin" : r == "write" ? "Can change" : "Can read"
+fn short(k: string) -> string = k.size() > 16 ? k.substring(0, 8) + "…" + k.substring(k.size() - 4) : k
+let people = with_role(users.?value.?admins.orValue([]), "admin") + with_role(users.?value.?writers.orValue([]), "write") + with_role(users.?value.?readers.orValue([]), "read")
+let key = p_key.trim().lowerAscii()
+let key_ok = key.matches("^([0-9a-f]{64}|[0-9a-f]{40})$")
+
+action see(what: {}) = call blood_foundry.repo.repo_access_set(req=json.decode(json.encode({repo_name=repo}.merge(what))))
+    on ok: reload users
+    on err
+        toast danger ("Could not change who sees it: " + err.message)
+        reload users
+
+# The list is replaced whole, so it is read just before: what another person did meanwhile stays.
+action put_people(admins: [UserEntry], writers: [UserEntry], readers: [UserEntry]) = call blood_foundry.repo.repo_set_users(req={repo_name=repo, admins=admins, writers=writers, readers=readers})
+    on ok
+        set p_open = false
+        reload users
+    on err: toast danger ("Could not change the list: " + err.message)
+
+# `role` is what the person gets; "" takes the person off the list.
+action set_person(k: string, name: string, role: string) = call blood_foundry.repo.repo_get_users(repo_name=repo)
+    on ok: put_people(admins=with(result.admins, result, k, name, role == "admin"), writers=with(result.writers, result, k, name, role == "write"), readers=with(result.readers, result, k, name, role == "read"))
+    on err: toast danger ("Could not read the list: " + err.message)
+
+# The list without this person, or with: the entry that was there keeps all it has.
+fn with(l: [UserEntry], all: RepoUsersInfo, k: string, name: string, yes: bool) -> [UserEntry] = l.filter(u, key_of(u) != k) + (!yes ? [] : (all.admins + all.writers + all.readers).exists(u, key_of(u) == k) ? [(all.admins + all.writers + all.readers).filter(u, key_of(u) == k)[0]] : [{pubkey=(k.size() == 64 ? k : ""), name=name, fingerprint=(k.size() == 40 ? k : ""), certificate=""}])
+
+action drop_person(k: string, name: string) = local
+    confirm {title="Take " + name + " off the list?", effect="This person has no right of their own to this repository any more.", verb="Take off"}
+    do
+        set_person(k=k, name="", role="")
+
+FoundryFrame "repo" repo=repo crumb=(repo + " › Access")
+    RepoHead repo=repo tab="access"
+    LoadError of=users title="Could not read who may use this repository" method="blood_foundry.repo.repo_get_users" retry=true
+        on retry: reload users
+    if users.?value.hasValue()
+        Card "Who sees it"
+            Switch "Everybody can read" value=users.?value.?public_read.orValue(false)
+                on change: see(what={"public_read": value})
+            Note "Who can reach this Foundry can read all of this repository."
+            Divider
+            Switch "Show in lists" value=users.?value.?listable.orValue(false)
+                on change: see(what={"listable": value})
+            Note "Others see its name in the list of repositories, also when they may not read it."
+        Card "People"
+            slot actions
+                Button "Add a person" icon="plus" size=sm tone=primary
+                    on click
+                        set p_key = ""
+                        set p_name = ""
+                        set p_role = "write"
+                        set p_open = true
+            Table people as p key=p.key search=false page_size=100
+                Col "Who" by=p.name
+                    Column gap=0
+                        Text (p.name != "" ? p.name : "Unnamed person") weight=medium
+                        Text short(p.key) mono=true size=12 tone=mut title=p.key
+                Col "Right" width="180px" by=p.role
+                    Select options=["admin", "write", "read"] labels=["Admin", "Can change", "Can read"] value=p.role width="150px"
+                        on change: if value != p.role: set_person(k=p.key, name=p.name, role=value)
+                Col "" width="64px" align=right sort=false
+                    IconButton "trash" label=("Take " + (p.name != "" ? p.name : short(p.key)) + " off the list")
+                        on click: drop_person(k=p.key, name=(p.name != "" ? p.name : short(p.key)))
+                empty
+                    EmptyState (users.?value.?configured.orValue(false) ? "Nobody is named here" : "The rules of this Hero hold") icon="contacts" sub=(users.?value.?configured.orValue(false) ? "Only the admins of this Hero can use it." : "As soon as you add a person, only the people named here have a right, and the admins of this Hero.")
+            for g in users.?value.?admin_groups.orValue([]) + users.?value.?write_groups.orValue([]) key g max 50
+                Note ("The group " + g + (g in users.?value.?admin_groups.orValue([]) ? " is admin." : " can change it."))
+    Modal "Add a person" open=p_open width=520
+        on close: set p_open = false
+        Field "Key" hint="The key of their Hero (64 characters) or of the person (40 characters), 0-9 and a-f." error=(key != "" && !key_ok ? "This is not a key of 64 or 40 characters." : people.exists(p, p.key == key) ? "This person is on the list already." : "")
+            TextInput value<=>p_key placeholder="Key" mono=true focus=true
+        Field "Name (not needed)" hint="How you call this person."
+            TextInput value<=>p_name placeholder="Name"
+        Field "Right"
+            Select options=["admin", "write", "read"] labels=["Admin", "Can change", "Can read"] value<=>p_role width="200px"
+        if !users.?value.?configured.orValue(false)
+            Alert "This is the first person on the list. From now on only the people on it have a right, and the admins of this Hero." tone=warning
+        slot actions
+            Button "Cancel"
+                on click: set p_open = false
+            Button "Add" tone=primary disabled=(!key_ok || people.exists(p, p.key == key) || set_person.running || put_people.running)
+                on click: set_person(k=key, name=p_name.trim(), role=p_role)

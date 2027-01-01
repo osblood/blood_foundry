@@ -1,6 +1,7 @@
 # Settings: what a repository says about itself, as the web Foundry's Settings tab. Its
 # description and default branch live in the repository (.foundry/settings.toml), so every copy
-# of it has them; Save writes them as one commit. Below, facts about this copy, and Delete.
+# of it has them; Save writes them as one commit. Below, facts about this copy, its signatures,
+# the whole of it as one file, and Delete. What signatures must be is a rule of this Hero only.
 view settings "Settings"
 
 import "widgets/frame"
@@ -15,12 +16,17 @@ state f_desc: string = ""
 state f_branch: string = ""
 state filled: string = ""
 state deleting: bool = false
+state leaving: bool = false
 
 query settings = blood_foundry.repo.repo_get_settings(repo_name=repo)
     when repo != ""
 query branches = blood_foundry.repo.repo_list_branches(repo_name=repo)
     when repo != ""
 query info = blood_foundry.repo.repo_get_info(repo_name=repo)
+    when repo != ""
+query policy = blood_foundry.repo.repo_get_signing_policy(repo_name=repo)
+    when repo != ""
+query signed = blood_foundry.repo.repo_get_signing_health(repo_name=repo)
     when repo != ""
 query repos = blood_foundry.server.server_list_repositories()
 
@@ -47,6 +53,35 @@ action remove = call blood_foundry.server.server_delete_repository(repo_name=rep
     on err
         set deleting = false
         toast danger ("Could not delete " + repo + ": " + err.message)
+
+# The keys that are always trusted go along, for the rule is replaced whole.
+action set_policy(mode: string) = call blood_foundry.repo.repo_set_signing_policy(req={repo_name=repo, mode=(mode == "required" ? "required" : mode == "advisory" ? "advisory" : "off"), root_keys=policy.?value.?root_keys.orValue([])})
+    on ok
+        toast success "Saved"
+        reload policy
+        reload signed
+    on err
+        toast danger ("Could not change the rule: " + err.message)
+        reload policy
+
+action export = call blood_foundry.repo.repo_export(repo_name=repo)
+    on ok: save {name=repo + ".foundry.zst", data=result.file}
+    on err: toast danger ("Could not make the file: " + err.message)
+
+action rebuild = call blood_foundry.repo.repo_rebuild_metadata(repo_name=repo)
+    on ok
+        toast success "The indexes are made again"
+        reload info
+    on err: toast danger ("Could not make the indexes: " + err.message)
+
+action leave = call blood_foundry.server.server_unregister_repository(repo_name=repo)
+    on ok
+        set leaving = false
+        toast success (repo + " is out of the list. Its files stay on disk.")
+        go main
+    on err
+        set leaving = false
+        toast danger ("Could not take it out of the list: " + err.message)
 
 every 1s
     if settings.?value.hasValue() && filled != repo
@@ -81,11 +116,32 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Settings")
                 LoadError error=e title="Could not read the facts of this copy" method="blood_foundry.repo.repo_get_info" retry=true
                     on retry: reload info
             ok i
-                KeyValue [["Name", i.name], ["Access", i.read_write ? "Can change" : "Read only"], ["Last commit on trunk", i.trunk_tip == "" ? "None yet" : short(i.trunk_tip)], ["Project code", i.code], ["Stored at", path]]
+                KeyValue [["Name", repo], ["Access", i.read_write ? "Can change" : "Read only"], ["Last commit on trunk", i.trunk_tip == "" ? "None yet" : short(i.trunk_tip)], ["Project code", i.code], ["Stored at", path]]
                 Row gap=2
                     CopyButton i.code label="Copy project code" what="the project code" size=sm
                     if path != ""
                         CopyButton path label="Copy location" what="where it is stored" size=sm
+    SettingsGroup "Signatures" description="A signature proves who made a commit. hero_router signs for the person who is signed in."
+        LoadError of=policy title="Could not read the rule for signatures" method="blood_foundry.repo.repo_get_signing_policy" retry=true
+            on retry: reload policy
+        if policy.?value.hasValue()
+            Field "New commits on this Hero"
+                Select options=["off", "advisory", "required"] labels=["Are not signed", "Are signed when it can be done", "Must be signed, or they are refused"] value=string(policy.?value.?mode.orValue("off")) width="320px"
+                    on change: if value != string(policy.?value.?mode.orValue("off")): set_policy(mode=value)
+        if signed.?value.hasValue()
+            KeyValue [["Signed commits", string(signed.?value.?signed_commits.orValue(0)) + " of " + string(signed.?value.?total_commits.orValue(0))], ["Not signed since the start", string(signed.?value.?gap_count.orValue(0))], ["Branches that end unsigned", size(signed.?value.?unsigned_tips.orValue([])) == 0 ? "None" : signed.?value.?unsigned_tips.orValue([]).join(", ")], ["Who signs", signed.?value.?signer_reachable.orValue(false) ? "Answers" : "Does not answer"]]
+    SettingsGroup "Upkeep" description="One file holds the repository with its whole history; another Foundry can import it. It can be 45 MB at most."
+        Row gap=2 wrap=true
+            Button "Export to one file" icon="download" busy=export.running busylabel="Making the file…"
+                on click: export()
+            Button "Make the indexes again" icon="refresh" busy=rebuild.running busylabel="Working…"
+                on click: rebuild()
+        Note "Make the indexes again when a list looks wrong. No file changes."
+    if size(me) > 0 && !me.exists(r, r.?is_default.orValue(false))
+        SettingsGroup "Take it out of the list" description="Foundry forgets where it is. The files stay on disk, and Register on the page Repositories brings it back."
+            Row gap=2
+                Button "Take out of the list…"
+                    on click: set leaving = true
     if mine
         SettingsGroup "Delete this repository" description="Deletes the repository, every file in it and its whole history from this Hero. Copies other Heroes keep stay theirs."
             Row
@@ -94,3 +150,6 @@ FoundryFrame "repo" repo=repo crumb=(repo + " › Settings")
     Confirm open=deleting title=("Delete " + repo + "?") effect="The repository, every file in it and its whole history are deleted from this Hero. This cannot be undone." object=[["Repository", repo]] verb="Delete repository" type=repo
         on confirm: remove()
         on cancel: set deleting = false
+    Confirm open=leaving title=("Take " + repo + " out of the list?") effect="Nothing is deleted. It does not show and does not sync until it is registered again, from where it is stored." object=[["Repository", repo], ["Stored at", path]] verb="Take it out"
+        on confirm: leave()
+        on cancel: set leaving = false
