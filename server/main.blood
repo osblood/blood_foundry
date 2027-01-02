@@ -29,6 +29,7 @@ priv layer App: rpcbin.Handler needs { foundry_server.vfs.Locks, foundry_server.
         }
     }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.no_stream()? }
+    fn rest() -> rpcbin.Resting { rpcbin.Resting { stay_up: "it listens for what other Heroes send" } }
 }
 
 pub fn run_main() -> u8 needs { std.os.Libc, std.sys.Host, std.tasks.Tasks, zstd.Zstd, Inside, Allocator } {
